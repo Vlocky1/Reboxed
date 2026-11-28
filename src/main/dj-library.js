@@ -5,8 +5,8 @@
 // software's own code does (rows, ids, update counters, masterPlaylists6.xml), after a full copy of
 // the database put aside, never while the software is running. Existing tracks are never changed.
 import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { basename, extname, join } from 'node:path';
 import { parseKey, toCamelot, toMusical } from '../shared/keys.js';
 
@@ -71,7 +71,7 @@ const slash = (p) => String(p).replace(/\\/g, '/');
  * {type: 'folder', name, children} / {type: 'playlist', name, trackIds} (intelligent ones made plain).
  * Playlists go into a "Reboxed" folder; one sent again replaces its content. Returns counts.
  */
-export function writeToLibrary(db, { tracks, playlists = [], now = new Date(), fileInfo = () => null, xml = null }) {
+export function writeToLibrary(db, { tracks, playlists = [], now = new Date(), fileInfo = () => null, xml = null, analysis = () => null, shareDir = null, writeFile: put = () => {} }) {
   const at = stamp(now);
   let usn = db.prepare("select int_1 from agentRegistry where registry_id = 'localUpdateCount'").get()?.int_1;
   if (!Number.isInteger(usn)) throw new Error('This library is not in the expected format: nothing was changed');
@@ -114,7 +114,7 @@ export function writeToLibrary(db, { tracks, playlists = [], now = new Date(), f
   const notation = db.prepare("select sum(k.ScaleName glob '[0-9]*') camelot, sum(k.ScaleName not glob '[0-9]*') musical from djmdContent c join djmdKey k on k.ID = c.KeyID").get();
   const keyName = (k) => ((notation?.camelot ?? 0) > (notation?.musical ?? 0) ? toCamelot(k) : toMusical(k));
 
-  const stats = { added: 0, existing: 0, missing: 0, cues: 0, playlists: 0 };
+  const stats = { added: 0, existing: 0, missing: 0, cues: 0, playlists: 0, analysed: 0 };
   /** A track's cues: hot cues A-H and memory cues (MIX IN / MIX OUT become named memory cues). */
   const writeCues = (t, id, uuid) => {
     const cues = [];
@@ -171,6 +171,23 @@ export function writeToLibrary(db, { tracks, playlists = [], now = new Date(), f
       rb_file_id: newId('djmdContent', 'rb_file_id'), Subtitle: t.mixName || null,
     });
     stats.cues += writeCues(t, id, uuid);
+    // Reboxed's analysis (grid, waveforms, cues) as the software's own analysis files: no new analysis there
+    const files = shareDir ? analysis(t, slash(t.path).replace(/^[A-Za-z]:/, '')) : null;
+    if (files) {
+      const rel = `/PIONEER/USBANLZ/${uuid.slice(0, 3)}/${uuid.slice(3)}`;
+      for (const [name, data] of [['ANLZ0000.DAT', files.dat], ['ANLZ0000.EXT', files.ext], ['ANLZ0000.2EX', files.ex2]]) {
+        if (!data) continue;
+        const local = join(shareDir, ...rel.split('/').filter(Boolean), name);
+        put(local, data);
+        insert('contentFile', {
+          ...base(), ID: `${uuid}_${encodeURIComponent(`${rel}/${name}`)}`, ContentID: id, Path: `${rel}/${name}`,
+          Hash: createHash('md5').update(data).digest('hex'), Size: data.length, rb_local_path: local,
+          rb_insync_hash: null, rb_insync_local_usn: null, rb_file_hash_dirty: 0, rb_local_file_status: 0, rb_in_progress: 0, rb_process_type: 0, rb_temp_path: null, rb_priority: 50, rb_file_size_dirty: 0,
+        });
+      }
+      db.prepare('update djmdContent set AnalysisDataPath = ?, Analysed = 105 where ID = ?').run(`${rel}/ANLZ0000.DAT`, id);
+      stats.analysed++;
+    }
     contentId.set(t.id, id);
     stats.added++;
   }
@@ -221,18 +238,26 @@ export function addXmlNodes(xml, nodes, now = new Date()) {
  * The whole send: checks, copy put aside, write in one transaction, check again. Database: the
  * SQLCipher driver; running(): is the other software open.
  */
-export async function sendToLibrary({ appData, Database, running, tracks, playlists, now = new Date(), key }) {
+export async function sendToLibrary({ appData, Database, running, tracks, playlists, now = new Date(), key, analysis = async () => null }) {
   const paths = libraryPaths(appData);
   if (!existsSync(paths.db)) throw new Error('Your other DJ software\'s library was not found on this computer');
   if (await running()) throw new Error('Close your other DJ software first: nothing was changed');
   const backup = await backupLibrary(paths, now);
   const sizes = new Map();
   await Promise.all(tracks.map(async (t) => { try { sizes.set(t.path, (await stat(t.path)).size); } catch { /* missing */ } }));
+  // the analysis files of each track, made before the database is opened
+  const anlz = new Map();
+  for (const t of tracks) { try { const f = await analysis(t); if (f) anlz.set(t.id, f); } catch { /* left to the software */ } }
   const db = openLibrary(Database, paths.db, { key });
+  const shareDir = db.prepare("select str_1 from agentRegistry where registry_id = 'SyncAnalysisDataRootPath'").get()?.str_1 || join(paths.dir, 'share');
   let result;
   try {
     const xml = existsSync(paths.xml) ? await readFile(paths.xml, 'utf8') : null;
-    result = db.transaction(() => writeToLibrary(db, { tracks, playlists, now, xml, fileInfo: (p) => (sizes.has(p) ? { size: sizes.get(p) } : null) }))();
+    result = db.transaction(() => writeToLibrary(db, {
+      tracks, playlists, now, xml, shareDir, fileInfo: (p) => (sizes.has(p) ? { size: sizes.get(p) } : null),
+      analysis: (t, drivePath) => anlz.get(t.id)?.(drivePath) ?? null,
+      writeFile: (file, data) => { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, data); },
+    }))();
     const ok = db.pragma('quick_check', { simple: true });
     if (ok !== 'ok') throw new Error(`check after writing: ${ok}`);
     db.pragma('wal_checkpoint(TRUNCATE)');

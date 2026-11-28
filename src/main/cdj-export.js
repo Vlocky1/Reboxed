@@ -33,7 +33,7 @@ function drivePath(abs, root) {
 const inside = (path, root) => path.toLowerCase().startsWith(root.replace(/[\\/]+$/, '').toLowerCase() + sep);
 
 /** Beats with their position in the bar, from Reboxed's grid. */
-function beatsOf(track) {
+export function beatsOf(track) {
   const bg = toBeatgrid(track.beatgrid);
   if (!bg || !track.duration) return [];
   const out = [];
@@ -48,7 +48,7 @@ function beatsOf(track) {
 const TRACK_COLOR_IDS = Object.fromEntries(COLORS.map((c, i) => [c, i + 1]));
 
 /** Reboxed cues -> player cues (hot cues A-H, memory cues; mix points become memory cues). */
-function cuesOf(track) {
+export function cuesOf(track) {
   const out = [];
   for (const c of track.cues ?? []) {
     const loop = c.end !== undefined && c.end > c.start;
@@ -60,7 +60,7 @@ function cuesOf(track) {
   return out;
 }
 
-function waveformOf(analysis) {
+export function waveformOf(analysis) {
   const w = analysis?.waveform;
   if (!w?.low) return null;
   const dec = (b64) => Uint8Array.from(Buffer.from(b64, 'base64'));

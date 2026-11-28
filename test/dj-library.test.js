@@ -2,6 +2,7 @@
 // a "Reboxed" folder, update counters, playlist XML; tracks already there untouched; a second send
 // replaces a playlist without duplicates; the copy put aside comes back on a failure; encrypted file.
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -47,7 +48,7 @@ test('new tracks with their names, key, cues; the existing one untouched; playli
     playlists: [{ type: 'folder', name: 'Sets', children: [{ type: 'playlist', name: 'Friday', trackIds: ['new2', 'old', 'new1', 'gone'] }] }],
     fileInfo: (p) => (/Gone/.test(p) ? null : { size: 1234 }),
   });
-  assert.deepEqual(stats, { added: 2, existing: 1, missing: 1, cues: 3, playlists: 1 });
+  assert.deepEqual(stats, { added: 2, existing: 1, missing: 1, cues: 3, playlists: 1, analysed: 0 });
   const row = db.prepare("select * from djmdContent where FolderPath = 'J:/Tracks/New 1.mp3'").get();
   assert.equal(row.BPM, 12850);
   assert.equal(row.Length, 301);
@@ -127,6 +128,33 @@ test('the encrypted file: opened with the key, refused without it; a send puts a
   assert.equal(back.prepare('select count(*) n from djmdContent').get().n, 1);
   back.close();
   assert.ok(existsSync(paths.db));
+});
+
+test("Reboxed's analysis goes along as the software's own analysis files: no new analysis there", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rbx-djlib-anlz-'));
+  const file = join(dir, 'master.db');
+  makeLibrary(file);
+  const db = openLibrary(Database, file, { key: null });
+  const written = new Map();
+  const seen = [];
+  const { stats } = writeToLibrary(db, {
+    tracks: [track('a', 'J:\\Tracks\\A.mp3'), track('b', 'J:\\Tracks\\B.mp3')], now: NOW, shareDir: 'C:\\share',
+    fileInfo: () => ({ size: 10 }),
+    analysis: (t, drivePath) => { seen.push(drivePath); return t.id === 'a' ? { dat: Buffer.from('dat'), ext: Buffer.from('ext'), ex2: null } : null; },
+    writeFile: (f, data) => written.set(f, data),
+  });
+  assert.equal(stats.analysed, 1);
+  assert.deepEqual(seen, ['/Tracks/A.mp3', '/Tracks/B.mp3'], 'the path inside the files has no drive letter, as the software writes it');
+  const a = db.prepare("select * from djmdContent where FolderPath = 'J:/Tracks/A.mp3'").get();
+  assert.equal(a.Analysed, 105);
+  assert.equal(a.AnalysisDataPath, `/PIONEER/USBANLZ/${a.UUID.slice(0, 3)}/${a.UUID.slice(3)}/ANLZ0000.DAT`);
+  assert.deepEqual([...written.keys()], ['DAT', 'EXT'].map((x) => join('C:\\share', 'PIONEER', 'USBANLZ', a.UUID.slice(0, 3), a.UUID.slice(3), `ANLZ0000.${x}`)));
+  const rows = db.prepare('select * from contentFile where ContentID = ? order by Path').all(a.ID);
+  assert.deepEqual(rows.map((r) => [r.Path.split('/').pop(), r.Size, r.Hash]), [['ANLZ0000.DAT', 3, createHash('md5').update('dat').digest('hex')], ['ANLZ0000.EXT', 3, createHash('md5').update('ext').digest('hex')]]);
+  assert.match(rows[0].Hash, /^[0-9a-f]{32}$/);
+  assert.equal(rows[0].ID, `${a.UUID}_${encodeURIComponent(rows[0].Path)}`);
+  assert.equal(db.prepare("select Analysed from djmdContent where FolderPath = 'J:/Tracks/B.mp3'").get().Analysed, 0, 'not analysed in Reboxed: left to the software');
+  db.close();
 });
 
 test('playlist XML: nodes in hexadecimal, root = 0', () => {
