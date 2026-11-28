@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addXmlNodes, databaseKey, libraryPaths, listBackups, openLibrary, restoreBackup, sendToLibrary, writeToLibrary } from '../src/main/dj-library.js';
+import { addXmlNodes, databaseKey, deleteBackup, libraryPaths, listBackups, openLibrary, restoreBackup, sendToLibrary, writeToLibrary } from '../src/main/dj-library.js';
 
 const Database = createRequire(import.meta.url)('better-sqlite3-multiple-ciphers');
 const SCHEMA = readFileSync(new URL('./fixtures/dj-library-schema.sql', import.meta.url), 'utf8');
@@ -154,7 +154,32 @@ test("Reboxed's analysis goes along as the software's own analysis files: no new
   assert.match(rows[0].Hash, /^[0-9a-f]{32}$/);
   assert.equal(rows[0].ID, `${a.UUID}_${encodeURIComponent(rows[0].Path)}`);
   assert.equal(db.prepare("select Analysed from djmdContent where FolderPath = 'J:/Tracks/B.mp3'").get().Analysed, 0, 'not analysed in Reboxed: left to the software');
+  // sent again once B is analysed in Reboxed: the track already there, not analysed there, gets it;
+  // A (analysed there now) is left alone
+  written.clear();
+  const again = writeToLibrary(db, {
+    tracks: [track('a', 'J:\\Tracks\\A.mp3'), track('b', 'J:\\Tracks\\B.mp3')], now: NOW, shareDir: 'C:\\share', fileInfo: () => ({ size: 10 }),
+    analysis: () => ({ dat: Buffer.from('dat2'), ext: Buffer.from('ext2'), ex2: null }), writeFile: (f, data) => written.set(f, data),
+  });
+  assert.equal(again.stats.analysed, 1);
+  const b = db.prepare("select * from djmdContent where FolderPath = 'J:/Tracks/B.mp3'").get();
+  assert.equal(b.Analysed, 105);
+  assert.ok([...written.keys()].every((k) => k.includes(b.UUID.slice(3))));
+  assert.equal(db.prepare('select Hash from contentFile where ContentID = ? and Path like ?').get(a.ID, '%DAT').Hash, createHash('md5').update('dat').digest('hex'), 'A untouched');
   db.close();
+});
+
+test('a copy put aside can be deleted (only a copy folder)', async () => {
+  const appData = mkdtempSync(join(tmpdir(), 'rbx-djlib-del-'));
+  const paths = libraryPaths(appData);
+  mkdirSync(join(paths.backups, '2026-11-28T10-00-00-000Z'), { recursive: true });
+  writeFileSync(join(paths.backups, '2026-11-28T10-00-00-000Z', 'master.db'), 'x');
+  mkdirSync(join(paths.backups, 'not-a-copy'), { recursive: true });
+  assert.deepEqual(await listBackups(paths), ['2026-11-28T10-00-00-000Z']);
+  await deleteBackup(paths, '..\\..\\2026-11-28T10-00-00-000Z');
+  assert.deepEqual(await listBackups(paths), []);
+  await assert.rejects(deleteBackup(paths, 'not-a-copy'), /not complete/);
+  await assert.rejects(deleteBackup(paths, '..'), /not complete/);
 });
 
 test('playlist XML: nodes in hexadecimal, root = 0', () => {

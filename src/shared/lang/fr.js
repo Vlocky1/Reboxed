@@ -1625,4 +1625,5 @@ export const FR = {
   'This library is not in the expected format: nothing was changed': 'Cette bibliothèque n\'est pas au format attendu : rien n\'a été modifié',
   'This copy is not complete': 'Cette copie n\'est pas complète',
   'Open your other DJ software: the new tracks are in its collection, {0} with Reboxed\'s analysis (beatgrid, waveform), so it does not analyse them again.': 'Ouvre ton autre logiciel DJ : les nouveaux titres sont dans sa collection, dont {0} avec l\'analyse de Reboxed (grille, forme d\'onde) : il ne les réanalyse pas.',
+  'Delete this copy': 'Supprimer cette copie',
 };
