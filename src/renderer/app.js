@@ -2643,6 +2643,9 @@ async function smoke(app) {
         `${lic.mode} · ${licText} · pill "${app.trialPill.textContent}" · ${licErr}`);
       document.querySelector('.settings-close').click();
       await closed;
+      // the encrypted database driver of "write into my other DJ software's library" loads in this build
+      const djl = await window.rb.djlib.status();
+      step('other DJ software library: driver ready', djl.driverOk === true, JSON.stringify({ driverOk: djl.driverOk, found: djl.found, running: djl.running }));
       step('preferences tabs', tabs.length === 12 && tabs.includes('Accounts') && tabs.at(-1) === 'About' && active === 'Downloads' && quality && libPath === info.databaseDir && info.databaseDir === dir,
         `${tabs.join(' | ')} — active ${active}, library ${libPath}, stems ${info.stemsRoot}`);
       step('plugins manager', cards.length >= 5 && cards.includes('Pioneer DDJ-GRV6') && live === [...app.midi.controllers.values()].filter((d) => d.plugin?.id).length, `${cards.join(', ')} — connected ${live}`);
