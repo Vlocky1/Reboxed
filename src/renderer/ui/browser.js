@@ -16,6 +16,7 @@ import { lookupPanel } from './track-lookup.js';
 import { openAutoTag, undoAutoTag } from './autotag.js';
 import { openCleanNames } from './clean-names.js';
 import { openTransferExport, openTransferImport } from './transfer.js';
+import { openDjLibrary } from './dj-library.js';
 import { openDuplicates } from './duplicates.js';
 import { addedTime, dateAddedText } from '../../shared/date-added.js';
 import { DEFAULT_SETTINGS } from '../library.js';
@@ -349,6 +350,7 @@ export class Browser {
       { label: tx('Clean the names of the tracks shown…'), action: () => openCleanNames(this.app, (this.selectedRows().length > 1 ? this.selectedRows() : this.rows ?? []).map((r) => r.track.id)) },
       { label: tx('Undo the last auto-tag / clean'), disabled: !this.app.lastAutoTag?.length, action: () => undoAutoTag(this.app) },
       { label: tx('Export collection as XML…'), action: () => this.app.exportXml() },
+      { label: tx("Write into my other DJ software's library (experimental)…"), action: () => openDjLibrary(this.app) },
       { label: tx('Send to another Reboxed (USB drive)…'), action: () => openTransferExport(this.app) },
       { label: tx('Import from another Reboxed…'), action: () => openTransferImport(this.app) },
       '-',
