@@ -15,7 +15,8 @@ import { Downloader } from './downloader.js';
 import { GenreSources } from './genres.js';
 import { NvidiaEngine } from './nvidia-engine.js';
 import { ToolInstaller, TOOLS } from './tools.js';
-import { exportToDrive, listDrives, listBackups, undoExport, otherSoftwareRunning } from './cdj-export.js';
+import { exportToDrive, listDrives, listBackups, undoExport, otherSoftwareRunning, beatsOf, cuesOf, waveformOf } from './cdj-export.js';
+import { buildAnlz } from '../shared/cdj/anlz.js';
 import { PluginStore } from './plugins.js';
 import { Spotify, REDIRECT_URI, isCoverUrl } from './spotify.js';
 import { nextSpotifyKeys, readSpotifyKeys } from './spotify-keys.js';
@@ -289,7 +290,16 @@ function registerIpc(win) {
     } catch { return false; } finally { rmSync(file, { force: true }); }
   };
   ipcMain.handle('djlib:status', async () => ({ found: existsSync(djlib.db), dir: djlib.dir, running: await otherSoftwareRunning(), backups: await djlibBackups(djlib), driverOk: driverOk() }));
-  ipcMain.handle('djlib:send', (_e, job) => sendToLibrary({ appData: app.getPath('appData'), Database: sqlcipher(), running: otherSoftwareRunning, tracks: job.tracks, playlists: job.playlists }));
+  ipcMain.handle('djlib:send', (_e, job) => sendToLibrary({
+    appData: app.getPath('appData'), Database: sqlcipher(), running: otherSoftwareRunning, tracks: job.tracks, playlists: job.playlists,
+    // Reboxed's grid, cues and waveforms as analysis files, for tracks analysed here: the software does not analyse them again
+    analysis: async (t) => {
+      const beats = beatsOf(t);
+      if (!beats.length) return null;
+      const waveform = waveformOf(await store.getAnalysis(t.id).catch(() => null));
+      return (path) => buildAnlz({ path, beats, cues: cuesOf(t), waveform });
+    },
+  }));
   ipcMain.handle('djlib:restore', async (_e, name) => {
     if (await otherSoftwareRunning()) throw new Error('Close your other DJ software first: nothing was changed');
     await djlibRestore(djlib, String(name));
