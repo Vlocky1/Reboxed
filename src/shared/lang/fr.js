@@ -1638,4 +1638,5 @@ export const FR = {
   'These tracks are seen: they leave New releases': 'Ces titres sont vus : ils quittent les Nouveautés',
   'Mark as seen': 'Marquer comme vu',
   'Everything new is seen: New releases empties until the next uploads': 'Tout est vu : les Nouveautés se vident jusqu\'aux prochaines sorties',
+  'Reading the structure of the tracks (intro, chorus, outro…) {0}/{1}…': 'Lecture de la structure des titres (intro, refrain, outro…) {0}/{1}…',
 };
