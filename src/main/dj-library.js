@@ -166,11 +166,12 @@ export function writeToLibrary(db, { tracks, playlists = [], now = new Date(), f
         rb_insync_hash: null, rb_insync_local_usn: null, rb_file_hash_dirty: 0, rb_local_file_status: 0, rb_in_progress: 0, rb_process_type: 0, rb_temp_path: null, rb_priority: 50, rb_file_size_dirty: 0,
       });
     }
-    db.prepare('update djmdContent set AnalysisDataPath = ?, Analysed = 105, rb_local_usn = ?, updated_at = ? where ID = ?').run(`${rel}/ANLZ0000.DAT`, nextUsn(), at, id);
+    // AnalysisUpdated: set on every track the software analysed itself (1 = analysed once)
+    db.prepare("update djmdContent set AnalysisDataPath = ?, Analysed = 105, AnalysisUpdated = '1', rb_local_usn = ?, updated_at = ? where ID = ?").run(`${rel}/ANLZ0000.DAT`, nextUsn(), at, id);
     stats.analysed++;
   };
 
-  const byPath = db.prepare('select ID, UUID, Analysed, AnalysisDataPath from djmdContent where FolderPath = ? and rb_local_deleted = 0 limit 1');
+  const byPath = db.prepare('select ID, UUID, Analysed, AnalysisDataPath, AnalysisUpdated from djmdContent where FolderPath = ? and rb_local_deleted = 0 limit 1');
   const cueCount = db.prepare('select count(*) n from djmdCue where ContentID = ? and rb_local_deleted = 0');
   const contentId = new Map(); // Reboxed id -> content ID
   for (const t of tracks) {
@@ -180,6 +181,8 @@ export function writeToLibrary(db, { tracks, playlists = [], now = new Date(), f
       // already there: never changed, except Reboxed's cues and analysis added when it has none there
       if (!cueCount.get(old.ID).n) stats.cues += writeCues(t, old.ID, old.UUID);
       if (!old.Analysed && !old.AnalysisDataPath) writeAnalysis(t, old.ID, old.UUID);
+      // analysed by Reboxed 1.36.1-1.36.2: the update mark the software sets on every analysed track
+      else if (old.AnalysisDataPath && old.AnalysisUpdated == null) db.prepare("update djmdContent set AnalysisUpdated = '1', rb_local_usn = ?, updated_at = ? where ID = ?").run(nextUsn(), at, old.ID);
       contentId.set(t.id, old.ID); stats.existing++; continue;
     }
     const info = fileInfo(t.path);

@@ -147,6 +147,7 @@ test("Reboxed's analysis goes along as the software's own analysis files: no new
   assert.deepEqual(seen, ['/Tracks/A.mp3', '/Tracks/B.mp3'], 'the path inside the files has no drive letter, as the software writes it');
   const a = db.prepare("select * from djmdContent where FolderPath = 'J:/Tracks/A.mp3'").get();
   assert.equal(a.Analysed, 105);
+  assert.equal(a.AnalysisUpdated, '1', 'like every track the software analysed');
   assert.equal(a.AnalysisDataPath, `/PIONEER/USBANLZ/${a.UUID.slice(0, 3)}/${a.UUID.slice(3)}/ANLZ0000.DAT`);
   assert.deepEqual([...written.keys()], ['DAT', 'EXT'].map((x) => join('C:\\share', 'PIONEER', 'USBANLZ', a.UUID.slice(0, 3), a.UUID.slice(3), `ANLZ0000.${x}`)));
   const rows = db.prepare('select * from contentFile where ContentID = ? order by Path').all(a.ID);
