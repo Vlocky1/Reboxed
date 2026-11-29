@@ -1,7 +1,7 @@
 {
   "name": "reboxed",
   "productName": "Reboxed",
-  "version": "1.35.0",
+  "version": "1.36.0",
   "private": true,
   "type": "module",
   "description": "DJ software for Windows: library, 4 decks, AI stems, controllers.",
@@ -31,6 +31,7 @@
   },
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",
+    "better-sqlite3-multiple-ciphers": "^13.2.0",
     "music-metadata": "^12.2.1",
     "onnxruntime-node": "^1.30.0"
   },
@@ -52,10 +53,13 @@
       "package.json",
       "!**/*.map",
       "!node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux}/**",
-      "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**"
+      "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**",
+      "!node_modules/better-sqlite3-multiple-ciphers/prebuilds/{darwin,linux,linuxmusl,win32-arm64}*",
+      "!node_modules/better-sqlite3-multiple-ciphers/{deps,src}/**"
     ],
     "asarUnpack": [
-      "node_modules/onnxruntime-node/**"
+      "node_modules/onnxruntime-node/**",
+      "node_modules/better-sqlite3-multiple-ciphers/**"
     ],
     "win": {
       "target": [

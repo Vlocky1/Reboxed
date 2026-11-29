@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, extname, join, normalize, sep } from 'node:path';
 import { access, copyFile, mkdir, open, readdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { wavHeader } from '../shared/wav.js';
 import { tmpdir } from 'node:os';
 import { LibraryStore } from './library-store.js';
@@ -25,6 +26,7 @@ import { MetadataLookup } from './metadata.js';
 import { Updater } from './updater.js';
 import { LicenseManager } from './license.js';
 import { AiClient } from './ai.js';
+import { libraryPaths, listBackups as djlibBackups, restoreBackup as djlibRestore, sendToLibrary } from './dj-library.js';
 import { PRODUCT } from '../shared/product.js';
 import { constants as osConstants, getPriority, hostname, setPriority, totalmem } from 'node:os';
 import { guardIpc, hardenContents, hardenSession } from './security.js';
@@ -271,6 +273,28 @@ function registerIpc(win) {
   }));
   // Undo an export: only a backup-… folder of that drive's PIONEER\rekordbox
   ipcMain.handle('cdj:backups', (_e, root) => listBackups(String(root)));
+  // Write straight into the other DJ software's library (experimental, a copy put aside first).
+  const djlib = libraryPaths(app.getPath('appData'));
+  const sqlcipher = () => createRequire(import.meta.url)('better-sqlite3-multiple-ciphers');
+  // the driver loads and encrypts (a small file in the temp folder: keys need a real file)
+  const driverOk = () => {
+    const file = join(tmpdir(), `reboxed-driver-${process.pid}.db`);
+    try {
+      const D = sqlcipher();
+      const t = new D(file);
+      t.pragma("cipher='sqlcipher'"); t.pragma('legacy=4'); t.pragma("key='reboxed'");
+      t.exec('create table if not exists a (b)');
+      t.close();
+      return true;
+    } catch { return false; } finally { rmSync(file, { force: true }); }
+  };
+  ipcMain.handle('djlib:status', async () => ({ found: existsSync(djlib.db), dir: djlib.dir, running: await otherSoftwareRunning(), backups: await djlibBackups(djlib), driverOk: driverOk() }));
+  ipcMain.handle('djlib:send', (_e, job) => sendToLibrary({ appData: app.getPath('appData'), Database: sqlcipher(), running: otherSoftwareRunning, tracks: job.tracks, playlists: job.playlists }));
+  ipcMain.handle('djlib:restore', async (_e, name) => {
+    if (await otherSoftwareRunning()) throw new Error('Close your other DJ software first: nothing was changed');
+    await djlibRestore(djlib, String(name));
+    return djlibBackups(djlib);
+  });
   ipcMain.handle('cdj:undo', async (_e, root, dir) => {
     const rb = normalize(join(String(root), 'PIONEER', 'rekordbox'));
     const d = normalize(String(dir));
