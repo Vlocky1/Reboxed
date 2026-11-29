@@ -5,8 +5,8 @@ import { errText, locale, tx } from '../../shared/i18n.js';
 import { h, modal, toast } from './dom.js';
 
 const FIELDS = ['id', 'path', 'title', 'artist', 'album', 'genre', 'label', 'remixer', 'composer', 'originalArtist', 'mixName', 'key', 'bpm', 'duration',
-  'trackNumber', 'discNumber', 'bitrate', 'sampleRate', 'comments', 'rating', 'year', 'color', 'dateAdded', 'cues'];
-const plain = (t) => Object.fromEntries(FIELDS.map((k) => [k, k === 'cues' ? (t.cues ?? []).map((c) => ({ ...c })) : t[k]]).filter(([, v]) => v !== undefined));
+  'trackNumber', 'discNumber', 'bitrate', 'sampleRate', 'comments', 'rating', 'year', 'color', 'dateAdded', 'cues', 'beatgrid'];
+const plain = (t) => Object.fromEntries(FIELDS.map((k) => [k, k === 'cues' ? (t.cues ?? []).map((c) => ({ ...c })) : k === 'beatgrid' && t.beatgrid ? JSON.parse(JSON.stringify(t.beatgrid)) : t[k]]).filter(([, v]) => v !== undefined));
 
 /** Playlists ticked (or all) -> plain tree with track ids; intelligent playlists take their current tracks. */
 function tree(lib, nodes, keep) {
@@ -84,7 +84,7 @@ export async function openDjLibrary(app) {
     await modal(tx('Written'), h('div', {},
       h('p', {}, tx`${r.added} track(s) added, ${r.existing} already there, ${r.cues} cue(s), ${r.playlists} playlist(s) in the "Reboxed" folder.`),
       r.missing ? h('p.dim', {}, tx`${r.missing} file(s) not found or in a format it cannot read: left out.`) : null,
-      h('p', {}, tx('Open your other DJ software: the new tracks are in its collection. It analyses them (beatgrid, waveform) when they are loaded or with Analyze.'))),
+      h('p', {}, r.analysed ? tx`Open your other DJ software: the new tracks are in its collection, ${r.analysed} with Reboxed's analysis (beatgrid, waveform), so it does not analyse them again.` : tx('Open your other DJ software: the new tracks are in its collection. It analyses them (beatgrid, waveform) when they are loaded or with Analyze.'))),
     [{ label: tx('OK'), primary: true, value: true }]);
   } catch (err) {
     status.remove();
