@@ -344,7 +344,8 @@ export class DownloadCenter {
       results.push(...part.flat());
     }
     const byId = new Map(results.map((r) => [r.id, r]));
-    this.feedItems = [...byId.values()].sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
+    const ignored = new Set(this.cfg.ignored ?? []);
+    this.feedItems = [...byId.values()].filter((it) => !ignored.has(it.id)).sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
     const seenSet = new Set(seen);
     const fits = (it) => !maxMinutes || !it.duration || it.duration <= maxMinutes * 60;
     this.feedItems.forEach((it) => { it.isNew = !seenSet.has(it.id) && !this.isDone(it.id); });
@@ -363,6 +364,37 @@ export class DownloadCenter {
     this.listNews = [];
     this.newCount = 0;
     this.changed();
+  }
+
+  /** New releases: a channel upload not wanted (already in the collection…): hidden for good. */
+  ignoreFeed(item) {
+    this.save({ ignored: [...new Set([...(this.cfg.ignored ?? []), item.id])].slice(-5000), seen: [...new Set([...this.cfg.seen, item.id])].slice(-5000) });
+    this.feedItems = (this.feedItems ?? []).filter((it) => it.id !== item.id);
+    this.recount();
+  }
+
+  /** New releases: a track added to a followed playlist, not wanted: seen in that list, gone from here. */
+  ignoreListTrack(news, t) {
+    this.save({ lists: (this.cfg.lists ?? []).map((l) => (l.url === news.list.url ? markListSeen(l, [t]) : l)) });
+    news.tracks = news.tracks.filter((x) => x !== t);
+    news.list.tracks = news.tracks;
+    this.listNews = (this.listNews ?? []).filter((x) => x.tracks.length);
+    this.recount();
+  }
+
+  /** New releases: everything a followed playlist added is seen. */
+  markListNewsSeen(news) {
+    this.save({ lists: (this.cfg.lists ?? []).map((l) => (l.url === news.list.url ? markListSeen(l, this.listRead?.get(l.url) ?? news.tracks) : l)) });
+    this.listNews = (this.listNews ?? []).filter((x) => x !== news);
+    this.recount();
+  }
+
+  recount() {
+    const { maxMinutes } = this.cfg;
+    const fits = (it) => !maxMinutes || !it.duration || it.duration <= maxMinutes * 60;
+    this.newCount = (this.feedItems ?? []).filter((it) => it.isNew && fits(it)).length + (this.listNews ?? []).reduce((n, x) => n + x.tracks.length, 0);
+    this.changed();
+    if (this.tab === 'feeds') this.renderTab(false);
   }
 
   // ---- followed Spotify / Deezer playlists (★) ----------------------------------------------------
@@ -479,7 +511,8 @@ export class DownloadCenter {
   }
 
   /** One result row; returns the element and registers its progress updater. */
-  row(item, { showSource = false } = {}) {
+  row(item, opts = {}) {
+    const { showSource = false } = opts;
     const action = h('div.dlc-action');
     const update = () => {
       const job = this.jobs.get(item.id);
@@ -492,7 +525,8 @@ export class DownloadCenter {
         action.replaceChildren(h('span.dlc-done', {}, tx('✓ In collection')));
       } else if (own && !job) {
         action.replaceChildren(this.ownedBadge(own, item.duration),
-          h('button.dbtn.small', { title: tx`${this.ownedLabel(own, item.duration)}. Download it anyway`, onclick: () => this.enqueue([item]) }, icon('download')));
+          h('button.dbtn.small', { title: tx`${this.ownedLabel(own, item.duration)}. Download it anyway`, onclick: () => this.enqueue([item]) }, icon('download')),
+          opts.feed ? h('button.dbtn.small.dlc-ignore', { title: tx('Hide it from New releases for good'), onclick: () => this.ignoreFeed(item) }, tx('Ignore')) : null);
       } else {
         const get = h('button.dbtn.small.dlc-get', { onclick: () => this.enqueue([item]) }, icon('download'), tx(' Download'));
         action.replaceChildren(...(job?.state === 'error' ? [h('span.rbi-error', { title: job.error }, tx('Failed ')), get] : [get]));
@@ -754,14 +788,15 @@ export class DownloadCenter {
               h('a.dlc-yt', { href: '#', title: m.url, onclick: (e) => { e.preventDefault(); window.rb.openExternal(m.url); } }, m.title), h('span.dim', {}, ` · ${m.channel ?? ''} · ${m.duration ? fmtTime(m.duration) : ''}`)].filter(Boolean)
               : [h('span.dim', {}, list?.search ? '' : tx('Waiting'))]));
       if (own) right.prepend(this.ownedBadge(own, t.duration));
+      const ignore = own && list?.followed && this.listNews?.some((x) => x.list === list) ? h('button.dbtn.small.dlc-ignore', { title: tx('Hide it from New releases for good'), onclick: () => this.ignoreListTrack(this.listNews.find((x) => x.list === list), t) }, tx('Ignore')) : null;
       const job = m ? this.jobs.get(m.id) : null;
       if (job && ACTIVE.has(job.state)) {
         const pct = Math.round(job.pct ?? 0);
         action.replaceChildren(h('div.dlc-prog', { style: { '--p': `${pct}%` } }, job.state === 'queued' ? tx('Queued') : job.state === 'converting' ? tx('Converting…') : `${pct}%`));
       } else if (m && (job?.state === 'done' || this.isDone(m.id))) action.replaceChildren(h('span.dlc-done', {}, '✓'));
-      else if (m) action.replaceChildren(h('button.dbtn.small.dlc-get', { onclick: () => this.enqueueSpotify(t, this.listOpts?.addToPlaylist !== false, list) }, icon('download')));
-      else if (list?.search && t.status === 'waiting') action.replaceChildren(h('button.dbtn.small.dlc-get', { title: tx('Find it on YouTube and download it'), onclick: () => this.findOne(t, list, { addToPlaylist: !!list.followed }) }, icon('download'), tx(' Download')));
-      else action.replaceChildren();
+      else if (m) action.replaceChildren(h('button.dbtn.small.dlc-get', { onclick: () => this.enqueueSpotify(t, this.listOpts?.addToPlaylist !== false, list) }, icon('download')), ignore);
+      else if (list?.search && t.status === 'waiting') action.replaceChildren(h('button.dbtn.small.dlc-get', { title: tx('Find it on YouTube and download it'), onclick: () => this.findOne(t, list, { addToPlaylist: !!list.followed }) }, icon('download'), tx(' Download')), ignore);
+      else action.replaceChildren(...(ignore ? [ignore] : []));
     };
     update();
     this.rows.push(update);
@@ -782,15 +817,18 @@ export class DownloadCenter {
     const fresh = items.filter((it) => it.isNew && !this.isDone(it.id) && !this.ownedUpload(it)?.sure);
     const lists = c.lists ?? [];
     // (the channel list first: list() starts the row updaters afresh)
-    const feedEl = this.checking && !this.feedItems ? h('p.dim', {}, tx('Checking followed channels and playlists…')) : (c.subs.length ? this.list(items, { showSource: true }) : (this.rows = [], null));
+    const feedEl = this.checking && !this.feedItems ? h('p.dim', {}, tx('Checking followed channels and playlists…')) : (c.subs.length ? this.list(items, { showSource: true, feed: true }) : (this.rows = [], null));
     // followed Spotify / Deezer playlists: the tracks added to them since last seen
     const listParts = (this.listNews ?? []).flatMap((x) => [
       h('div.dlc-bar.dlc-listnew', {}, h('span.dlc-logo.small', { innerHTML: LOGOS[x.list.platform] ?? '' }), h('b', {}, x.list.name),
         h('span.dlc-new', {}, `${x.tracks.length} NEW`), h('span.spacer'),
+        h('button.dbtn', { title: tx('These tracks are seen: they leave New releases'), onclick: () => this.markListNewsSeen(x) }, tx('Mark as seen')),
         h('button.dbtn.dlc-primary', { title: tx('Find each new track on YouTube and download it (into the playlist named after it)'), onclick: () => x.tracks.forEach((t) => { if (t.status === 'waiting' || t.status === 'error') this.findOne(t, x.list, { download: true, addToPlaylist: true }); }) }, tx`Find & download all ${x.tracks.length}`)),
       h('div.dlc-list', {}, x.tracks.map((t) => this.spotifyRow(t, x.list))),
     ]);
     this.body.replaceChildren(
+      this.newCount ? h('div.dlc-bar.dlc-seen-all', {}, h('span', {}, tx`${this.newCount} new`), h('span.spacer'),
+        h('button.dbtn', { title: tx('Everything new is seen: New releases empties until the next uploads'), onclick: () => { this.markSeen(); this.renderTab(false); } }, tx('Mark all as seen'))) : null,
       h('div.dlc-subs', {},
         c.subs.map((s) => h('span.chip', { title: s.url }, s.name, h('button.dlc-unfollow', { title: tx('Unfollow'), onclick: () => { this.unfollow(s.url); this.feedItems = null; this.checkFeeds(); } }, '×'))),
         lists.map((l) => h('span.chip.dlc-chip-list', { title: tx`${l.url}\nFollowed playlist: its new tracks show here` }, h('span.dlc-logo.tiny', { innerHTML: LOGOS[l.platform] ?? '' }), `★ ${l.name}`,

@@ -64,7 +64,7 @@ export class JogWheel {
       last = a;
       const ticks = (delta / (2 * Math.PI)) * TICKS_PER_TURN;
       if (this.search) d.jogSearch(ticks / 20);
-      else d.scratchMove(ticks);
+      else d.scratchFollow(ticks);
     });
     const up = () => { if (last === null) return; last = null; this.touched = false; if (!this.search) d.scratchEnd(); };
     this.canvas.addEventListener('pointerup', up);
