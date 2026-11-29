@@ -84,5 +84,25 @@ test('Gemini client: key stored encrypted, sent in a header, errors explained', 
   assert.equal(last.init.headers['x-goog-api-key'], key);
   assert.doesNotMatch(last.url, /AIza/, 'the key is not in the URL');
   await ai.configure({ key: 'bad'.padEnd(30, 'x') });
+  const before = calls.length;
   await assert.rejects(ai.ask('hello'), /Gemini: API key not valid/);
+  assert.equal(calls.length - before, 1, 'a refused key is not asked again');
+});
+
+test('Gemini client: an overloaded model is asked again, then the default model', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rb-ai-'));
+  const crypt = { encrypt: (s) => Buffer.from(`enc:${s}`).toString('base64'), decrypt: (b) => Buffer.from(b, 'base64').toString().slice(4) };
+  const asked = [];
+  const fetch = async (url) => {
+    const model = url.match(/models\/([^:]+):/)[1];
+    asked.push(model);
+    if (model === 'busy-model') return new Response(JSON.stringify({ error: { message: 'This model is currently experiencing high demand.' } }), { status: 503 });
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"ok":1}' }] } }] }));
+  };
+  const ai = new AiClient(join(dir, 'ai.json'), fetch, crypt);
+  await ai.configure({ key: 'AIzaSyTestKey0123456789abcdef', model: 'busy-model' });
+  const pauses = [];
+  assert.equal(await ai.ask('plan', { wait: async (ms) => { pauses.push(ms); } }), '{"ok":1}');
+  assert.deepEqual(asked, ['busy-model', 'busy-model', 'busy-model', 'gemini-flash-latest']);
+  assert.deepEqual(pauses, [2000, 5000]);
 });
