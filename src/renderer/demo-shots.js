@@ -318,6 +318,16 @@ export async function runShots(app) {
       closeDialog();
       await done;
     });
+    // ---- write into the other DJ software's library (the warning, the choices) ----
+    await attempt('dj library', async () => {
+      const { openDjLibrary } = await import('./ui/dj-library.js');
+      const done = openDjLibrary(app);
+      for (let k = 0; k < 40 && !document.querySelector('.djlib-warning'); k++) await wait(250);
+      await wait(300);
+      await shot('29-dj-library');
+      [...document.querySelectorAll('.overlay .dialog-buttons button')].at(-1)?.click();
+      await done;
+    });
   } catch (err) {
     report.ok = false;
     report.error = String(err?.stack ?? err);
