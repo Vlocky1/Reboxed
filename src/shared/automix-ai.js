@@ -34,6 +34,13 @@ function barAt(g, t) {
   return Math.round((g.indexAt(t) - g.indexAt(first)) / 4) + 1;
 }
 
+/** Where the music ends: the end of the last phrase (a silent tail does not count), else the length. */
+export function musicEnd(t, phrases = []) {
+  const dur = t.duration ?? 0;
+  const end = phrases.length ? phrases.at(-1).end : dur;
+  return end > dur * 0.5 ? Math.min(dur, end) : dur;
+}
+
 /**
  * Exit points (in the last part of the track) and entry points (in its first part) on bars:
  * phrase starts, cues, and blocks of 16 / 32 beats before the end. Each is {id, at, bar, what}.
@@ -52,9 +59,15 @@ export function mixPoints(t, phrases = []) {
   const cueName = (c) => (c.kind === 'hot' ? `hot cue ${String.fromCharCode(65 + c.slot)}` : c.kind === 'memory' ? 'memory cue' : `${c.kind} cue`) + (c.name ? ` "${c.name}"` : '');
   // exits: the DJ's own mix-out cue first, then the outro and the phrases of the last part
   for (const c of cues.filter((c) => c.kind === 'mixout')) add(out, 'o', c.start, cueName(c), 7);
-  for (const p of phrases.filter((p) => p.start >= dur * 0.45).reverse()) add(out, 'o', p.start, `${p.label} starts (${p.bars} bars)`, 7);
-  for (const c of cues.filter((c) => c.kind !== 'mixout' && c.start >= dur * 0.45)) add(out, 'o', c.start, cueName(c), 7);
-  if (g) for (const beats of [32, 64]) add(out, 'o', g.floorBar(dur - beats * g.period), `${beats} beats before the end`, 7);
+  for (const p of phrases.filter((p) => p.start >= dur * (p.label === 'OUTRO' ? 0.4 : 0.6)).reverse()) add(out, 'o', p.start, `${p.label} starts (${p.bars} bars)`, 7);
+  for (const c of cues.filter((c) => c.kind !== 'mixout' && c.start >= dur * 0.6)) add(out, 'o', c.start, cueName(c), 7);
+  // the last whole 32-beat phrases (8-bar blocks of the grid) before the music ends: the blend
+  // covers one phrase of each track, both phrases start and end together
+  if (g) {
+    const last = musicEnd(t, phrases);
+    const block = g.floorBar(last - 32 * g.period + 0.05, 8);
+    for (const k of [0, 1, 2]) add(out, 'o', g.timeOf(Math.round(g.indexAt(block)) - 32 * k), k ? `start of the 32-beat phrase ${k + 1}th from the end` : 'start of the last 32-beat phrase', 7);
+  }
   // entries: the start, the mix-in cue, the intro phrases and cues of the first part
   for (const c of cues.filter((c) => c.kind === 'mixin')) add(inn, 'i', c.start, cueName(c), 6);
   add(inn, 'i', g ? downbeatAfter(g, 0) : 0, 'first bar', 6);
@@ -91,9 +104,11 @@ export function automixPrompt(tracks, { keepOrder = false, analyses = [] } = {})
     keepOrder ? 'Keep the order of the list.' : 'Choose the order for a good flow: harmonic keys (same or neighbouring Camelot numbers, or the same number A/B), tempo steps of a few BPM, energy that builds then breathes (energy 0..1 is given).',
     'Every track lists its beat grid, its structure (phrases with their bars), its cues, and the exit points ("exits", ids o1, o2…) and entry points ("entries", ids i1, i2…) Reboxed found on bars.',
     'For every transition:',
-    '- out: the exit id of the outgoing track. Blend on phrase boundaries: start in the outro (or the last phrase before it) so the blend ends as the outgoing track ends its phrase; never cut a chorus or a drop in the middle;',
-    '- in: the entry id of the incoming track, usually its first bar or its intro, so that its intro plays during the blend and its first drop/chorus arrives right after the blend;',
-    `- beats: blend length, one of ${BEATS.join(', ')} (a multiple of the phrase: 16 or 32 for intros/outros of 8 bars or more; it must fit in what remains of the outgoing track after the exit);`,
+    'Mix phrase on phrase, as 95% of club transitions do: the exit is the start of a phrase of the outgoing track (its outro, or the phrase before it), the entry is the start of a phrase of the incoming track (its first bar or its intro), and the blend lasts exactly one phrase (32 beats in most cases). The two phrases then run together, start together and end together; the outgoing track is gone at the end of its phrase and the incoming one goes on into its next phrase (its drop/chorus).',
+    'Do NOT start so late that the blend ends with the very end of the outgoing file: its last seconds are often a fade or silence. Prefer the outro start or "the last 32-beat phrase" over later points.',
+    '- out: the exit id of the outgoing track; never in the middle of a chorus or a drop;',
+    '- in: the entry id of the incoming track, so that its intro plays during the blend;',
+    `- beats: blend length, one of ${BEATS.join(', ')}: the length of the phrase (32 normally, 16 for short intros/outros, 64 for long ones); it must fit in what remains of the outgoing music after the exit;`,
     `- style: one of ${Object.entries(STYLES).map(([k, v]) => `"${k}" (${v})`).join(', ')}.`,
     'Answer with JSON only: {"order":[track indexes], "transitions":[{"from":i,"to":j,"out":"o2","in":"i1","beats":n,"style":"...","why":"a few words"}]}, one transition per pair of consecutive tracks of the order.',
     `Tracks: ${JSON.stringify(tracks.map((t, i) => trackSummary(t, i, analyses[i])))}`,
@@ -114,7 +129,7 @@ export function parseAutomixPlan(text, tracks, { keepOrder = false, beats = 16, 
   if (!keepOrder) for (const x of Array.isArray(data?.order) ? data.order : []) { const i = Number(x); if (Number.isInteger(i) && i >= 0 && i < n && !order.includes(i)) order.push(i); }
   for (let i = 0; i < n; i++) if (!order.includes(i)) order.push(i);
   const given = new Map();
-  for (const t of Array.isArray(data?.transitions) ? data.transitions : []) given.set(`${Number(t?.from)}>${Number(t?.to)}`, t);
+  for (const t of Array.isArray(data?.transitions) ? data.transitions : []) { given.set(`${Number(t?.from)}>${Number(t?.to)}`, t); if (!given.has(`${Number(t?.from)}>`)) given.set(`${Number(t?.from)}>`, t); }
   const points = tracks.map((t, i) => mixPoints(t, analyses[i]?.phrases ?? []));
   const num = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
   const transitions = new Map();
@@ -122,18 +137,28 @@ export function parseAutomixPlan(text, tracks, { keepOrder = false, beats = 16, 
     const ia = order[k]; const ib = order[k + 1];
     const a = tracks[ia]; const b = tracks[ib];
     const ga = toBeatgrid(a.beatgrid); const gb = toBeatgrid(b.beatgrid);
-    const g = given.get(`${ia}>${ib}`) ?? {};
+    // the transition for this pair, else the one given for the same outgoing track (its exit still holds)
+    const exact = given.get(`${ia}>${ib}`);
+    const g = exact ?? (given.get(`${ia}>`) ? { ...given.get(`${ia}>`), in: null, inAt: null } : {});
     const da = a.duration ?? 0; const db = b.duration ?? 0;
     const beat = ga ? ga.period : 60 / (a.bpm || 120);
     let outAt = points[ia].out.find((p) => p.id === g.out)?.at ?? null;
     if (outAt == null && num(g.outAt) != null) outAt = ga ? snapBar(ga, num(g.outAt)) : num(g.outAt);
-    if (outAt != null && (outAt < da * 0.3 || outAt > da - 4 * beat)) outAt = null; // null: the Automix's own point
+    const end = musicEnd(a, analyses[ia]?.phrases ?? []);
+    if (outAt != null && (outAt < da * 0.3 || outAt > end - 4 * beat)) outAt = null; // null: the Automix's own point
     let inAt = points[ib].in.find((p) => p.id === g.in)?.at ?? null;
     if (inAt == null && num(g.inAt) != null) inAt = gb ? snapBar(gb, num(g.inAt)) : num(g.inAt);
     if (inAt != null && (inAt < 0 || inAt > db * 0.5)) inAt = null;
-    let len = BEATS.includes(Number(g.beats)) ? Number(g.beats) : beats;
-    // the blend has to end before the outgoing track does
-    if (outAt != null) while (len > 4 && outAt + len * beat > da - 0.2) len = BEATS[BEATS.indexOf(len) - 1];
+    // one phrase on one phrase: a 32-beat phrase of each track together (64 when asked), except for a cut
+    const asked = BEATS.includes(Number(g.beats)) ? Number(g.beats) : beats;
+    let len = g.style === 'cut' ? Math.min(asked, 8) : Math.max(asked, beats >= 32 ? 32 : 16);
+    // the blend has to end with the outgoing music: too late, the exit moves back one 32-beat phrase
+    // (the phrases stay together) rather than the blend getting shorter
+    if (outAt != null) {
+      const back = (t) => (ga ? ga.timeOf(Math.round(ga.indexAt(t)) - 32) : t - 32 * beat);
+      while (outAt + len * beat > end + 0.2 && back(outAt) >= da * 0.4) outAt = back(outAt);
+      while (len > 4 && outAt + len * beat > end + 0.2) len = BEATS[BEATS.indexOf(len) - 1];
+    }
     transitions.set(`${ia}>${ib}`, { outAt, inAt, beats: len, style: Object.hasOwn(STYLES, g.style) ? g.style : 'fade', why: String(g.why ?? '').slice(0, 120) });
   }
   return { order, transitions, understood: !!data };

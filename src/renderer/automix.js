@@ -81,9 +81,13 @@ export class Automix extends EventTarget {
     const out = deck.mixPoint('mixout');
     if (out) return out.start;
     const beatSec = deck.period || 0.5;
-    const mixSec = (this.step()?.beats ?? this.settings.mixBeats) * beatSec;
-    const at = Math.max(0, deck.duration - mixSec - beatSec);
-    return deck.bg ? deck.bg.floorBar(at) : at; // on a bar, so both tracks count their bars together
+    const beats = this.step()?.beats ?? this.settings.mixBeats;
+    // the end of the music (last phrase), not of the file: a fade or silence at the end does not count
+    const phrases = deck.analysis?.phrases?.phrases ?? [];
+    const end = phrases.length && phrases.at(-1).end > deck.duration * 0.5 ? Math.min(deck.duration, phrases.at(-1).end) : deck.duration;
+    const at = Math.max(0, end - beats * beatSec + 0.05);
+    // the start of the last whole phrase of that length on the grid: the incoming phrase runs with it
+    return deck.bg ? deck.bg.floorBar(at, Math.max(1, beats / 4)) : at;
   }
 
   /** Where the incoming track starts: the plan's entry, its mix-in cue, or its first bar. */

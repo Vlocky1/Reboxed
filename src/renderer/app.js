@@ -1324,7 +1324,7 @@ class App {
       }
       wait.textContent = tx`Gemini is planning the mix of ${tracks.length} track(s)…`;
       const answer = await window.rb.ai.ask(automixPrompt(tracks, { keepOrder, analyses }));
-      plan = parseAutomixPlan(answer, tracks, { keepOrder, beats: this.automix.settings.mixBeats, analyses });
+      plan = parseAutomixPlan(answer, tracks, { keepOrder, beats: 32, analyses });
     } catch (err) {
       wait.remove();
       toast(tx`AI Automix: ${errText(err)}`, 8000);
