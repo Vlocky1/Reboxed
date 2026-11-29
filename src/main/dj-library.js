@@ -52,6 +52,13 @@ export async function listBackups(paths) {
   try { return (await readdir(paths.backups)).filter((n) => existsSync(join(paths.backups, n, 'master.db'))).sort().reverse(); } catch { return []; }
 }
 
+/** Delete a copy put aside (only a folder of the copies). */
+export async function deleteBackup(paths, name) {
+  const dir = join(paths.backups, basename(String(name)));
+  if (!existsSync(join(dir, 'master.db'))) throw new Error('This copy is not complete');
+  await rm(dir, { recursive: true, force: true });
+}
+
 /** Put a copy back (the files that were there at that time; a -wal / -shm made since is removed). */
 export async function restoreBackup(paths, name) {
   const dir = join(paths.backups, basename(name));
@@ -142,15 +149,37 @@ export function writeToLibrary(db, { tracks, playlists = [], now = new Date(), f
     return cues.length;
   };
 
-  const byPath = db.prepare('select ID, UUID from djmdContent where FolderPath = ? and rb_local_deleted = 0 limit 1');
+  /** Reboxed's analysis (grid, waveforms, cues) as the software's own analysis files: no new analysis there. */
+  const writeAnalysis = (t, id, uuid) => {
+    const files = shareDir ? analysis(t, slash(t.path).replace(/^[A-Za-z]:/, '')) : null;
+    if (!files) return;
+    const rel = `/PIONEER/USBANLZ/${uuid.slice(0, 3)}/${uuid.slice(3)}`;
+    for (const [name, data] of [['ANLZ0000.DAT', files.dat], ['ANLZ0000.EXT', files.ext], ['ANLZ0000.2EX', files.ex2]]) {
+      if (!data) continue;
+      const local = join(shareDir, ...rel.split('/').filter(Boolean), name);
+      put(local, data);
+      const fileId = `${uuid}_${encodeURIComponent(`${rel}/${name}`)}`;
+      db.prepare('delete from contentFile where ID = ?').run(fileId);
+      insert('contentFile', {
+        ...base(), ID: fileId, ContentID: id, Path: `${rel}/${name}`,
+        Hash: createHash('md5').update(data).digest('hex'), Size: data.length, rb_local_path: local,
+        rb_insync_hash: null, rb_insync_local_usn: null, rb_file_hash_dirty: 0, rb_local_file_status: 0, rb_in_progress: 0, rb_process_type: 0, rb_temp_path: null, rb_priority: 50, rb_file_size_dirty: 0,
+      });
+    }
+    db.prepare('update djmdContent set AnalysisDataPath = ?, Analysed = 105, rb_local_usn = ?, updated_at = ? where ID = ?').run(`${rel}/ANLZ0000.DAT`, nextUsn(), at, id);
+    stats.analysed++;
+  };
+
+  const byPath = db.prepare('select ID, UUID, Analysed, AnalysisDataPath from djmdContent where FolderPath = ? and rb_local_deleted = 0 limit 1');
   const cueCount = db.prepare('select count(*) n from djmdCue where ContentID = ? and rb_local_deleted = 0');
   const contentId = new Map(); // Reboxed id -> content ID
   for (const t of tracks) {
     const path = slash(t.path);
     const old = byPath.get(path);
     if (old) {
-      // already there: never changed, except Reboxed's cues added when it has none there
+      // already there: never changed, except Reboxed's cues and analysis added when it has none there
       if (!cueCount.get(old.ID).n) stats.cues += writeCues(t, old.ID, old.UUID);
+      if (!old.Analysed && !old.AnalysisDataPath) writeAnalysis(t, old.ID, old.UUID);
       contentId.set(t.id, old.ID); stats.existing++; continue;
     }
     const info = fileInfo(t.path);
@@ -171,23 +200,7 @@ export function writeToLibrary(db, { tracks, playlists = [], now = new Date(), f
       rb_file_id: newId('djmdContent', 'rb_file_id'), Subtitle: t.mixName || null,
     });
     stats.cues += writeCues(t, id, uuid);
-    // Reboxed's analysis (grid, waveforms, cues) as the software's own analysis files: no new analysis there
-    const files = shareDir ? analysis(t, slash(t.path).replace(/^[A-Za-z]:/, '')) : null;
-    if (files) {
-      const rel = `/PIONEER/USBANLZ/${uuid.slice(0, 3)}/${uuid.slice(3)}`;
-      for (const [name, data] of [['ANLZ0000.DAT', files.dat], ['ANLZ0000.EXT', files.ext], ['ANLZ0000.2EX', files.ex2]]) {
-        if (!data) continue;
-        const local = join(shareDir, ...rel.split('/').filter(Boolean), name);
-        put(local, data);
-        insert('contentFile', {
-          ...base(), ID: `${uuid}_${encodeURIComponent(`${rel}/${name}`)}`, ContentID: id, Path: `${rel}/${name}`,
-          Hash: createHash('md5').update(data).digest('hex'), Size: data.length, rb_local_path: local,
-          rb_insync_hash: null, rb_insync_local_usn: null, rb_file_hash_dirty: 0, rb_local_file_status: 0, rb_in_progress: 0, rb_process_type: 0, rb_temp_path: null, rb_priority: 50, rb_file_size_dirty: 0,
-        });
-      }
-      db.prepare('update djmdContent set AnalysisDataPath = ?, Analysed = 105 where ID = ?').run(`${rel}/ANLZ0000.DAT`, id);
-      stats.analysed++;
-    }
+    writeAnalysis(t, id, uuid);
     contentId.set(t.id, id);
     stats.added++;
   }

@@ -27,7 +27,7 @@ import { MetadataLookup } from './metadata.js';
 import { Updater } from './updater.js';
 import { LicenseManager } from './license.js';
 import { AiClient } from './ai.js';
-import { libraryPaths, listBackups as djlibBackups, restoreBackup as djlibRestore, sendToLibrary } from './dj-library.js';
+import { deleteBackup as djlibDelete, libraryPaths, listBackups as djlibBackups, restoreBackup as djlibRestore, sendToLibrary } from './dj-library.js';
 import { PRODUCT } from '../shared/product.js';
 import { constants as osConstants, getPriority, hostname, setPriority, totalmem } from 'node:os';
 import { guardIpc, hardenContents, hardenSession } from './security.js';
@@ -300,6 +300,7 @@ function registerIpc(win) {
       return (path) => buildAnlz({ path, beats, cues: cuesOf(t), waveform });
     },
   }));
+  ipcMain.handle('djlib:deleteBackup', async (_e, name) => { await djlibDelete(djlib, String(name)); return djlibBackups(djlib); });
   ipcMain.handle('djlib:restore', async (_e, name) => {
     if (await otherSoftwareRunning()) throw new Error('Close your other DJ software first: nothing was changed');
     await djlibRestore(djlib, String(name));
