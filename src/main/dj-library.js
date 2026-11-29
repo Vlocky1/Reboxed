@@ -15,6 +15,11 @@ const FILE_TYPES = { '.mp3': 1, '.mp4': 3, '.m4a': 4, '.aac': 4, '.flac': 5, '.w
 // Hot cue A..H -> Kind (that software skips 4: D is 5).
 const HOT_KIND = [1, 2, 3, 5, 6, 7, 8, 9];
 export const FOLDER_NAME = 'Reboxed';
+// djmdContent.ContentLink: bit flags of the analysis data a track has (read from a real library: 1 300
+// tracks). 0xE: not analysed; 0xC060E: analysed with .DAT, .EXT and .2EX (what Reboxed writes); 0x2C060E
+// adds the .3EX. With any other value the software ignores the colour waveforms (blue only).
+export const LINK_NOT_ANALYSED = 0xe;
+export const LINK_ANALYSED = 0xc060e;
 const BACKUPS = 'reboxed-backups';
 const FILES = ['master.db', 'master.db-wal', 'master.db-shm', 'masterPlaylists6.xml'];
 
@@ -84,8 +89,7 @@ export function writeToLibrary(db, { tracks, playlists = [], now = new Date(), f
   if (!Number.isInteger(usn)) throw new Error('This library is not in the expected format: nothing was changed');
   const nextUsn = () => ++usn;
   const device = db.prepare('select ID, MasterDBID from djmdDevice limit 1').get();
-  const trackMenu = db.prepare("select rb_local_usn from djmdMenuItems where Name = 'TRACK'").get();
-  if (!device || !trackMenu) throw new Error('This library is not in the expected format: nothing was changed');
+  if (!device) throw new Error('This library is not in the expected format: nothing was changed');
   const cols = (t) => new Set(db.prepare(`pragma table_info(${t})`).all().map((c) => c.name));
   const known = { djmdContent: cols('djmdContent'), contentCue: cols('contentCue') };
   const used = (table, field = 'ID') => { const q = db.prepare(`select 1 from ${table} where ${field} = ? limit 1`); return (id) => !!q.get(String(id)); };
@@ -167,11 +171,11 @@ export function writeToLibrary(db, { tracks, playlists = [], now = new Date(), f
       });
     }
     // AnalysisUpdated: set on every track the software analysed itself (1 = analysed once)
-    db.prepare("update djmdContent set AnalysisDataPath = ?, Analysed = 105, AnalysisUpdated = '1', rb_local_usn = ?, updated_at = ? where ID = ?").run(`${rel}/ANLZ0000.DAT`, nextUsn(), at, id);
+    db.prepare("update djmdContent set AnalysisDataPath = ?, Analysed = 105, AnalysisUpdated = '1', ContentLink = ?, rb_local_usn = ?, updated_at = ? where ID = ?").run(`${rel}/ANLZ0000.DAT`, LINK_ANALYSED, nextUsn(), at, id);
     stats.analysed++;
   };
 
-  const byPath = db.prepare('select ID, UUID, Analysed, AnalysisDataPath, AnalysisUpdated from djmdContent where FolderPath = ? and rb_local_deleted = 0 limit 1');
+  const byPath = db.prepare('select ID, UUID, Analysed, AnalysisDataPath, AnalysisUpdated, ContentLink from djmdContent where FolderPath = ? and rb_local_deleted = 0 limit 1');
   const cueCount = db.prepare('select count(*) n from djmdCue where ContentID = ? and rb_local_deleted = 0');
   const contentId = new Map(); // Reboxed id -> content ID
   for (const t of tracks) {
@@ -182,7 +186,8 @@ export function writeToLibrary(db, { tracks, playlists = [], now = new Date(), f
       if (!cueCount.get(old.ID).n) stats.cues += writeCues(t, old.ID, old.UUID);
       if (!old.Analysed && !old.AnalysisDataPath) writeAnalysis(t, old.ID, old.UUID);
       // analysed by Reboxed 1.36.1-1.36.2: the update mark the software sets on every analysed track
-      else if (old.AnalysisDataPath && old.AnalysisUpdated == null) db.prepare("update djmdContent set AnalysisUpdated = '1', rb_local_usn = ?, updated_at = ? where ID = ?").run(nextUsn(), at, old.ID);
+      // (and the analysis flags they wrote wrong: 13, not a flag value, kept the colour waveforms hidden)
+      else if (old.AnalysisDataPath && (old.AnalysisUpdated == null || old.ContentLink === 13)) db.prepare("update djmdContent set AnalysisUpdated = coalesce(AnalysisUpdated, '1'), ContentLink = ?, rb_local_usn = ?, updated_at = ? where ID = ?").run(LINK_ANALYSED, nextUsn(), at, old.ID);
       contentId.set(t.id, old.ID); stats.existing++; continue;
     }
     const info = fileInfo(t.path);
@@ -199,7 +204,7 @@ export function writeToLibrary(db, { tracks, playlists = [], now = new Date(), f
       BitRate: t.bitrate || 0, SampleRate: t.sampleRate || 0, BitDepth: 16, Commnt: t.comments ?? '', FileType: type, Rating: Math.max(0, Math.min(5, t.rating ?? 0)),
       ReleaseYear: t.year || null, ColorID: String(TRACK_COLORS.indexOf(t.color) + 1), DJPlayCount: 0, ImagePath: '', MasterDBID: device.MasterDBID, MasterSongID: id,
       AnalysisDataPath: '', FileSize: info.size, Analysed: 0, ReleaseDate: '', DateCreated: day(now), StockDate: (t.dateAdded || day(now)).slice(0, 10),
-      ContentLink: trackMenu.rb_local_usn, HotCueAutoLoad: 'on', OrgFolderPath: '', ExtInfo: 'null', ServiceID: 0, DeviceID: device.ID,
+      ContentLink: LINK_NOT_ANALYSED, HotCueAutoLoad: 'on', OrgFolderPath: '', ExtInfo: 'null', ServiceID: 0, DeviceID: device.ID,
       rb_file_id: newId('djmdContent', 'rb_file_id'), Subtitle: t.mixName || null,
     });
     stats.cues += writeCues(t, id, uuid);

@@ -58,7 +58,7 @@ test('new tracks with their names, key, cues; the existing one untouched; playli
   assert.equal(row.StockDate, '2026-11-01');
   assert.equal(row.MasterSongID, row.ID);
   assert.equal(row.DeviceID, 'dev-1');
-  assert.equal(row.ContentLink, 13);
+  assert.equal(row.ContentLink, 0xe, 'not analysed: the flags of a track not analysed');
   assert.equal(row.Analysed, 0, 'the software analyses it itself');
   assert.equal(db.prepare('select FileType from djmdContent where FolderPath like ?').get('%New 2.flac').FileType, 5);
   assert.equal(db.prepare('select count(*) n from djmdArtist where Name = ?').get('DJ Test').n, 1, 'one artist for both tracks');
@@ -148,6 +148,7 @@ test("Reboxed's analysis goes along as the software's own analysis files: no new
   const a = db.prepare("select * from djmdContent where FolderPath = 'J:/Tracks/A.mp3'").get();
   assert.equal(a.Analysed, 105);
   assert.equal(a.AnalysisUpdated, '1', 'like every track the software analysed');
+  assert.equal(a.ContentLink, 0xc060e, 'analysed with .DAT, .EXT and .2EX: the flags that show the colour waveforms');
   assert.equal(a.AnalysisDataPath, `/PIONEER/USBANLZ/${a.UUID.slice(0, 3)}/${a.UUID.slice(3)}/ANLZ0000.DAT`);
   assert.deepEqual([...written.keys()], ['DAT', 'EXT'].map((x) => join('C:\\share', 'PIONEER', 'USBANLZ', a.UUID.slice(0, 3), a.UUID.slice(3), `ANLZ0000.${x}`)));
   const rows = db.prepare('select * from contentFile where ContentID = ? order by Path').all(a.ID);
@@ -167,6 +168,19 @@ test("Reboxed's analysis goes along as the software's own analysis files: no new
   assert.equal(b.Analysed, 105);
   assert.ok([...written.keys()].every((k) => k.includes(b.UUID.slice(3))));
   assert.equal(db.prepare('select Hash from contentFile where ContentID = ? and Path like ?').get(a.ID, '%DAT').Hash, createHash('md5').update('dat').digest('hex'), 'A untouched');
+  db.close();
+});
+
+test('tracks analysed by Reboxed 1.36.1-1.36.3 (ContentLink 13) get the flags that show the colour waveforms', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rbx-djlib-link-'));
+  const file = join(dir, 'master.db');
+  makeLibrary(file);
+  const db = openLibrary(Database, file, { key: null });
+  db.prepare("insert into djmdContent (ID, UUID, FolderPath, Title, Analysed, AnalysisDataPath, AnalysisUpdated, ContentLink, created_at, updated_at, rb_local_deleted) values ('222', 'u-222', 'J:/Tracks/Sent.mp3', 'Sent', 105, '/PIONEER/USBANLZ/x/y/ANLZ0000.DAT', '1', 13, ?, ?, 0)").run(AT, AT);
+  db.prepare("insert into djmdContent (ID, UUID, FolderPath, Title, Analysed, AnalysisDataPath, AnalysisUpdated, ContentLink, created_at, updated_at, rb_local_deleted) values ('333', 'u-333', 'J:/Tracks/Own.mp3', 'Own', 105, '/PIONEER/USBANLZ/a/b/ANLZ0000.DAT', '2', 2885134, ?, ?, 0)").run(AT, AT);
+  writeToLibrary(db, { tracks: [track('s', 'J:\\Tracks\\Sent.mp3'), track('o', 'J:\\Tracks\\Own.mp3')], now: NOW, fileInfo: () => ({ size: 1 }) });
+  assert.equal(db.prepare("select ContentLink from djmdContent where ID = '222'").get().ContentLink, 0xc060e);
+  assert.equal(db.prepare("select ContentLink, AnalysisUpdated from djmdContent where ID = '333'").get().ContentLink, 2885134, "the software's own tracks untouched");
   db.close();
 });
 
