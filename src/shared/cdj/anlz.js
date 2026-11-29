@@ -96,7 +96,8 @@ function pcpt(c, prev, next) {
 function cueList(type, cues) {
   const body = new Out();
   cues.forEach((c, i) => body.raw(type === 0 ? pcpt(c, i ? i - 1 : 0xffff, i < cues.length - 1 ? i + 1 : 0xffff) : pcpt(c, 0xffff, 0xffff)));
-  const header = new Out().u32(type).u16(0).u16(cues.length).u32(type === 0 ? cues.length : 0xffffffff).bytes();
+  // the software writes 0xffffffff when a list is empty (memory cues included)
+  const header = new Out().u32(type).u16(0).u16(cues.length).u32(type === 0 && cues.length ? cues.length : 0xffffffff).bytes();
   return section('PCOB', header, body.bytes());
 }
 
