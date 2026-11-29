@@ -26,6 +26,7 @@ import { PadSurface } from './controller/launchpad.js';
 import { PadSamplerView } from './ui/pad-sampler-view.js';
 import { openManual } from './ui/manual.js';
 import { Automix } from './automix.js';
+import { automixPrompt, parseAutomixPlan } from '../shared/automix-ai.js';
 import { DrumSwap } from './audio/groove.js';
 import { BeatFxUnit, PAD_FX, BEAT_FX } from './audio/fx.js';
 import { encodeWav } from '../shared/wav.js';
@@ -1274,6 +1275,8 @@ class App {
           const from = Math.max(0, this.browser.anchor ?? 0);
           a.start(rows.map((x) => x.track.id), from);
         } },
+      a.active ? null : { label: tx('Start AI Automix (Gemini orders and mixes the list)'), action: () => this.startAiAutomix() },
+      a.active ? null : { label: tx('AI Automix: keep the list order'), checked: !!a.settings.aiKeepOrder, action: () => save({ aiKeepOrder: !a.settings.aiKeepOrder }) },
       '-',
       { label: tx('Crossfade length'), submenu: [4, 8, 16, 32].map((b) => ({ label: `${b} beats`, checked: a.settings.mixBeats === b, action: () => save({ mixBeats: b }) })) },
       { label: tx('Repeat'), checked: a.settings.repeat, action: () => save({ repeat: !a.settings.repeat }) },
@@ -1281,10 +1284,39 @@ class App {
     ]);
   }
 
+  /**
+   * AI Automix: Gemini plans the set from the list shown (order, exit and entry points, length and
+   * technique of each transition), then the Automix plays it. Only names, BPM, keys and cue times are sent.
+   */
+  async startAiAutomix() {
+    const rows = this.browser.rows;
+    if (!rows.length) { toast(tx('The current list is empty')); return; }
+    const from = Math.max(0, this.browser.anchor ?? 0);
+    const tracks = rows.slice(from, from + 40).map((x) => x.track);
+    const keepOrder = !!this.automix.settings.aiKeepOrder;
+    const wait = toast(tx`Gemini is planning the mix of ${tracks.length} track(s)…`, 120000);
+    let plan;
+    try {
+      const answer = await window.rb.ai.ask(automixPrompt(tracks, { keepOrder }));
+      plan = parseAutomixPlan(answer, tracks, { keepOrder, beats: this.automix.settings.mixBeats });
+    } catch (err) {
+      wait.remove();
+      toast(tx`AI Automix: ${errText(err)}`, 8000);
+      return;
+    }
+    wait.remove();
+    if (!plan.understood) toast(tx('Gemini\'s answer was not understood: the list is mixed with the usual Automix.'), 6000);
+    const ids = plan.order.map((i) => tracks[i].id);
+    const byIds = new Map([...plan.transitions].map(([k, v]) => { const [i, j] = k.split('>').map(Number); return [`${tracks[i].id}>${tracks[j].id}`, v]; }));
+    await this.automix.start(ids, 0, byIds);
+    const first = plan.transitions.get(`${plan.order[0]}>${plan.order[1]}`);
+    toast(tx`AI Automix: ${ids.length} track(s) in the order Gemini chose${first?.why ? ` · first transition: ${first.why}` : ''}`, 8000);
+  }
+
   refreshAutomix() {
     const a = this.automix;
     this.automixBtn.classList.toggle('on', a.active);
-    this.automixStatus.textContent = a.active ? `${a.mixing ? tx('mixing → ') : ''}${a.index + 1}/${a.queue.length}` : '';
+    this.automixStatus.textContent = a.active ? `${a.plan ? 'AI · ' : ''}${a.mixing ? tx('mixing → ') : ''}${a.index + 1}/${a.queue.length}` : '';
   }
 
   // ---- beatgrid editing ------------------------------------------------------------------------
@@ -1890,6 +1922,36 @@ async function smoke(app) {
     step('automix transition', app.automix.index === 1 && second.track?.id === id128 && second.playing && !first.playing && app.engine.crossfader > 0.9,
       `index=${app.automix.index} xf=${app.engine.crossfader.toFixed(2)}`);
     app.automix.stop(); second.pause();
+    // AI plan: entry point, length and technique of the transition (bass swap) come from the plan
+    {
+      const plan = new Map([[`${id128}>${id100}`, { outAt: null, inAt: 2, beats: 4, style: 'bass_swap', why: 'smoke' }]]);
+      await app.automix.start([id128, id100], 0, plan);
+      const a = app.engine.decks[app.automix.cur];
+      a.seek(a.duration - 5);
+      const t1 = performance.now();
+      let swapSeen = false;
+      while (app.automix.index === 0 && performance.now() - t1 < 12000) {
+        if (app.automix.mixing) swapSeen ||= app.engine.channels[1 - app.automix.cur].state.eq.low < -20;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const b = app.engine.decks[app.automix.cur];
+      step('ai automix plan', app.automix.index === 1 && b.track?.id === id100 && b.playing && swapSeen && app.engine.channels.every((c) => Math.abs(c.state.eq.low) < 0.5),
+        `index=${app.automix.index} swap=${swapSeen} eq=${app.engine.channels.map((c) => c.state.eq.low.toFixed(1)).join(',')}`);
+      app.automix.stop(); b.pause();
+    }
+    // On-screen jog dragged with the mouse: two quick turns move the play head by exactly two turns (3.6 s)
+    {
+      const j = app.engine.decks[0];
+      j.pause(); j.seek(20);
+      await new Promise((r) => setTimeout(r, 150));
+      const p0 = j.position();
+      j.scratchStart();
+      for (let k = 0; k < 8; k++) { j.scratchFollow(180); await new Promise((r) => setTimeout(r, 15)); } // 2 turns in ~120 ms
+      await new Promise((r) => setTimeout(r, 400));
+      const moved = j.position() - p0;
+      j.scratchEnd();
+      step('jog follows the mouse', Math.abs(moved - 3.6) < 0.08, `moved ${moved.toFixed(3)} s for 2 turns (3.6 s)`);
+    }
     app.engine.setCrossfader(0);
     d1.play();
 

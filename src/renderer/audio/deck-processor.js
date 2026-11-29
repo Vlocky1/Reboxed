@@ -242,8 +242,11 @@ class DeckProcessor extends AudioWorkletProcessor {
       case 'scratch':
         this.scratching = m.on;
         if (m.on) { this.scratchRate = this.playing ? this.rate : 0; this.scratchTarget = 0; this.resetGrains(); }
+        this.scratchGoal = null;
         break;
-      case 'scratchRate': this.scratchTarget = m.rate; break;
+      case 'scratchRate': if (this.scratchGoal == null) this.scratchTarget = m.rate; break;
+      // mouse on the platter: a position to reach (frames), followed in ~20 ms
+      case 'scratchGoal': this.scratchGoal = this.toFrames(m.pos); break;
       case 'play': this.playing = true; this.slipPos = this.pos; this.gain = 0; break;
       case 'pause': this.playing = false; break;
       case 'seek':
@@ -351,6 +354,8 @@ class DeckProcessor extends AudioWorkletProcessor {
     const pitch = 2 ** (this.keyShift / 12);
     const stretch = (this.keyLock || this.keyShift !== 0) && !this.reverse && !this.scratching;
     if (this.scratching) {
+      // Mouse on the platter: the speed that reaches the platter's position in ~20 ms.
+      if (this.scratchGoal != null) this.scratchTarget = Math.max(-24, Math.min(24, (this.scratchGoal - this.pos) / (0.02 * sampleRate) / ratio));
       // Smooth the jog speed (a few ms) so discrete jog ticks don't crackle.
       this.scratchRate += (this.scratchTarget - this.scratchRate) * 0.08;
       speed = this.scratchRate * ratio;
