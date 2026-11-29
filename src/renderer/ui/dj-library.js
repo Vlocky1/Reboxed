@@ -47,10 +47,12 @@ export async function openDjLibrary(app) {
   const showBackups = (list) => restoreBox.replaceChildren(...(list.length ? [
     h('h4', {}, tx('Copies put aside')),
     h('p.dim', {}, tx('A full copy of that library is made before each send. Restoring one undoes every send made after it.')),
-    ...list.slice(0, 5).map((name) => h('div.frow', {}, h('span', {}, when(name)), h('button.dbtn.small', { onclick: async () => {
+    ...list.map((name) => h('div.frow', {}, h('span', {}, when(name)), h('button.dbtn.small', { onclick: async () => {
       if (!(await modal(tx('Restore this copy?'), h('p', {}, tx`The library of your other DJ software goes back to how it was on ${when(name)}. Anything done in it since is lost.`)))) return;
       try { showBackups(await window.rb.djlib.restore(name)); toast(tx('Copy restored')); } catch (err) { toast(errText(err), 8000); }
-    } }, tx('Restore')))),
+    } }, tx('Restore')), h('button.dbtn.small.djlib-del', { title: tx('Delete this copy'), onclick: async () => {
+      try { showBackups(await window.rb.djlib.deleteBackup(name)); } catch (err) { toast(errText(err), 8000); }
+    } }, '✕'))),
   ] : []));
   showBackups(st.backups ?? []);
 

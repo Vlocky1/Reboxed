@@ -80,6 +80,7 @@ const api = {
     status: () => ipcRenderer.invoke('djlib:status'),
     send: (job) => ipcRenderer.invoke('djlib:send', job),
     restore: (name) => ipcRenderer.invoke('djlib:restore', name),
+    deleteBackup: (name) => ipcRenderer.invoke('djlib:deleteBackup', name),
   },
   cdj: {
     drives: () => ipcRenderer.invoke('cdj:drives'),
