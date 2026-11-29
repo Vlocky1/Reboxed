@@ -81,8 +81,24 @@ export class Automix extends EventTarget {
     const out = deck.mixPoint('mixout');
     if (out) return out.start;
     const beatSec = deck.period || 0.5;
-    const mixSec = (this.step()?.beats ?? this.settings.mixBeats) * beatSec;
-    return Math.max(0, deck.duration - mixSec - beatSec);
+    const beats = this.step()?.beats ?? this.settings.mixBeats;
+    // the end of the music (last phrase), not of the file: a fade or silence at the end does not count
+    const phrases = deck.analysis?.phrases?.phrases ?? [];
+    const end = phrases.length && phrases.at(-1).end > deck.duration * 0.5 ? Math.min(deck.duration, phrases.at(-1).end) : deck.duration;
+    const at = Math.max(0, end - beats * beatSec + 0.05);
+    // the start of the last whole phrase of that length on the grid: the incoming phrase runs with it
+    return deck.bg ? deck.bg.floorBar(at, Math.max(1, beats / 4)) : at;
+  }
+
+  /** Where the incoming track starts: the plan's entry, its mix-in cue, or its first bar. */
+  mixInPoint(deck, plan) {
+    if (plan?.inAt != null) return plan.inAt;
+    const mixIn = deck.mixPoint('mixin');
+    if (mixIn) return mixIn.start;
+    const g = deck.bg;
+    if (!g) return 0;
+    const b = g.floorBar(0);
+    return b < -0.01 ? g.timeOf(Math.round(g.indexAt(b)) + 4) : Math.max(0, b);
   }
 
   /** One frame of a transition: crossfader, EQ and filter by technique (k: 0 -> 1). */
@@ -90,20 +106,25 @@ export class Automix extends EventTarget {
     const { style } = this.mixing;
     const from = this.cur; const to = 1 - this.cur;
     const a = from === 0 ? -1 : 1; // the outgoing side of the crossfader
-    const lerp = (x, y, t) => x + (y - x) * Math.max(0, Math.min(1, t));
-    if (style === 'cut') { this.setCrossfader(k < 0.5 ? a : -a); return; }
+    const clamp = (t) => Math.max(0, Math.min(1, t));
+    const ease = (t) => { t = clamp(t); return t * t * (3 - 2 * t); }; // smoothstep: no audible corner
+    const lerp = (x, y, t) => x + (y - x) * clamp(t);
+    if (style === 'cut') { this.setCrossfader(-a); return; } // on the downbeat the transition starts on
     if (style === 'bass_swap') {
-      // both tracks meet in the middle, the bass changes hands at half time, then the new one takes over
-      this.setCrossfader(k < 0.25 ? lerp(a, 0, k / 0.25) : k < 0.75 ? 0 : lerp(0, -a, (k - 0.75) / 0.25));
-      this.setControl(to, 'low', k < 0.5 ? 0 : 0.5);
-      this.setControl(from, 'low', k < 0.5 ? 0.5 : 0);
+      // the incoming track rises without bass, the basses change hands on the middle downbeat
+      // (over one beat), then the outgoing track leaves
+      const beat = 1 / Math.max(4, this.mixing.beats);
+      const swap = ease((k - 0.5) / beat);
+      this.setCrossfader(k < 0.5 ? lerp(a, 0, ease(k / 0.5)) : lerp(0, -a, ease((k - 0.5 - beat) / (0.5 - beat))));
+      this.setControl(to, 'low', 0.5 * swap);
+      this.setControl(from, 'low', 0.5 * (1 - swap));
       return;
     }
     if (style === 'filter') {
-      this.setControl(from, 'color', lerp(0.5, 0.95, k));   // high-pass sweep out
-      this.setControl(to, 'color', lerp(0.1, 0.5, k));      // low-pass opens
+      this.setControl(from, 'color', lerp(0.5, 0.92, ease(k)));      // high-pass sweep out
+      this.setControl(to, 'color', lerp(0.12, 0.5, ease(k / 0.75)));  // low-pass opens, fully open before the end
     }
-    this.setCrossfader(lerp(a, -a, k));
+    this.setCrossfader(lerp(a, -a, ease(k)));
   }
 
   tick() {
@@ -149,17 +170,17 @@ export class Automix extends EventTarget {
     if (to.track?.id === this.queue[next] && to.loaded && !to.playing && pos >= this.mixOutPoint(from)) {
       const plan = this.step(next);
       this.app.engine.setMasterDeck(this.cur);
-      const mixIn = to.mixPoint('mixin');
-      if (plan?.inAt != null) to.seek(plan.inAt);
-      else if (mixIn) to.seek(mixIn.start);
       if (!to.sync) to.toggleSync();
+      // the frame came a few ms after the exit point: the incoming track starts as far after its entry
+      const late = Math.max(0, pos - this.mixOutPoint(from));
+      to.seek(this.mixInPoint(to, plan) + late * (from.currentBpm / (to.originalBpm || from.currentBpm || 1)));
       const style = plan?.style ?? 'fade';
       if (style === 'bass_swap') this.setControl(otherIdx, 'low', 0);
       if (style === 'filter') this.setControl(otherIdx, 'color', 0.1);
       to.play();
-      const beats = style === 'cut' ? 2 : plan?.beats ?? this.settings.mixBeats;
+      const beats = style === 'cut' ? 1 : plan?.beats ?? this.settings.mixBeats;
       const dur = beats * (60 / (from.currentBpm || 120));
-      this.mixing = { start: performance.now(), dur, nextIndex: next, style };
+      this.mixing = { start: performance.now() - late * 1000, dur, nextIndex: next, style, beats };
       this.emit();
     }
   }

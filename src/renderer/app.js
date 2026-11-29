@@ -465,6 +465,20 @@ class App {
     return this.library.update(t.id, { beatgrid: grid, bpm: grid.bpm });
   }
 
+  /** The phrases of a track, analysing it when needed (the whole analysis if it never had one). */
+  async structureOf(trackId) {
+    const t = this.library.get(trackId);
+    if (!t?.path) return [];
+    const buffer = await this.analyzer.decode(t.path);
+    const stored = await window.rb.getAnalysis(trackId).catch(() => null);
+    if (!stored) return (await this.storeAnalysis(trackId, await this.analyzer.analyzeBuffer(buffer, this.analysisOptions(t)), buffer.duration))?.phrases?.phrases ?? [];
+    const grid = t.beatgrid ?? stored.beatgrid;
+    if (!grid) return [];
+    const { phrases } = await this.analyzer.phrasesFor(buffer, grid);
+    if (!stored.phrases?.edited) await window.rb.putAnalysis(trackId, { ...stored, phrases });
+    return phrases?.phrases ?? [];
+  }
+
   /** New phrase analysis on the track's own grid; stored and shown on the decks that hold the track. */
   async refreshPhrases(trackId, buffer, grid) {
     try {
@@ -1294,11 +1308,23 @@ class App {
     const from = Math.max(0, this.browser.anchor ?? 0);
     const tracks = rows.slice(from, from + 40).map((x) => x.track);
     const keepOrder = !!this.automix.settings.aiKeepOrder;
-    const wait = toast(tx`Gemini is planning the mix of ${tracks.length} track(s)…`, 120000);
+    const wait = toast(tx`Gemini is planning the mix of ${tracks.length} track(s)…`, 600000);
     let plan;
     try {
-      const answer = await window.rb.ai.ask(automixPrompt(tracks, { keepOrder }));
-      plan = parseAutomixPlan(answer, tracks, { keepOrder, beats: this.automix.settings.mixBeats });
+      // the phrases of each track (intro, verse, chorus, outro… with their bars), from its analysis;
+      // tracks never analysed for their structure are analysed now (once, kept for next time)
+      const analyses = [];
+      for (const [k, t] of tracks.entries()) {
+        let phrases = (await window.rb.getAnalysis(t.id).catch(() => null))?.phrases?.phrases ?? [];
+        if (!phrases.length) {
+          wait.textContent = tx`Reading the structure of the tracks (intro, chorus, outro…) ${k + 1}/${tracks.length}…`;
+          phrases = await this.structureOf(t.id).catch((err) => { console.warn('phrases', err); return []; });
+        }
+        analyses.push({ phrases });
+      }
+      wait.textContent = tx`Gemini is planning the mix of ${tracks.length} track(s)…`;
+      const answer = await window.rb.ai.ask(automixPrompt(tracks, { keepOrder, analyses }));
+      plan = parseAutomixPlan(answer, tracks, { keepOrder, beats: 32, analyses });
     } catch (err) {
       wait.remove();
       toast(tx`AI Automix: ${errText(err)}`, 8000);
