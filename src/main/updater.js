@@ -5,7 +5,7 @@ import { createWriteStream } from 'node:fs';
 import { mkdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
-export const REPO = 'Vlocky1/Reboxed';
+export const REPO = 'Reboxed/downloads'; // public: installers only (the code repository is private)
 
 /** "v1.10.0" -> [1, 10, 0]; compares numerically (1.10 > 1.9). */
 export function compareVersions(a, b) {

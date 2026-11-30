@@ -63,9 +63,9 @@ export function openUpdateDialog(app, info = app.updateInfo) {
 }
 
 export const LINKS = {
-  github: 'https://github.com/Vlocky1/Reboxed',
-  releases: 'https://github.com/Vlocky1/Reboxed/releases',
-  issues: 'https://github.com/Vlocky1/Reboxed/issues',
+  github: 'https://github.com/Reboxed/downloads',
+  releases: 'https://github.com/Reboxed/downloads/releases',
+  issues: 'https://github.com/Reboxed/downloads/issues',
   website: 'https://reboxed.github.io/',
   instagram: 'https://www.instagram.com/rebox.ed/',
 };
