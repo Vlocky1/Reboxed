@@ -2,6 +2,10 @@
 import { tx } from '../../shared/i18n.js';
 import { icon } from './icons.js';
 
+/** The online wiki (one page per feature). page: 'wiki-spotify'… or '' for the index. */
+export const WIKI = 'https://reboxed.github.io/';
+export function openWiki(page = 'wiki') { window.rb.openExternal(`${WIKI}${page || 'wiki'}.html`); }
+
 /**
  * h('div.cls#id', {attrs/props/on*}, ...children)
  * @returns {HTMLElement}
@@ -173,8 +177,13 @@ export function confirmDialog(title, text) {
  *   details: a paragraph, several, or numbered steps (with optional notes under them)
  * @param {{tag?: string}} [o] tag of the short line ('p' in a page, 'small' under a control)
  */
-export function help(short, more = null, { tag = 'p' } = {}) {
+export function help(short, more = null, { tag = 'p', wiki = null } = {}) {
   const line = h(`${tag}.hint`, {}, short);
+  // the details live in the wiki: "?" opens its page in the browser
+  if (wiki) {
+    line.append(' ', h('button.help-btn', { type: 'button', title: tx('Open the wiki page'), onclick: () => openWiki(wiki) }, '?'));
+    return line;
+  }
   if (!more) return line;
   const parts = typeof more === 'string' ? [h('p', {}, more)]
     : Array.isArray(more) ? more.map((m) => (typeof m === 'string' ? h('p', {}, m) : m))
