@@ -12,8 +12,8 @@ test('versions compare numerically', () => {
   assert.equal(compareVersions('2.0', '1.99.99'), 1);
 });
 
-const release = (tag, assets) => ({ tag_name: tag, html_url: `https://github.com/Vlocky1/Reboxed/releases/tag/${tag}`, body: 'Notes', assets });
-const setup = (v) => ({ name: `Reboxed-Setup-${v}.exe`, size: 5, browser_download_url: `https://github.com/Vlocky1/Reboxed/releases/download/v${v}/Reboxed-Setup-${v}.exe` });
+const release = (tag, assets) => ({ tag_name: tag, html_url: `https://github.com/Reboxed/downloads/releases/tag/${tag}`, body: 'Notes', assets });
+const setup = (v) => ({ name: `Reboxed-Setup-${v}.exe`, size: 5, browser_download_url: `https://github.com/Reboxed/downloads/releases/download/v${v}/Reboxed-Setup-${v}.exe` });
 
 test('check: newer release with its installer', async () => {
   const json = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });

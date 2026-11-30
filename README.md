@@ -28,7 +28,7 @@ Prépare tes sets sur Windows, joue sur 2 ou 4 decks, sépare les stems, exporte
 
 ## Installer
 
-1. Télécharge l’installeur sur **[reboxed.github.io](https://reboxed.github.io/telecharger.html)** (ou dans les [Releases](https://github.com/Vlocky1/Reboxed/releases/latest)).
+1. Télécharge l’installeur sur **[reboxed.github.io](https://reboxed.github.io/telecharger.html)** (ou dans les [Releases](https://github.com/Reboxed/downloads/releases/latest)).
 2. Windows affiche « Éditeur inconnu » (installeur pas encore signé) : *Informations complémentaires ▸ Exécuter quand même*.
 3. Au premier lancement, colle ta clé beta.
 
@@ -62,7 +62,7 @@ Spotify, Discogs et Gemini ajoutent des fonctions précises ; rien n’est oblig
 
 ## Contact
 
-- Bug ou idée : [issues GitHub](https://github.com/Vlocky1/Reboxed/issues)
+- Bug ou idée : [issues GitHub](https://github.com/Reboxed/downloads/issues)
 - E-mail : reboxed@proton.me · Instagram : [@rebox.ed](https://www.instagram.com/rebox.ed/)
 
 ---
