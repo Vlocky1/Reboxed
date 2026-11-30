@@ -1,5 +1,10 @@
 // Tiny DOM helpers and shared widgets (knob, context menu, dialogs, toasts).
+import { tx } from '../../shared/i18n.js';
 import { icon } from './icons.js';
+
+/** The online wiki (one page per feature). page: 'wiki-spotify'… or '' for the index. */
+export const WIKI = 'https://reboxed.github.io/';
+export function openWiki(page = 'wiki') { window.rb.openExternal(`${WIKI}${page || 'wiki'}.html`); }
 
 /**
  * h('div.cls#id', {attrs/props/on*}, ...children)
@@ -129,7 +134,7 @@ export function contextMenu(x, y, items) {
 }
 
 /** Modal with custom body; resolves with the value passed to close(). */
-export function modal(title, body, buttons = [{ label: 'OK', value: true, primary: true }, { label: 'Cancel', value: null }]) {
+export function modal(title, body, buttons = [{ label: tx('OK'), value: true, primary: true }, { label: tx('Cancel'), value: null }]) {
   return new Promise((resolve) => {
     const close = (v) => { overlay.remove(); resolve(v); };
     const content = typeof body === 'function' ? body(close) : body;
@@ -156,12 +161,12 @@ export function modal(title, body, buttons = [{ label: 'OK', value: true, primar
 export async function promptText(title, value = '') {
   const input = h('input.text', { value, spellcheck: false });
   setTimeout(() => { input.focus(); input.select(); });
-  const r = await modal(title, input, [{ label: 'OK', primary: true, value: () => input.value.trim() }, { label: 'Cancel', value: null }]);
+  const r = await modal(title, input, [{ label: tx('OK'), primary: true, value: () => input.value.trim() }, { label: tx('Cancel'), value: null }]);
   return r || null;
 }
 
 export function confirmDialog(title, text) {
-  return modal(title, h('p', {}, text), [{ label: 'OK', primary: true, value: true }, { label: 'Cancel', value: false }]);
+  return modal(title, h('p', {}, text), [{ label: tx('OK'), primary: true, value: true }, { label: tx('Cancel'), value: false }]);
 }
 
 /**
@@ -172,14 +177,19 @@ export function confirmDialog(title, text) {
  *   details: a paragraph, several, or numbered steps (with optional notes under them)
  * @param {{tag?: string}} [o] tag of the short line ('p' in a page, 'small' under a control)
  */
-export function help(short, more = null, { tag = 'p' } = {}) {
+export function help(short, more = null, { tag = 'p', wiki = null } = {}) {
   const line = h(`${tag}.hint`, {}, short);
+  // the details live in the wiki: "?" opens its page in the browser
+  if (wiki) {
+    line.append(' ', h('button.help-btn', { type: 'button', title: tx('Open the wiki page'), onclick: () => openWiki(wiki) }, '?'));
+    return line;
+  }
   if (!more) return line;
   const parts = typeof more === 'string' ? [h('p', {}, more)]
     : Array.isArray(more) ? more.map((m) => (typeof m === 'string' ? h('p', {}, m) : m))
       : [h('ol', {}, more.steps.map((s) => h('li', {}, s))), ...(more.notes ?? []).map((n) => h('p', {}, n))];
   const body = h('div.help-more', { hidden: true }, ...parts);
-  const btn = h('button.help-btn', { type: 'button', title: 'More details', 'aria-expanded': 'false' }, '?');
+  const btn = h('button.help-btn', { type: 'button', title: tx('More details'), 'aria-expanded': 'false' }, '?');
   btn.onclick = () => {
     body.hidden = !body.hidden;
     btn.classList.toggle('on', !body.hidden);
