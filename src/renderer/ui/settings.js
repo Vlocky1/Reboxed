@@ -243,9 +243,9 @@ async function accountsSection() {
   return h('div', {}, await spotifySection(), await discogsSection(), await aiSection());
 }
 
-/** One online service: name, state, what it adds (one line), how to set it up (behind "?"), its fields. */
-function accountCard(name, badge, summary, more, ...body) {
-  return h('div.acct-card', {}, h('div.acct-head', {}, h('b', {}, name), badge), help(summary, more), ...body);
+/** One online service: name, state, what it adds (one line), "?" = its wiki page (why and how), its fields. */
+function accountCard(name, badge, summary, wiki, ...body) {
+  return h('div.acct-card', {}, h('div.acct-head', {}, h('b', {}, name), badge), help(summary, null, { wiki }), ...body);
 }
 const acctBadge = (on, text) => h(`span.acct-badge${on ? '.on' : ''}`, {}, text);
 
@@ -266,8 +266,7 @@ export async function aiSection() {
   };
   return accountCard('Gemini', acctBadge(st.hasKey, st.hasKey ? tx('SET UP') : tx('OPTIONAL')),
     tx('Adds "✦ Ask Gemini" to Track Suggestion. Suggestions already work without it.'),
-    { steps: [tx('Click "Get a key" and sign in with a Google account.'), tx('Create an API key (free).'), tx('Paste it here and Save.')],
-      notes: [tx('Only titles, artists, BPM, keys and genres are sent to Google, never your audio. The key is stored encrypted on this computer.')] },
+    'wiki-gemini',
     h('div.frow', {}, h('button.dbtn.small', { onclick: () => window.rb.openExternal('https://aistudio.google.com/apikey') }, tx('Get a key ↗'))),
     h('div.form-grid', {},
       h('label', {}, tx('API key')), key,
@@ -291,8 +290,7 @@ export async function discogsSection() {
   };
   return accountCard('Discogs', acctBadge(st.hasToken, st.hasToken ? tx('SET UP') : tx('OPTIONAL')),
     tx('More precise club genres in Auto-tag (Tech House, Drum & Bass…).'),
-    { steps: [tx('Click "Get a token" and sign in on Discogs (free account).'), tx('Click "Generate new token".'), tx('Paste it here and Save.')],
-      notes: [tx('Without it, genres come from MusicBrainz and Deezer only. The token is stored encrypted on this computer.')] },
+    'wiki-discogs',
     h('div.frow', {}, h('button.dbtn.small', { onclick: () => window.rb.openExternal('https://www.discogs.com/settings/developers') }, tx('Get a token ↗'))),
     h('div.form-grid', {},
       h('label', {}, tx('Discogs token')), token,
@@ -333,14 +331,7 @@ export async function spotifySection() {
   const ready = !!(st.clientId && st.hasSecret);
   return accountCard('Spotify', acctBadge(ready, ready ? tx('SET UP') : tx('OPTIONAL')),
     tx('Reads your Spotify playlists in full and adds Spotify to "Search info". Deezer needs no setup.'),
-    { steps: [
-      tx('Click "Open the Spotify dashboard", sign in, and create an app (any name).'),
-      h('span', {}, tx('Redirect URI: '), h('code', {}, 'http://127.0.0.1:8888/callback'), tx(' · tick "Web API".')),
-      tx('Copy the app\'s Client ID and Client Secret here, then Save.'),
-      tx('Click "Connect my Spotify account…" and accept in your browser (once).')],
-    notes: [tx('Create your own Spotify app: each person needs theirs. Spotify asks its owner for a Premium account.'),
-      tx('No Premium? A friend can add your Spotify e-mail to their app (dashboard > User Management, 5 people at most) and give you its Client ID: paste it alone, without the Secret, then connect your own account.'),
-      tx('Without the account, Spotify shows only the first 100 tracks of a playlist. Reboxed only reads your playlists. The secret is stored encrypted on this computer.')] },
+    'wiki-spotify',
     st.foreign ? h('p.hint', {}, tx('The Spotify keys found here come from another computer: they were set aside. Enter your own.')) : null,
     h('div.frow', {}, h('button.dbtn.small', { onclick: () => window.rb.openExternal('https://developer.spotify.com/dashboard') }, tx('Open the Spotify dashboard ↗'))),
     h('div.form-grid', {},

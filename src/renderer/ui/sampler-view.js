@@ -68,7 +68,7 @@ export class SamplerView {
       { label: tx('Sync to master tempo'), checked: s.sync, action: () => this.sampler.update(i, { sync: !s.sync }) },
       { label: 'Gain', submenu: [0.5, 0.75, 1, 1.25, 1.5].map((g) => ({ label: `${Math.round(g * 100)}%`, checked: Math.abs(s.gain - g) < 0.01, action: () => this.sampler.update(i, { gain: g }) })) },
       '-',
-      { label: tx('Capture the playing loop here (audible stems only)'), disabled: !!s.buffer, action: () => this.app.samplerPress(i) },
+      { label: tx('Capture the playing loop'), disabled: !!s.buffer, action: () => this.app.samplerPress(i) },
       { label: tx('Save as WAV…'), disabled: !s.buffer, action: () => this.app.saveSample(i) },
       { label: tx('Edit…'), disabled: !s.buffer, action: () => this.app.editSample(i) },
       { label: tx('Eject'), disabled: !s.buffer, action: () => this.app.ejectSample(i) },

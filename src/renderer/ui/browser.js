@@ -343,14 +343,14 @@ export class Browser {
   moreMenu(e) {
     const r = e.currentTarget.getBoundingClientRect();
     contextMenu(r.left, r.bottom + 2, [
-      { label: tx('Import a DJ library (XML: playlists, cues, tags)…'), action: () => this.app.importXml() },
-      { label: tx('Download tracks (YouTube, new releases)…'), action: () => this.app.downloads.open() },
+      { label: tx('Import a DJ library (XML)…'), action: () => this.app.importXml() },
+      { label: tx('Download tracks…'), action: () => this.app.downloads.open() },
       { label: tx('Export to USB for DJ players…'), action: () => openCdjExport(this.app) },
-      { label: tx('Auto-tag the tracks shown… (Spotify / Deezer)'), action: () => openAutoTag(this.app, (this.selectedRows().length > 1 ? this.selectedRows() : this.rows ?? []).map((r) => r.track.id)) },
+      { label: tx('Auto-tag the tracks shown…'), action: () => openAutoTag(this.app, (this.selectedRows().length > 1 ? this.selectedRows() : this.rows ?? []).map((r) => r.track.id)) },
       { label: tx('Clean the names of the tracks shown…'), action: () => openCleanNames(this.app, (this.selectedRows().length > 1 ? this.selectedRows() : this.rows ?? []).map((r) => r.track.id)) },
       { label: tx('Undo the last auto-tag / clean'), disabled: !this.app.lastAutoTag?.length, action: () => undoAutoTag(this.app) },
       { label: tx('Export collection as XML…'), action: () => this.app.exportXml() },
-      { label: tx("Write into my other DJ software's library (experimental)…"), action: () => openDjLibrary(this.app) },
+      { label: tx('Write into my other DJ software (beta)…'), action: () => openDjLibrary(this.app) },
       { label: tx('Send to another Reboxed (USB drive)…'), action: () => openTransferExport(this.app) },
       { label: tx('Import from another Reboxed…'), action: () => openTransferImport(this.app) },
       '-',
@@ -970,7 +970,7 @@ export class Browser {
       { label: tx('Analyze'), action: () => this.app.analyzeTracks(ids) },
       { label: tx('Create cues from phrases'), action: () => ids.forEach((id) => this.app.createCuesFor(id)) },
       { label: tx('Separate stems'), action: () => ids.forEach((id) => this.app.separateStems(id)) },
-      { label: tx('Show suggestions (sounds like)'), action: () => {
+      { label: tx('Show suggestions'), action: () => {
         this.relatedSelected = first;
         this.lib.settings = { ...this.lib.settings, relatedSeed: 'selected' };
         this.select('suggest');
@@ -979,8 +979,8 @@ export class Browser {
       { label: tx('Color'), submenu: [{ label: tx('None'), action: () => ids.forEach((id) => lib.update(id, { color: '' })) },
         ...TRACK_COLORS.map((c) => ({ label: c.name, checked: first.color === c.name, action: () => ids.forEach((id) => lib.update(id, { color: c.name })) }))] },
       { label: tx('Track information…'), action: () => this.editTrack(first.id) },
-      { label: tx`Auto-tag with Spotify / Deezer… (${ids.length})`, action: () => openAutoTag(this.app, ids) },
-      { label: tx`Clean names (Lyrics, Official Video…)… (${ids.length})`, action: () => openCleanNames(this.app, ids) },
+      { label: tx`Auto-tag… (${ids.length})`, action: () => openAutoTag(this.app, ids) },
+      { label: tx`Clean names… (${ids.length})`, action: () => openCleanNames(this.app, ids) },
       { label: tx('Show in Explorer'), action: () => window.rb.showItem(first.path) },
       '-',
       this.source === 'collection'

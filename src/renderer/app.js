@@ -35,7 +35,7 @@ import { createCues } from '../shared/autocues.js';
 import { transposeKey } from '../shared/keys.js';
 import { RELEASE_FX } from './audio/deck.js';
 import { STEM_ENGINES, ENGINE_NAMES, pickEngine } from '../shared/stem-engines.js';
-import { h, toast, fmtTime, contextMenu, closeMenu, modal } from './ui/dom.js';
+import { h, toast, fmtTime, contextMenu, closeMenu, modal, openWiki } from './ui/dom.js';
 import { icon } from './ui/icons.js';
 import { exportRekordboxXml, importRekordboxXml } from '../shared/rekordbox-xml.js';
 import { openRekordboxImport } from './ui/rekordbox-import.js';
@@ -238,7 +238,7 @@ class App {
           h('div.ggroup', { title: tx('Mixing helpers') }, this.mplBtn, this.automixBtn, this.automixStatus),
           h('div.ggroup', { title: tx('Tools') }, this.dlBtn, this.lyricsBtn, this.recBtn, this.recTime)),
         h('div.gbar-right', {}, this.trialPill, this.updatePill, this.stemStatus, this.midiStatus, this.clock,
-          h('button.lbtn.help-btn', { onclick: () => openManual(), title: tx('Manual: every menu explained') }, '?'),
+          h('button.lbtn.help-btn', { title: tx('Help: the wiki'), onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); contextMenu(r.left, r.bottom + 2, [{ label: tx('Wiki (online) ↗'), action: () => openWiki() }, { label: tx('Accounts to connect ↗'), action: () => openWiki('wiki-comptes') }, '-', { label: tx('Offline manual'), action: () => openManual() }]); } }, '?'),
           h('button.lbtn', { onclick: () => this.openSettings('appearance'), title: tx('Appearance: themes, colours, size') }, icon('palette')),
           h('button.lbtn', { onclick: () => this.openSettings(), title: tx('Preferences') }, icon('gear')))),
       this.fxPanel,
@@ -1289,7 +1289,7 @@ class App {
           const from = Math.max(0, this.browser.anchor ?? 0);
           a.start(rows.map((x) => x.track.id), from);
         } },
-      a.active ? null : { label: tx('Start AI Automix (Gemini orders and mixes the list)'), action: () => this.startAiAutomix() },
+      a.active ? null : { label: tx('Start AI Automix'), action: () => this.startAiAutomix() },
       a.active ? null : { label: tx('AI Automix: keep the list order'), checked: !!a.settings.aiKeepOrder, action: () => save({ aiKeepOrder: !a.settings.aiKeepOrder }) },
       '-',
       { label: tx('Crossfade length'), submenu: [4, 8, 16, 32].map((b) => ({ label: `${b} beats`, checked: a.settings.mixBeats === b, action: () => save({ mixBeats: b }) })) },
@@ -1406,7 +1406,7 @@ class App {
       { label: tx('Re-analyze (dynamic grid)'), action: () => reanalyze('dynamic') },
       '-',
       { label: tx('Buttons on the deck bar'), submenu: [
-        { label: tx('Drag an item above onto the deck bar, or tick it here'), disabled: true },
+        { label: tx('Drag onto the deck bar, or tick'), disabled: true },
         ...actions.map((a) => ({ label: a.label, icon: a.icon, checked: pinned.includes(a.id),
           action: () => this.setGridQuick(pinned.includes(a.id) ? pinned.filter((x) => x !== a.id) : [...pinned, a.id]) })),
       ] },
@@ -1530,7 +1530,7 @@ class App {
       contextMenu(e.clientX, e.clientY, [
         { label: tx`${p.label}${p.num > 1 ? ` ${p.num}` : ''} · ${p.bars} bars`, disabled: true },
         { label: tx('Change to'), submenu: PHRASE_LABELS.map((l) => ({ label: l, checked: l === p.label, action: () => save(relabelPhrase(phrases, i, l)) })) },
-        { label: tx('Cut the phrase here (at the nearest bar)'), disabled: !(p.bars > 1), action: () => save(splitPhrase(phrases, i, t)) },
+        { label: tx('Cut the phrase here'), disabled: !(p.bars > 1), action: () => save(splitPhrase(phrases, i, t)) },
         { label: tx('Join with the next phrase'), disabled: i >= phrases.length - 1, action: () => save(mergePhrase(phrases, i)) },
         '-',
         // Move a boundary to the beat under the mouse, or slide the whole structure.
@@ -2777,10 +2777,10 @@ async function smoke(app) {
       const closed = app.openSettings('accounts');
       for (let i = 0; i < 60 && document.querySelectorAll('.acct-card').length < 3; i++) await wait(50);
       const cards = [...document.querySelectorAll('.acct-card .acct-head b')].map((x) => x.textContent).join();
-      const card = document.querySelector('.acct-card');
-      const foldedAtFirst = !!card?.querySelector('.help-more')?.hidden;
-      card?.querySelector('.help-btn')?.click();
-      const steps = card?.querySelector('.help-more')?.hidden === false ? card.querySelectorAll('.help-more ol li').length : 0;
+      // one line per service; its "?" opens its wiki page (not clicked here: it would open the browser)
+      const accountCards = [...document.querySelectorAll('.acct-card')];
+      const foldedAtFirst = accountCards.every((c) => !c.querySelector('.help-more'));
+      const steps = accountCards.filter((c) => c.querySelector('.help-btn')?.title).length;
       await window.rb.smokeShot('accounts');
       // every tab: the longest text shown without unfolding anything
       const tabIds = [...document.querySelectorAll('.settings-tabs button[data-tab]')].map((b) => b.dataset.tab);
@@ -2802,10 +2802,10 @@ async function smoke(app) {
       document.querySelector('.settings-close')?.click();
       await closed;
       const padHint = document.querySelector('.deck .page-hint');
-      step('preferences at a glance: Accounts tab with folded how-to steps, no wall of text in any tab, pad help behind "?"',
+      step('preferences at a glance: Accounts tab, one line per service with its wiki "?", no wall of text in any tab, pad help behind "?"',
         cards === 'Spotify,Discogs,Gemini' && foldedAtFirst && steps >= 3 && tabIds.includes('accounts') && longest.len <= 140
           && padHint?.textContent === '?' && (padHint.title ?? '').length > 10,
-        `cards ${cards} · folded ${foldedAtFirst} → ${steps} steps · ${tabIds.length} tabs · longest text ${longest.len} chars (${longest.tab}: "${longest.text}…")${walls.length ? ` · over 140: ${walls.join(" | ")}` : ""} · pad hint "${padHint?.textContent}"`);
+        `cards ${cards} · short ${foldedAtFirst} · ${steps} wiki links · ${tabIds.length} tabs · longest text ${longest.len} chars (${longest.tab}: "${longest.text}…")${walls.length ? ` · over 140: ${walls.join(" | ")}` : ""} · pad hint "${padHint?.textContent}"`);
     }
     // 1.27: Settings > Mods / Plugins in two columns side by side
     {
