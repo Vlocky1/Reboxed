@@ -229,7 +229,7 @@ function registerIpc(win) {
   ipcMain.handle('catalog:status', () => ({ spotifyKeys: spotifyKeys() }));
   ipcMain.handle('metadata:lookup', (_e, q, source, opts) => metadata.lookup(q, source, opts));
   // Lyrics (LRCLIB) and their window, which can go on another screen (in front of the audience).
-  const lyrics = new Lyrics({ fetch: timedFetch, userAgent: `Reboxed/${app.getVersion()} (https://github.com/Vlocky1/Reboxed)`, youtube: () => downloader });
+  const lyrics = new Lyrics({ fetch: timedFetch, userAgent: `Reboxed/${app.getVersion()} (https://reboxed.github.io)`, youtube: () => downloader });
   ipcMain.handle('lyrics:find', (_e, track) => lyrics.find({ title: String(track?.title ?? ''), artist: String(track?.artist ?? ''), duration: Number(track?.duration) || 0 }));
   ipcMain.handle('lyrics:list', (_e, q) => lyrics.list(q));
   ipcMain.handle('lyrics:local', (_e, path) => localLyrics(path));
@@ -347,7 +347,7 @@ function registerIpc(win) {
   // Only known sites open in the browser: YouTube results, and Reboxed's own pages (GitHub, website, Instagram).
   ipcMain.handle('shell:openExternal', (_e, url) => {
     const allowed = /^https:\/\/(www\.|music\.)?youtube\.com\/|^https:\/\/youtu\.be\//.test(url)
-      || /^https:\/\/github\.com\/Vlocky1\/Reboxed(\/|$)/.test(url)
+      || /^https:\/\/github\.com\/(Vlocky1\/Reboxed|Reboxed\/downloads)(\/|$)/.test(url)
       || /^https:\/\/(vlocky1|reboxed)\.github\.io\//.test(url)
       // Shop (licence, beta key) and donations.
       // Dodo Payments: checkout links and the customer portal (keys, receipts)
