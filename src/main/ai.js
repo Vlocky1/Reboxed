@@ -56,23 +56,47 @@ export class AiClient {
     return this.status();
   }
 
-  /** Send a prompt, return the model's text answer. */
-  async ask(prompt) {
+  /**
+   * Send a prompt, return the model's text answer. A model that is overloaded (503) or out of quota
+   * for a moment (429) is asked again twice, a few seconds apart, then the default model is tried.
+   */
+  async ask(prompt, { wait = (ms) => new Promise((r) => setTimeout(r, ms)), timeoutMs = 30000 } = {}) {
     const c = await this.load();
     if (!c.geminiKey) throw new Error('No Gemini API key (Preferences > Accounts)');
     if (typeof prompt !== 'string' || prompt.length > 60000) throw new Error('prompt too long');
-    const res = await this.fetch(`${ENDPOINT}/${encodeURIComponent(c.model || DEFAULT_MODEL)}:generateContent`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': c.geminiKey },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: 'application/json', temperature: 0.6 },
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data?.error?.message ? `Gemini: ${data.error.message}` : `Gemini: HTTP ${res.status}`);
-    const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('');
-    if (!text) throw new Error('Gemini gave no answer');
-    return text;
+    // the chosen model, then the default one, then the light one (often free when the others are overloaded)
+    const models = [...new Set([c.model || DEFAULT_MODEL, DEFAULT_MODEL, 'gemini-flash-lite-latest'])];
+    let last;
+    for (const model of models) {
+      for (const pause of [0, 2000, 5000]) {
+        if (pause) await wait(pause);
+        let res;
+        try {
+          res = await this.fetch(`${ENDPOINT}/${encodeURIComponent(model)}:generateContent`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': c.geminiKey },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              generationConfig: { responseMimeType: 'application/json', temperature: 0.6 },
+            }),
+            // an overloaded model sometimes never answers: 30 s at most, then the next try
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+        } catch (err) {
+          if (err?.name !== 'TimeoutError' && err?.name !== 'AbortError') throw err;
+          last = new Error(`Gemini: no answer within ${timeoutMs / 1000} s`);
+          continue;
+        }
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          const text = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('');
+          if (!text) throw new Error('Gemini gave no answer');
+          return text;
+        }
+        last = new Error(data?.error?.message ? `Gemini: ${data.error.message}` : `Gemini: HTTP ${res.status}`);
+        if (res.status !== 503 && res.status !== 429) throw last; // a real refusal (key, model name…): no retry
+      }
+    }
+    throw last;
   }
 }

@@ -346,6 +346,7 @@ export class Deck extends EventTarget {
     if (!this.loaded) return;
     this.scratching = true;
     this.scratchTicks = 0;
+    this.scratchGoal = null;
     this.scratchLast = performance.now();
     if (this.slip && this.playing) this.post({ type: 'slip', on: true });
     this.post({ type: 'scratch', on: true });
@@ -362,6 +363,16 @@ export class Deck extends EventTarget {
   }
 
   scratchMove(ticks) { if (this.scratching) this.scratchTicks += ticks; }
+
+  /**
+   * On-screen platter dragged with the mouse: the audio follows the platter's position exactly (as a
+   * record under the hand), however fast it turns. A controller's jog keeps the speed-based scratch.
+   */
+  scratchFollow(ticks) {
+    if (!this.scratching) return;
+    this.scratchGoal = Math.max(0, Math.min(this.duration, (this.scratchGoal ?? this.position()) + ticks * Deck.JOG_SEC_PER_TICK));
+    this.post({ type: 'scratchGoal', pos: this.scratchGoal });
+  }
 
   scratchEnd() {
     if (!this.scratching) return;

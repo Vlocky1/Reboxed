@@ -34,6 +34,7 @@ export const DEFAULT_SETTINGS = {
   midiMappings: [],
   analysisMode: 'normal',      // 'normal' (constant grid) | 'dynamic' (variable tempo)
   autoCues: false,             // create cues from phrases after analysis
+  showMixPoint: false,         // Mix Point Link available (top bar button, deck menu entries)
   mixPointLink: false,
   stemsProvider: 'auto',       // 'auto' (fastest measured) | 'cpu' | 'webgpu' | 'dml' (GPU engines)
   stemsBench: null,            // {fast: {cpu, webgpu, dml}, hq: {...}, date}: x real time, or 'crash'
@@ -52,7 +53,7 @@ export const DEFAULT_SETTINGS = {
   ui: {},
   // Track downloader (yt-dlp, as used by Stacher): folder '' = <Music>/Reboxed Downloads.
   // lists: Spotify / Deezer playlists followed (★): their new tracks show in New releases.
-  downloads: { folder: '', format: 'mp3', platform: 'youtube', cleanNames: true, cleanKeywords: '', toolsDir: '', playlist: true, subs: [], lists: [], seen: [], done: {}, maxMinutes: 12, checkOnStart: true },
+  downloads: { folder: '', format: 'mp3', platform: 'youtube', cleanNames: true, cleanKeywords: '', toolsDir: '', playlist: true, subs: [], lists: [], seen: [], ignored: [], done: {}, maxMinutes: 12, checkOnStart: true },
 };
 
 /** Local date YYYY-MM-DD (the "Date Added" day; the exact moment is in addedAt, ms). */

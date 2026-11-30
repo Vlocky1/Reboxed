@@ -76,6 +76,12 @@ const api = {
     createFromCsv: (csv, opts) => ipcRenderer.invoke('plugins:createFromCsv', csv, opts),
     openFolder: () => ipcRenderer.invoke('plugins:openFolder'),
   },
+  djlib: {
+    status: () => ipcRenderer.invoke('djlib:status'),
+    send: (job) => ipcRenderer.invoke('djlib:send', job),
+    restore: (name) => ipcRenderer.invoke('djlib:restore', name),
+    deleteBackup: (name) => ipcRenderer.invoke('djlib:deleteBackup', name),
+  },
   cdj: {
     drives: () => ipcRenderer.invoke('cdj:drives'),
     export: (job) => ipcRenderer.invoke('cdj:export', job),
