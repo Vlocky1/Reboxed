@@ -163,6 +163,7 @@ export async function runShots(app) {
     await attempt('sampler', async () => { app.toggleSampler(); await wait(300); await shot('05-sampler'); app.toggleSampler(); });
     // ---- PADS: the EDM kit with a pad open in the editor and light effects running ----
     await attempt('pads', async () => {
+      app.setPadsEnabled(true);
       app.togglePads(true);
       app.pads.selectKit(1);
       app.padSurface.setMode('sampler');

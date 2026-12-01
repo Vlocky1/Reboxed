@@ -1156,3 +1156,5 @@ small.hint { display: block; font-size: 11.5px; margin-top: 4px; }
 .club-steps { margin: 6px 0 12px; padding-left: 4px; list-style: none; display: grid; gap: 6px; }
 .club-steps b { color: var(--accent-2); }
 .club-undo { margin-top: 12px; gap: 8px; flex-wrap: wrap; }
+.mp-extensions { margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid rgba(255,255,255,.08); }
+.mp-extensions .mod-row small.hint { display: block; margin: 2px 0 0; }
