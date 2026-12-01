@@ -6,7 +6,7 @@ import { encodeWav } from '../shared/wav.js';
 import { applyTheme } from './themes.js';
 import { openAutoTag } from './ui/autotag.js';
 import { openCleanNames } from './ui/clean-names.js';
-import { openCdjExport } from './ui/cdj-export.js';
+import { openClubUsb } from './ui/club-usb.js';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const SR = 44100;
@@ -310,11 +310,11 @@ export async function runShots(app) {
       lib.setSetting('stemWaveform', 'muted');
     });
 
-    // ---- CDJ export ----
-    await attempt('cdj export', async () => {
-      const done = openCdjExport(app);
+    // ---- club players: the drive is made by the other DJ software ----
+    await attempt('club usb', async () => {
+      const done = openClubUsb(app);
       await wait(500);
-      await shot('21-cdj-export');
+      await shot('21-club-usb');
       closeDialog();
       await done;
     });
