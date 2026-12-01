@@ -95,6 +95,7 @@ export class MidiController {
       }
     };
     window.addEventListener('beforeunload', () => { for (const lp of this.launchpads.values()) lp.close(); });
+    this.rebind = bind; // the PADS extension turned on: a Launchpad already plugged in is taken
     bind();
     this.access.onstatechange = (e) => {
       bind();
@@ -119,6 +120,11 @@ export class MidiController {
   async attach(input) {
     if (this.controllers.has(input.id) || this.launchpads.has(input.id) || this.pending?.has(input.id)) return;
     if (isLpxPort(input.name)) {
+      // the Launchpad X drives the PADS extension: nothing to do while it is off
+      if (!this.app.padsEnabled) {
+        if (!this.lpxNoticed) { this.lpxNoticed = true; toast(tx`${input.name}: turn on the PADS extension (Preferences > Mods / Plugins) to use it`, 7000); }
+        return;
+      }
       const output = [...this.access.outputs.values()].find((o) => isLpxPort(o.name) && o.state === 'connected');
       // Windows can list the same pad port twice ("LPX MIDI", "MIDIIN2 (LPX MIDI)"): one driver per output.
       const same = output && [...this.launchpads.values()].find((lp) => lp.outputId === output.id);
@@ -167,6 +173,14 @@ export class MidiController {
   }
 
   /** Launchpad X as the pad sampler's surface (also used by the smoke test with a virtual port). */
+  /** PADS extension turned off: the Launchpads let go (lights off). */
+  dropLaunchpads() {
+    for (const lp of this.launchpads.values()) lp.close();
+    this.launchpads.clear();
+    this.lpAliases?.clear();
+    this.app.onPadControllerChange?.();
+  }
+
   attachLaunchpad(id, send, name = 'Launchpad X') {
     const lp = new LaunchpadDriver(this.app.padSurface, send, name);
     this.launchpads.set(id, lp);

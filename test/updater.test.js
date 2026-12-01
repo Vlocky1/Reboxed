@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Updater, compareVersions, installerAsset } from '../src/main/updater.js';
+import { Updater, compareVersions, installerAsset, UPDATE_ARGS } from '../src/main/updater.js';
 
 test('versions compare numerically', () => {
   assert.equal(compareVersions('1.10.0', '1.9.1'), 1);
@@ -41,4 +41,8 @@ test('download: only Reboxed release files, with progress, complete', async () =
   await assert.rejects(u.download({ name: 'Reboxed-Setup-1.11.0.exe', url: 'https://evil.example/Reboxed-Setup-1.11.0.exe' }), /not a Reboxed release/);
   await assert.rejects(u.download({ name: 'other.exe', url: setup('1.11.0').browser_download_url }), /unexpected file name/);
   assert.throws(() => u.install('C:\\Windows\\notepad.exe'), /unexpected installer path/);
+});
+
+test('install runs the installer as an update, so the taskbar pin and shortcuts stay', () => {
+  assert.deepEqual(UPDATE_ARGS, ['/S', '--updated', '--force-run']);
 });

@@ -197,6 +197,7 @@ class App {
     this.samplerBtn.classList.toggle('on', !this.samplerView.el.hidden);
     this.padView = new PadSamplerView(this, this.padSurface);
     this.padsBtn = gtoggle('pads', 'PADS', tx('Pad sampler: 64 pads, instrument and light show (Launchpad X)'), () => this.togglePads());
+    this.padsBtn.hidden = !this.padsEnabled; // an extension: Preferences > Mods / Plugins
     this.fxBtn =gtoggle('fx', 'FX', tx('Show/hide the Beat FX panel'), () => this.togglePanel('fx'));
     this.mixerBtn = gtoggle('mixer', 'MIXER', tx('Show/hide the mixer'), () => this.togglePanel('mixer'));
     this.automixBtn = gtoggle('automix', 'AUTOMIX', tx('Automix the current list'), (e) => this.automixMenu(e));
@@ -247,7 +248,7 @@ class App {
       this.samplerView.el,
       this.padView.el,
       this.browser.el);
-    if (s.showPads) this.togglePads(true);
+    if (s.showPads && this.padsEnabled) this.togglePads(true);
     document.body.replaceChildren(root);
     applyTheme(this.library.settings);
     this.applyPanels();
@@ -701,8 +702,25 @@ class App {
 
   // ---- sampler ---------------------------------------------------------------------------------
 
+  /**
+   * PADS (64-pad sampler, instrument, light show, Launchpad X) is an extension, turned on in
+   * Preferences > Mods / Plugins. Off by default; on for libraries that already used it.
+   */
+  get padsEnabled() {
+    const s = this.library.settings;
+    return s.extensions?.pads ?? !!(s.padKits || s.showPads);
+  }
+
+  setPadsEnabled(on) {
+    this.library.setSetting('extensions', { ...(this.library.settings.extensions ?? {}), pads: !!on });
+    this.padsBtn.hidden = !on;
+    if (on) this.midi?.rebind?.();
+    else { this.togglePads(false); this.midi?.dropLaunchpads?.(); }
+  }
+
   /** PADS panel shown / hidden (on: force). */
   togglePads(on = this.padView.el.hidden) {
+    if (on && !this.padsEnabled) return;
     this.padView.show(on);
     this.padsBtn.classList.toggle('on', on);
     document.body.classList.toggle('pads-open', on);
@@ -3768,6 +3786,7 @@ async function smoke(app) {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const sent = [];
       const lp = app.midi.attachLaunchpad('virtual-lpx', (b) => sent.push([...b]), 'Launchpad X (virtual)');
+      app.setPadsEnabled(true);
       app.togglePads(true);
       const programmer = sent[0]?.join(',') === '240,0,32,41,2,12,14,1,247';
       const rgb = sent.filter((m) => m[6] === 3);

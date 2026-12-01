@@ -86,8 +86,18 @@ export async function pluginsSection(app) {
   await reg.refresh();
   render();
   renderMods();
-  // two columns side by side: Mods | Plugins
-  return h('div.mods-plugins', {},
+  // Extensions: parts of Reboxed that only some DJs need, turned on here
+  const padsOn = h('input', { type: 'checkbox', checked: app.padsEnabled, onchange: (e) => {
+    app.setPadsEnabled(e.target.checked);
+    toast(e.target.checked ? tx('PADS on: its button is in the top bar') : tx('PADS off'), 2500);
+  } });
+  const extensions = h('section.mp-extensions', {},
+    h('h3.settings-sub', {}, tx('Extensions')),
+    h('label.mod-row', {}, padsOn,
+      h('span', {}, h('b', {}, 'PADS'), h('small.hint', {}, tx('64-pad sampler, instrument and light show, played with the mouse or a Launchpad X.')))),
+    help(tx('Off: the PADS button is hidden and a Launchpad X is left alone. Your kits are kept.'), null, { wiki: 'wiki-sampler' }));
+  // two columns side by side: Mods | Plugins, under the extensions
+  return h('div', {}, extensions, h('div.mods-plugins', {},
     h('section.mp-col', {},
       h('h3.settings-sub', {}, 'Mods'),
       help(tx('A mod changes what some of a controller\'s buttons do. It applies at once.'),
@@ -102,5 +112,5 @@ export async function pluginsSection(app) {
         h('button.dbtn.small', { onclick: fromCsv }, tx('Create from a controller mapping (CSV)…')),
         h('button.dbtn.small', { onclick: () => window.rb.plugins.openFolder() }, tx('Open the plugins folder')),
         h('button.dbtn.small', { onclick: changed }, tx('Reload'))),
-      list));
+      list)));
 }

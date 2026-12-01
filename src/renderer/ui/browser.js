@@ -342,22 +342,30 @@ export class Browser {
 
   moreMenu(e) {
     const r = e.currentTarget.getBoundingClientRect();
+    // what is used often stays on top; the rest is grouped in submenus
     contextMenu(r.left, r.bottom + 2, [
-      { label: tx('Import a DJ library (XML)…'), action: () => this.app.importXml() },
       { label: tx('Download tracks…'), action: () => this.app.downloads.open() },
-      { label: tx('Play in a club (USB drive)…'), action: () => openClubUsb(this.app) },
-      { label: tx('Auto-tag the tracks shown…'), action: () => openAutoTag(this.app, (this.selectedRows().length > 1 ? this.selectedRows() : this.rows ?? []).map((r) => r.track.id)) },
-      { label: tx('Clean the names of the tracks shown…'), action: () => openCleanNames(this.app, (this.selectedRows().length > 1 ? this.selectedRows() : this.rows ?? []).map((r) => r.track.id)) },
-      { label: tx('Undo the last auto-tag / clean'), disabled: !this.app.lastAutoTag?.length, action: () => undoAutoTag(this.app) },
-      { label: tx('Export collection as XML…'), action: () => this.app.exportXml() },
-      { label: tx('Write into my other DJ software (beta)…'), action: () => openDjLibrary(this.app) },
-      { label: tx('Send to another Reboxed (USB drive)…'), action: () => openTransferExport(this.app) },
-      { label: tx('Import from another Reboxed…'), action: () => openTransferImport(this.app) },
-      '-',
-      { label: tx('Find duplicates in the collection…'), action: () => openDuplicates(this.app) },
-      { label: tx('Analyze all unanalyzed tracks'), action: () => this.app.analyzeTracks(this.lib.all().filter((t) => !t.analyzed).map((t) => t.id)) },
-      { label: tx('Find missing files'), action: () => this.app.findMissing() },
-      { label: tx('Move my collection to a USB drive…'), action: () => openRelink(this.app) },
+      { label: tx('Other DJ software'), submenu: [
+        { label: tx('Import a DJ library (XML)…'), action: () => this.app.importXml() },
+        { label: tx('Export collection as XML…'), action: () => this.app.exportXml() },
+        { label: tx('Write into my other DJ software (beta)…'), action: () => openDjLibrary(this.app) },
+        '-',
+        { label: tx('Play in a club (USB drive)…'), action: () => openClubUsb(this.app) },
+      ] },
+      { label: tx('Tags and names'), submenu: [
+        { label: tx('Auto-tag the tracks shown…'), action: () => openAutoTag(this.app, (this.selectedRows().length > 1 ? this.selectedRows() : this.rows ?? []).map((r) => r.track.id)) },
+        { label: tx('Clean the names of the tracks shown…'), action: () => openCleanNames(this.app, (this.selectedRows().length > 1 ? this.selectedRows() : this.rows ?? []).map((r) => r.track.id)) },
+        { label: tx('Undo the last auto-tag / clean'), disabled: !this.app.lastAutoTag?.length, action: () => undoAutoTag(this.app) },
+      ] },
+      { label: tx('Collection tools'), submenu: [
+        { label: tx('Find duplicates in the collection…'), action: () => openDuplicates(this.app) },
+        { label: tx('Analyze all unanalyzed tracks'), action: () => this.app.analyzeTracks(this.lib.all().filter((t) => !t.analyzed).map((t) => t.id)) },
+        { label: tx('Find missing files'), action: () => this.app.findMissing() },
+        '-',
+        { label: tx('Move my collection to a USB drive…'), action: () => openRelink(this.app) },
+        { label: tx('Send to another Reboxed (USB drive)…'), action: () => openTransferExport(this.app) },
+        { label: tx('Import from another Reboxed…'), action: () => openTransferImport(this.app) },
+      ] },
     ]);
   }
 

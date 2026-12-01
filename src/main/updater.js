@@ -5,6 +5,8 @@ import { createWriteStream } from 'node:fs';
 import { mkdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
+/** Silent install as an update: keeps the taskbar pin and the other shortcuts. */
+export const UPDATE_ARGS = ['/S', '--updated', '--force-run'];
 export const REPO = 'Reboxed/downloads'; // public: installers only (the code repository is private)
 
 /** "v1.10.0" -> [1, 10, 0]; compares numerically (1.10 > 1.9). */
@@ -75,10 +77,14 @@ export class Updater {
     return file;
   }
 
-  /** Run the installer silently; it restarts Reboxed when done (--force-run). */
+  /**
+   * Run the installer silently; it restarts Reboxed when done (--force-run). --updated tells it this
+   * is an update: the old version is replaced without being uninstalled as such, so its shortcuts
+   * (taskbar pin, Start menu, desktop) stay where they are.
+   */
   install(file) {
     if (!/[\\/]Reboxed-update[\\/]Reboxed-Setup-[\d.]+\.exe$/i.test(file)) throw new Error('unexpected installer path');
-    spawn(file, ['/S', '--force-run'], { detached: true, stdio: 'ignore' }).unref();
+    spawn(file, UPDATE_ARGS, { detached: true, stdio: 'ignore' }).unref();
     setTimeout(() => this.quit(), 300);
   }
 }

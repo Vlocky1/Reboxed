@@ -54,7 +54,7 @@ Chaque fonction a sa page dans le **[wiki](https://reboxed.github.io/wiki.html)*
 
 - **Rekordbox** : import de la collection (XML), export en XML, écriture dans sa bibliothèque (expérimental). Voir **[Reboxed et Rekordbox](https://reboxed.github.io/wiki-rekordbox.html)**.
 - **Platines du club** (lecteurs de club, platines autonomes) : la clé USB se prépare dans Rekordbox, à partir de ta collection Reboxed. Quand le club n’a pas de platines, tu mixes avec Reboxed et ton contrôleur.
-- **Contrôleurs** testés : Pioneer DJ DDJ-GRV6, DDJ-FLX2, Novation Launchpad X. D’autres modèles Pioneer DJ et Numark sont pris en charge d’après leur table MIDI ; tout autre contrôleur MIDI marche en MIDI learn. Liste complète : **[Matériel compatible](https://reboxed.github.io/materiel.html)**.
+- **Contrôleurs** : plusieurs contrôleurs Pioneer DJ et Numark sont pris en charge, une partie déjà testée sur l’appareil ; tout autre contrôleur MIDI marche en MIDI learn. Liste à jour : **[Matériel compatible](https://reboxed.github.io/materiel.html)**.
 
 ## Comptes optionnels
 
