@@ -20,7 +20,7 @@
 
 ## Reboxed
 
-Prépare tes sets sur Windows, joue sur 2 ou 4 decks, sépare les stems, exporte ta clé USB pour les lecteurs de club et importe ta collection Rekordbox en un clic.
+Travaille tes sons sur Windows (tri, tags, cues, grilles, stems, playlists), mixe sur 2 ou 4 decks avec ton contrôleur, et passe ta collection à Rekordbox en un clic.
 
 - **Gratuit pendant la beta ouverte**, jusqu’au 31 janvier 2027, avec une clé beta gratuite.
 - Ensuite, **licence à vie à 5 €**, payée une fois, mises à jour comprises.
@@ -53,7 +53,7 @@ Chaque fonction a sa page dans le **[wiki](https://reboxed.github.io/wiki.html)*
 ## Compatibilité
 
 - **Rekordbox** : import de la collection (XML), export en XML, écriture dans sa bibliothèque (expérimental). Voir **[Reboxed et Rekordbox](https://reboxed.github.io/wiki-rekordbox.html)**.
-- **Clé USB pour lecteurs de club** : export avec grilles, hot cues colorées, memory cues, boucles et formes d’onde.
+- **Platines du club** (lecteurs de club, platines autonomes) : la clé USB se prépare dans Rekordbox, à partir de ta collection Reboxed. Quand le club n’a pas de platines, tu mixes avec Reboxed et ton contrôleur.
 - **Contrôleurs** testés : Pioneer DJ DDJ-GRV6, DDJ-FLX2, Novation Launchpad X. D’autres modèles Pioneer DJ et Numark sont pris en charge d’après leur table MIDI ; tout autre contrôleur MIDI marche en MIDI learn. Liste complète : **[Matériel compatible](https://reboxed.github.io/materiel.html)**.
 
 ## Comptes optionnels

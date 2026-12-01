@@ -11,7 +11,7 @@ import { mediaUrl } from '../analysis/analyzer.js';
 import { base64ToU8 } from '../../shared/dsp/waveform.js';
 import { editSmartList, relatedPanel } from './lists-ui.js';
 import { openRelink } from './relink.js';
-import { openCdjExport } from './cdj-export.js';
+import { openClubUsb } from './club-usb.js';
 import { lookupPanel } from './track-lookup.js';
 import { openAutoTag, undoAutoTag } from './autotag.js';
 import { openCleanNames } from './clean-names.js';
@@ -345,7 +345,7 @@ export class Browser {
     contextMenu(r.left, r.bottom + 2, [
       { label: tx('Import a DJ library (XML)…'), action: () => this.app.importXml() },
       { label: tx('Download tracks…'), action: () => this.app.downloads.open() },
-      { label: tx('Export to USB for DJ players…'), action: () => openCdjExport(this.app) },
+      { label: tx('Play in a club (USB drive)…'), action: () => openClubUsb(this.app) },
       { label: tx('Auto-tag the tracks shown…'), action: () => openAutoTag(this.app, (this.selectedRows().length > 1 ? this.selectedRows() : this.rows ?? []).map((r) => r.track.id)) },
       { label: tx('Clean the names of the tracks shown…'), action: () => openCleanNames(this.app, (this.selectedRows().length > 1 ? this.selectedRows() : this.rows ?? []).map((r) => r.track.id)) },
       { label: tx('Undo the last auto-tag / clean'), disabled: !this.app.lastAutoTag?.length, action: () => undoAutoTag(this.app) },
