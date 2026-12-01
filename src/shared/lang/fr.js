@@ -1653,4 +1653,13 @@ export const FR = {
   'A drive exported by an earlier Reboxed can be put back as it was: {0}': 'Une clé exportée par une ancienne version de Reboxed peut être remise comme avant : {0}',
   'Put it back…': 'La remettre comme avant…',
   'Write into my other DJ software…': 'Écrire dans mon autre logiciel DJ…',
+  'Other DJ software': 'Autre logiciel DJ',
+  'Tags and names': 'Tags et noms',
+  'Collection tools': 'Outils de la collection',
+  'Extensions': 'Extensions',
+  'PADS on: its button is in the top bar': 'PADS activé : son bouton est dans la barre du haut',
+  'PADS off': 'PADS désactivé',
+  '64-pad sampler, instrument and light show, played with the mouse or a Launchpad X.': 'Sampler 64 pads, instrument et light show, à la souris ou avec un Launchpad X.',
+  'Off: the PADS button is hidden and a Launchpad X is left alone. Your kits are kept.': 'Désactivé : le bouton PADS est caché et un Launchpad X est ignoré. Tes kits sont gardés.',
+  '{0}: turn on the PADS extension (Preferences > Mods / Plugins) to use it': '{0} : active l’extension PADS (Préférences ▸ Mods / Plugins) pour t’en servir',
 };
