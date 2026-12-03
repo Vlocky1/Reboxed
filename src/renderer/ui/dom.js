@@ -111,7 +111,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(
  */
 export function contextMenu(x, y, items) {
   closeMenu();
-  const build = (list) => h('ul.menu', {}, list.map((it) => {
+  const build = (list) => h('ul.menu', {}, list.filter(Boolean).map((it) => {
     if (it === '-') return h('li.sep');
     const li = h(`li${it.disabled ? '.disabled' : ''}${it.submenu ? '.has-sub' : ''}`, {},
       h('span.check', {}, it.checked ? '✓' : ''), it.icon ? icon(it.icon, 'menu-ico') : null, h('span', {}, it.label));

@@ -18,6 +18,9 @@ import { openCleanNames } from './clean-names.js';
 import { openTransferExport, openTransferImport } from './transfer.js';
 import { openDjLibrary } from './dj-library.js';
 import { openDuplicates } from './duplicates.js';
+import { openLinkFromPlaylist } from './playlist-links.js';
+import { openFindCovers } from './covers.js';
+import { linkedLists } from '../../shared/playlist-links.js';
 import { addedTime, dateAddedText } from '../../shared/date-added.js';
 import { DEFAULT_SETTINGS } from '../library.js';
 
@@ -245,7 +248,10 @@ export class Browser {
         row.addEventListener('contextmenu', (e) => this.nodeMenu(e, n));
         return [row];
       }
-      const row = movable(item(n.id, h('span', {}, icon('playlist'), n.name, h('span.dim.count-badge', {}, `${n.trackIds.length}`)), 'playlist', pad), n);
+      const linked = linkedLists(lib.settings.playlistLinks, n.id);
+      const row = movable(item(n.id, h('span', {}, icon('playlist'), n.name,
+        linked.length ? h('span.plink-mark', { title: tx`Linked to ${linked.map((l) => l.name || l.src).join(', ')}: its downloads land here too` }, '🔗') : '',
+        h('span.dim.count-badge', {}, `${n.trackIds.length}`)), 'playlist', pad), n);
       row.addEventListener('contextmenu', (e) => this.nodeMenu(e, n));
       return [row];
     });
@@ -331,6 +337,7 @@ export class Browser {
         })),
       ] },
       { label: tx('Rename…'), action: async () => { const name = await promptText(tx('Rename'), n.name); if (name) lib.renameNode(n.id, name); } },
+      n.type === 'playlist' ? { label: linkedLists(lib.settings.playlistLinks, n.id).length ? tx('Linked Spotify / Deezer playlists…') : tx('Link to a Spotify / Deezer playlist…'), action: () => openLinkFromPlaylist(this.app, n) } : null,
       { label: tx('Delete'), action: async () => {
         if (await confirmDialog(tx('Delete'), tx`Delete "${n.name}"${n.type === 'folder' ? tx(' and everything in it') : ''}?`)) {
           if (this.source === n.id) this.select('collection');
@@ -354,6 +361,7 @@ export class Browser {
       ] },
       { label: tx('Tags and names'), submenu: [
         { label: tx('Auto-tag the tracks shown…'), action: () => openAutoTag(this.app, (this.selectedRows().length > 1 ? this.selectedRows() : this.rows ?? []).map((r) => r.track.id)) },
+        { label: tx('Find missing covers…'), action: () => openFindCovers(this.app) },
         { label: tx('Clean the names of the tracks shown…'), action: () => openCleanNames(this.app, (this.selectedRows().length > 1 ? this.selectedRows() : this.rows ?? []).map((r) => r.track.id)) },
         { label: tx('Undo the last auto-tag / clean'), disabled: !this.app.lastAutoTag?.length, action: () => undoAutoTag(this.app) },
       ] },
