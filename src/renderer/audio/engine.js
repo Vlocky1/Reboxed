@@ -429,8 +429,11 @@ export class AudioEngine extends EventTarget {
 
   // ---- preview (headphones only) ---------------------------------------------------------------
 
-  /** Play a file in the headphones only (library PREVIEW). Returns the audio element. */
-  preview(url, startFraction = 0.3) {
+  /**
+   * Play a file in the headphones (library PREVIEW). Returns the audio element.
+   * speakers: also on the master output, outside the mix (PLANNER with no headphone output set).
+   */
+  preview(url, startFraction = 0.3, { speakers = false } = {}) {
     if (!this.previewEl) {
       this.previewEl = new Audio();
       this.previewEl.crossOrigin = 'anonymous';
@@ -438,7 +441,12 @@ export class AudioEngine extends EventTarget {
       this.previewGain = this.ctx.createGain();
       src.connect(this.previewGain);
       this.previewGain.connect(this.cueBus);
+      this.previewSpeakers = this.ctx.createGain();
+      this.previewSpeakers.gain.value = 0;
+      this.previewGain.connect(this.previewSpeakers);
+      this.previewSpeakers.connect(this.ctx.destination);
     }
+    this.previewSpeakers.gain.value = speakers ? 0.8 : 0;
     const el = this.previewEl;
     this.resume();
     if (el.dataset.url === url && !el.paused) { el.pause(); return el; }

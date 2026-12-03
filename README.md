@@ -46,6 +46,7 @@ Les mises à jour se font ensuite depuis l’appli (bouton **⬆ Update**).
 | **Téléchargement** | Recherche et liens, playlists suivies, nouveautés |
 | **Tags** | Auto-tag (Deezer, MusicBrainz, Spotify, Discogs), nettoyeur de noms |
 | **Automix** | Phrase sur phrase, et Automix IA avec Gemini (optionnel) |
+| **PLANNER** | Préparer un set sur une carte de tes morceaux : courbe d’énergie, transitions notées, suggestions (extension) |
 | **Paroles** | Synchronisées, sur un second écran |
 
 Chaque fonction a sa page dans le **[wiki](https://reboxed.github.io/wiki.html)**.
