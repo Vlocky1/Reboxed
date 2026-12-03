@@ -95,7 +95,14 @@ export async function pluginsSection(app) {
     h('h3.settings-sub', {}, tx('Extensions')),
     h('label.mod-row', {}, padsOn,
       h('span', {}, h('b', {}, 'PADS'), h('small.hint', {}, tx('64-pad sampler, instrument and light show, played with the mouse or a Launchpad X.')))),
-    help(tx('Off: the PADS button is hidden and a Launchpad X is left alone. Your kits are kept.'), null, { wiki: 'wiki-sampler' }));
+    help(tx('Off: the PADS button is hidden and a Launchpad X is left alone. Your kits are kept.'), null, { wiki: 'wiki-sampler' }),
+    h('label.mod-row', {},
+      h('input', { type: 'checkbox', checked: app.plannerEnabled, onchange: (e) => {
+        app.setPlannerEnabled(e.target.checked);
+        toast(e.target.checked ? tx('PLANNER on: choose it in the mode list of the top bar (next to LIBRARY)') : tx('PLANNER off'), 3500);
+      } }),
+      h('span', {}, h('b', {}, 'PLANNER'), h('small.hint', {}, tx('Prepare your sets on a map of your tracks, with the energy curve of the set and a rating for each transition.')))),
+    help(tx('Off: PLANNER leaves the mode list. Your plans are kept.'), null, { wiki: 'wiki-planner' }));
   // two columns side by side: Mods | Plugins, under the extensions
   return h('div', {}, extensions, h('div.mods-plugins', {},
     h('section.mp-col', {},

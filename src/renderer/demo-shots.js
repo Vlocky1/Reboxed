@@ -174,6 +174,16 @@ export async function runShots(app) {
       app.padSurface.selected = null;
       app.togglePads(false);
     });
+    // ---- PLANNER: a set prepared on the sound map, energy curve and rated transitions ----
+    await attempt('planner', async () => {
+      app.setPlannerEnabled(true);
+      app.setMode('planner');
+      await wait(300);
+      app.planner.add([ids[4], ids[2], ids[0], ids[1], ids[3]]);
+      app.planner.setPlan({ curve: 'peak' });
+      await shot('30-planner');
+      app.setMode('performance');
+    });
     // ---- track suggestion after the master deck ----
     await attempt('suggest', async () => {
       app.browser.select('suggest');

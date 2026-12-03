@@ -43,6 +43,7 @@ import { LyricsLink } from './ui/lyrics-link.js';
 import { DownloadCenter, platformOf } from './ui/downloads.js';
 import { openRelink } from './ui/relink.js';
 import { openSetup } from './ui/setup.js';
+import { Planner } from './ui/planner.js';
 
 /** Drag data type of a beatgrid action (menu item or deck bar button). */
 const GRID_BTN_TYPE = 'application/x-rb-gridbtn';
@@ -208,13 +209,15 @@ class App {
       this.mplBtn.classList.toggle('on', this.library.settings.mixPointLink);
     });
     this.refreshMixPoint();
-    // CLASSIC / PERFORMANCE: the decks, with or without the history; LIBRARY: the full browser
-    this.modeSel = h('select.mode-select', {
-      title: tx('CLASSIC: play freely, nothing goes into the history · PERFORMANCE: every track played goes into the day\'s history (a set) · LIBRARY: the full browser'),
-      onchange: (e) => this.setMode(e.target.value),
-    },
-    h('option', { value: 'classic' }, 'CLASSIC'), h('option', { value: 'performance' }, 'PERFORMANCE'), h('option', { value: 'library' }, 'LIBRARY'));
+    // CLASSIC / PERFORMANCE: the decks, with or without the history; LIBRARY: the full browser;
+    // PLANNER (extension): prepare a set on a map of the library
+    this.modeSel = h('select.mode-select', { onchange: (e) => this.setMode(e.target.value) });
+    this.renderModeOptions();
     this.modeSel.value = this.library.settings.playMode === 'performance' ? 'performance' : 'classic';
+    this.planner = new Planner(this);
+    // PLANNER as a panel under the decks, outside the PLANNER mode (shown / hidden from the top bar)
+    this.plannerBtn = gtoggle('planner', 'PLANNER', tx('Show/hide the PLANNER under the decks (the PLANNER mode shows it full screen)'), () => this.togglePlannerDock());
+    this.plannerBtn.hidden = !this.plannerEnabled;
     this.modeSel.classList.toggle('perf', this.modeSel.value === 'performance');
     this.layoutBtns = [
       h('button.lbtn', { title: '2 decks', onclick: () => { this.library.setSetting('deckCount', 2); this.applyLayout(); } }, icon('layout2')),
@@ -235,7 +238,7 @@ class App {
           this.modeSel,
           h('div.lbtns', {}, this.layoutBtns)),
         h('div.gbar-center', {},
-          h('div.ggroup', { title: tx('Panels') }, this.fxBtn, this.mixerBtn, this.samplerBtn, this.padsBtn),
+          h('div.ggroup', { title: tx('Panels') }, this.fxBtn, this.mixerBtn, this.samplerBtn, this.padsBtn, this.plannerBtn),
           h('div.ggroup', { title: tx('Mixing helpers') }, this.mplBtn, this.automixBtn, this.automixStatus),
           h('div.ggroup', { title: tx('Tools') }, this.dlBtn, this.lyricsBtn, this.recBtn, this.recTime)),
         h('div.gbar-right', {}, this.trialPill, this.updatePill, this.stemStatus, this.midiStatus, this.clock,
@@ -247,8 +250,10 @@ class App {
       (this.decksEl = h('section.decks')),
       this.samplerView.el,
       this.padView.el,
-      this.browser.el);
+      this.browser.el,
+      this.planner.el);
     if (s.showPads && this.padsEnabled) this.togglePads(true);
+    if (this.plannerEnabled && this.ui.get('plannerDock', false)) this.togglePlannerDock(true);
     document.body.replaceChildren(root);
     applyTheme(this.library.settings);
     this.applyPanels();
@@ -343,6 +348,7 @@ class App {
   }
 
   toggleLayout() {
+    if (document.body.classList.contains('planner-on')) { this.setMode(this.playMode); return; }
     const full = document.body.classList.toggle('browse-full');
     if (this.modeSel) this.modeSel.value = full ? 'library' : this.playMode;
   }
@@ -351,7 +357,13 @@ class App {
 
   /** The mode select: CLASSIC / PERFORMANCE (decks, history off / on) or LIBRARY (full browser). */
   setMode(value) {
+    if (value === 'planner' && !this.plannerEnabled) value = this.playMode;
     document.body.classList.toggle('browse-full', value === 'library');
+    const planner = value === 'planner';
+    if (planner !== document.body.classList.contains('planner-on')) {
+      document.body.classList.toggle('planner-on', planner);
+      this.planner.show(planner || !!this.plannerDocked);
+    }
     if (value === 'classic' || value === 'performance') {
       const changed = value !== this.playMode;
       this.library.setSetting('playMode', value);
@@ -361,6 +373,38 @@ class App {
       this.modeSel.value = value;
       this.modeSel.classList.toggle('perf', this.playMode === 'performance');
     }
+  }
+
+  /** The modes offered in the top bar select (PLANNER only when its extension is on). */
+  renderModeOptions() {
+    const planner = this.plannerEnabled;
+    this.modeSel.title = tx('CLASSIC: play freely, nothing goes into the history · PERFORMANCE: every track played goes into the day\'s history (a set) · LIBRARY: the full browser')
+      + (planner ? ` · ${tx('PLANNER: prepare a set on a map of your tracks')}` : '');
+    const value = this.modeSel.value;
+    this.modeSel.replaceChildren(h('option', { value: 'classic' }, 'CLASSIC'), h('option', { value: 'performance' }, 'PERFORMANCE'), h('option', { value: 'library' }, 'LIBRARY'),
+      planner ? h('option', { value: 'planner' }, 'PLANNER') : '');
+    if (value) this.modeSel.value = value === 'planner' && !planner ? this.playMode : value;
+  }
+
+  /** PLANNER is an extension (Preferences > Mods / Plugins), off by default. */
+  get plannerEnabled() { return !!this.library.settings.extensions?.planner; }
+
+  /** The PLANNER panel under the decks, shown / hidden (on: force); remembered between sessions. */
+  togglePlannerDock(on = !this.plannerDocked) {
+    if (on && !this.plannerEnabled) return;
+    this.plannerDocked = on;
+    document.body.classList.toggle('planner-dock', on);
+    this.plannerBtn.classList.toggle('on', on);
+    if (!document.body.classList.contains('planner-on')) this.planner.show(on);
+    this.ui.set('plannerDock', on);
+  }
+
+  setPlannerEnabled(on) {
+    this.plannerBtn.hidden = !on;
+    if (!on && this.plannerDocked) this.togglePlannerDock(false);
+    this.library.setSetting('extensions', { ...(this.library.settings.extensions ?? {}), planner: !!on });
+    if (!on && document.body.classList.contains('planner-on')) this.setMode(this.playMode);
+    this.renderModeOptions();
   }
 
   /** FX / MIXER panels shown or hidden from the global section (saved). */
@@ -1646,7 +1690,7 @@ class App {
     for (const lp of this.midi?.launchpads?.values() ?? []) lp.frame(ledNow);
     lap('pads');
     const style = this.library.settings.waveformColor;
-    if (!document.body.classList.contains('browse-full')) {
+    if (!document.body.classList.contains('browse-full') && !document.body.classList.contains('planner-on')) {
       const stemMode = this.library.settings.stemWaveform;
       // The zoom is real (listening) time, like rekordbox: a faster deck shows more of its track,
       // so decks at the same BPM show beat grids of the same size, lined up when synced.
@@ -3428,6 +3472,120 @@ async function smoke(app) {
           modes === 'classic,performance,library' && h1 === h0 && p1 === p0 && h2 === h0 + 1 && p2 === p0 + 1 && perfEdge && lib.settings.playMode === 'classic' && app.modeSel.value === 'classic',
           `options ${modes} · classic: history ${h0}→${h1}, plays ${p0}→${p1} · performance: history →${h2}, plays →${p2}, red edge ${perfEdge}`);
       }
+      // 1.41: PLANNER, an extension: a map of the analysed tracks, a plan rated transition by
+      // transition, suggestions, saved as a playlist; Space goes back to the decks
+      {
+        const pl = app.planner;
+        app.setMode('planner');
+        const refused = !document.body.classList.contains('planner-on') && pl.el.offsetParent === null && ![...app.modeSel.options].some((o) => o.value === 'planner');
+        app.setPlannerEnabled(true);
+        app.modeSel.value = 'planner'; app.modeSel.dispatchEvent(new Event('change'));
+        await wait(300);
+        const shown = document.body.classList.contains('planner-on') && !pl.el.hidden && app.browser.el.offsetParent === null && pl.canvas.width > 50;
+        const analysed = lib.all().filter((t) => t.features?.length);
+        const placed = pl.pos?.size ?? 0;
+        pl.add(analysed.slice(0, Math.min(3, Math.max(1, analysed.length - 1))).map((t) => t.id));
+        await wait(100);
+        const rows = pl.list.querySelectorAll('.pl-row').length;
+        const links = pl.list.querySelectorAll('.pl-link .pl-trans').length;
+        const cards = pl.suggBox.querySelectorAll('.pl-card').length;
+        const perMode = [];
+        for (const m of ['tempo', 'key', 'sound']) { pl.modeSel.value = m; pl.modeSel.dispatchEvent(new Event('change')); await wait(50); perMode.push(`${m} ${pl.pos.size}`); }
+        await window.rb.smokeShot('planner');
+        pl.toPlaylist(pl.plan.trackIds, 'Smoke plan');
+        const saved = lib.playlistList().find((p) => p.label === 'Smoke plan');
+        const savedN = saved ? lib.findNode(saved.id).node.trackIds.length : 0;
+        // 1.42: zoomed in, the tracks are cards (cover, title, artist); the free board keeps where
+        // each card is put; the PLANNER button docks it under the decks outside the PLANNER mode
+        const firstId = pl.plan.trackIds[0];
+        const p0 = pl.toScreen(pl.pos.get(firstId));
+        pl.view.scale = 12; pl.view.ox += pl.W / 2 - p0.x * 1; pl.view.oy += pl.H / 2 - p0.y * 1;
+        const c0 = pl.toScreen(pl.pos.get(firstId)); pl.view.ox += pl.W / 2 - c0.x; pl.view.oy += pl.H / 2 - c0.y;
+        pl.draw();
+        const cardS = pl.cardS;
+        const c1 = pl.toScreen(pl.pos.get(firstId));
+        const cardHit = pl.pick(c1.x, c1.y + cardS / 2 + 14) === firstId;
+        await wait(300); await window.rb.smokeShot('planner-zoom'); await wait(300);
+        pl.resetView(); pl.draw();
+        pl.setView('board');
+        pl.boardAdd(pl.plan.trackIds.slice(0, 2), 100, 80);
+        const bcards = pl.boardIn.querySelectorAll('.pl-bcard').length;
+        const card = pl.boardIn.querySelector('.pl-bcard');
+        const r0 = pl.board.getBoundingClientRect();
+        const at = (x, y, type) => card.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: r0.left + x, clientY: r0.top + y }));
+        at(130, 110, 'pointerdown'); at(330, 260, 'pointermove'); at(330, 260, 'pointerup');
+        const moved = pl.plan.board?.[card.dataset.id];
+        await wait(300); await window.rb.smokeShot('planner-board'); await wait(300);
+        pl.setView('map');
+        const boardKept = !!moved && moved[0] === 300 && moved[1] === 230 && pl.board.hidden;
+        app.toggleLayout();
+        const left = !document.body.classList.contains('planner-on') && pl.el.offsetParent === null && app.modeSel.value === app.playMode;
+        app.plannerBtn.click(); await wait(200);
+        const docked = !app.plannerBtn.hidden && !pl.el.hidden && pl.el.offsetParent !== null && app.browser.el.offsetParent === null && !document.body.classList.contains('planner-on');
+        app.plannerBtn.click(); await wait(50);
+        const undocked = pl.el.offsetParent === null && app.browser.el.offsetParent !== null;
+        app.setPlannerEnabled(false);
+        const gone = ![...app.modeSel.options].some((o) => o.value === 'planner');
+        step('PLANNER (extension): map of the analysed tracks, plan with rated transitions, suggestions, saved as a playlist',
+          refused && shown && placed === analysed.length && placed > 1 && rows === pl.plan.trackIds.length && rows >= 1 && links === rows - 1
+            && cards >= 1 && savedN === rows && left && gone && cardS >= 26 && cardHit && bcards === 2 && boardKept && docked && undocked && app.plannerBtn.hidden,
+          `off at first ${refused} · shown ${shown} · ${placed}/${analysed.length} placed · ${rows} in the plan, ${links} transitions, ${cards} suggestions · ${perMode.join(', ')} · playlist ${savedN} · zoom cards ${cardS}px hit ${cardHit} · board ${bcards} cards, moved to ${moved} · Space back ${left} · docked ${docked} / undocked ${undocked} · off again ${gone}`);
+      }
+      // 1.42: a Spotify playlist linked to two playlists of the collection: a track downloaded from
+      // it lands in both; the playlist shows 🔗 and its right-click offers the link
+      {
+        const { link, addToLinked, unlink } = await import('./ui/playlist-links.js');
+        const pa = lib.createNode('playlist', 'Linked A'); const pb = lib.createNode('playlist', 'Linked B');
+        const named = lib.createNode('playlist', 'Smoke Spotify list');
+        lib.findNode(named.id).node.src = 'spotify:smoke123';
+        lib.addToPlaylist(named.id, [kicks[1].id]);
+        const sp = { url: 'https://open.spotify.com/playlist/smoke123', name: 'Smoke Spotify list', platform: 'spotify' };
+        const joined = await link(app, sp, pa.id, { follow: false });
+        await link(app, sp, pb.id, { follow: false });
+        const n = addToLinked(app, kicks[0].id, 'spotify:smoke123');
+        const again = addToLinked(app, kicks[0].id, 'spotify:smoke123');
+        const ta = lib.findNode(pa.id).node.trackIds; const tb = lib.findNode(pb.id).node.trackIds;
+        b.renderTree(); await wait(50);
+        const mark = !![...b.tree.querySelectorAll('.plink-mark')].length;
+        lib.deleteNode(pb.id);
+        const pruned = (await import('./ui/playlist-links.js')).links(app).length;
+        unlink(app, 'spotify:smoke123', pa.id);
+        const left = (lib.settings.playlistLinks ?? []).length;
+        lib.deleteNode(pa.id); lib.deleteNode(named.id);
+        step('a Spotify playlist linked to playlists of the collection: its downloads land in each of them',
+          joined === 1 && n === 2 && again === 0 && ta.includes(kicks[0].id) && ta.includes(kicks[1].id) && tb.includes(kicks[0].id) && mark && pruned === 1 && left === 0,
+          `back-filled ${joined} · added to ${n} playlist(s), again ${again} · A ${ta.length} B ${tb.length} · 🔗 in the tree ${mark} · after deleting B ${pruned} link(s) · unlinked ${left}`);
+      }
+      // 1.42: find missing covers (the lookup is replaced here: no network in the smoke test)
+      {
+        const { openFindCovers, coversApi } = await import('./ui/covers.js');
+        const keep = { ...coversApi };
+        const t = kicks[2] ?? kicks[0];
+        const before = t.artwork ?? '';
+        lib.update(t.id, { artwork: '' });
+        const cover = 'https://e-cdns-images.dzcdn.net/images/cover/smoke/1000x1000-000000-80-0-0.jpg';
+        Object.assign(coversApi, { pause: 0, spotify: async () => false, lookup: async () => ({ candidates: [{ title: t.title, artist: t.artist ?? '', duration: 1, artworkUrl: cover, thumbUrl: 'assets/logo.svg' }] }) });
+        let asked = null;
+        coversApi.fromUrl = async (u) => { asked = u; return 'smoke-cover.jpg'; };
+        const missing = lib.all().filter((x) => !x.artwork).length;
+        const done = openFindCovers(app);
+        const dlg = () => document.querySelector('.covers-dialog');
+        await wait(100);
+        dlg().querySelector('.dialog-buttons button.primary').click();
+        for (let k = 0; k < 100 && !dlg()?.querySelector('.cv-grid'); k++) await wait(30);
+        const shown = dlg().querySelectorAll('.cv-item').length;
+        [...dlg().querySelectorAll('.cv-item input')].forEach((x) => { if (x.closest('.cv-item').querySelector('b').textContent !== t.title) x.click(); });
+        dlg().querySelector('.dialog-buttons button.primary').click();
+        for (let k = 0; k < 100 && !/saved/.test(dlg()?.querySelector('h2')?.textContent ?? ''); k++) await wait(30);
+        const got = lib.get(t.id).artwork;
+        dlg().querySelector('.dialog-buttons button.primary').click();
+        const res = await done;
+        Object.assign(coversApi, keep);
+        lib.update(t.id, { artwork: before });
+        step('find missing covers: tracks without one are looked up, the ticked covers are saved',
+          missing >= 1 && shown >= 1 && got === 'smoke-cover.jpg' && asked === cover && res?.saved >= 1,
+          `${missing} without a cover · ${shown} found · saved ${got} from ${asked ? 'the Deezer URL' : '-'} · result ${JSON.stringify(res)}`);
+      }
       lib.addToHistory(kicks[0].id); await wait(100);
       await showRow(kicks[0].id);
       const row =[...b.body.querySelectorAll('.tr')].find((r) => b.rows[Number(r.dataset.i)]?.track.id === kicks[0].id);
@@ -3502,6 +3660,10 @@ async function smoke(app) {
       // every button is a real button: no "null" (an empty slot shown as text)
       const firstButtons = [...sd().querySelector('.dialog-buttons').childNodes].map((n) => (n.nodeType === 3 ? `text:${n.textContent}` : n.textContent)).filter((x) => x).join('|');
       sd().querySelector('.dialog-buttons button.primary').click(); await wait(300);
+      const switchTitle = sd()?.querySelector('h2')?.textContent;
+      const switchTools = sd()?.querySelectorAll('.setup-tool').length;
+      await window.rb.smokeShot('setup-switch');
+      sd().querySelector('.dialog-buttons button.primary').click(); await wait(300);
       const second = sd()?.querySelector('h2')?.textContent;
       const hasQuality = !!sd()?.querySelector('select');
       const count = sd()?.querySelector('.setup-count')?.textContent;
@@ -3516,12 +3678,13 @@ async function smoke(app) {
       await window.rb.smokeShot('setup-done');
       sd().closest('.overlay').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       await setup;
-      step('setup assistant: step list, accounts step with the 3 cards, summary, no "null" button, skippable',
-        first === 'Welcome to Reboxed' && railSteps === 'Welcome,Your music,Your accounts,Stems,Downloads,Ready' && welcomeCards === 4
-          && firstButtons === "Skip the setup|Let's go" && second === 'Your music' && hasQuality && count === 'Step 1 of 4'
+      step('setup assistant: step list, moving over from another DJ software (6 tools), accounts step with the 3 cards, summary, no "null" button, skippable',
+        first === 'Welcome to Reboxed' && railSteps === 'Welcome,Your old DJ software,Your music,Your accounts,Stems,Downloads,Ready' && welcomeCards === 5
+          && switchTitle === 'Coming from another DJ software' && switchTools === 6
+          && firstButtons === "Skip the setup|Let's go" && second === 'Your music' && hasQuality && count === 'Step 2 of 5'
           && third === 'Link your accounts' && acctCards === 3 && summary === 'Your music,Spotify,Discogs,Gemini,Stems,Downloads'
           && lib.settings.setupDone && !sd(),
-        `${first} [${railSteps}] buttons ${firstButtons} · ${second} (${count}, quality ${hasQuality}) · ${third}: ${acctCards} cards · summary ${summary} · done ${lib.settings.setupDone}`);
+        `${first} [${railSteps}] buttons ${firstButtons} · ${switchTitle}: ${switchTools} tools · ${second} (${count}, quality ${hasQuality}) · ${third}: ${acctCards} cards · summary ${summary} · done ${lib.settings.setupDone}`);
 
       let copyErr = '';
       try { await app.engine.setMasterCopyDevice('default'); await app.engine.setMasterCopyDevice(''); } catch (err) { copyErr = err.message; }
