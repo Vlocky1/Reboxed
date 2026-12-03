@@ -1301,3 +1301,14 @@ body.planner-dock:not(.planner-on) .app > .browser { display: none; }
 .pl-stog.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .pl-head[hidden], .pl-curvebox[hidden], .pl-stabs[hidden], .pl-sugg[hidden] { display: none; }
 .planner:has(.pl-sugg[hidden]) .pl-list { flex: 1 1 100%; }
+/* PLANNER 1.42.2: zoom buttons (map and board), playlist block in the panel */
+.pl-board-in { transform-origin: 0 0; }
+.pl-zoom { display: inline-flex; align-items: center; gap: 3px; margin-left: 8px; }
+.pl-zoomval { min-width: 42px; text-align: center; font-size: 11px; color: var(--dim); }
+.pl-map-zoom { position: absolute; right: 10px; top: 34px; z-index: 3; margin: 0; }
+.pl-plbox { flex: 1 1 40%; min-height: 90px; display: flex; flex-direction: column; border-top: 1px solid var(--line); padding: 6px 6px 4px; gap: 4px; }
+.pl-plbox[hidden] { display: none; }
+.pl-plbox .frow { display: flex; gap: 4px; }
+.pl-plbox .pl-sel { flex: 1; min-width: 0; }
+.pl-plbox .pl-search { width: 110px; }
+.pl-plrows { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
