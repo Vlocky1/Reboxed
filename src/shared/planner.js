@@ -295,3 +295,20 @@ export function inZone(positions, x0, y0, x1, y1) {
   for (const [id, p] of positions) if (p.x >= ax && p.x <= bx && p.y >= ay && p.y <= by) ids.push(id);
   return ids;
 }
+
+// ---- links between tracks on the free board (plan.links = [{a, b, note}]) ----------------------
+
+const samePair = (l, a, b) => (l.a === a && l.b === b) || (l.a === b && l.b === a);
+
+/** Links with a→b added (none to itself, none twice whatever the direction). */
+export function addPairLink(links, a, b, note = '') {
+  if (!a || !b || a === b || (links ?? []).some((l) => samePair(l, a, b))) return links ?? [];
+  return [...(links ?? []), { a, b, note }];
+}
+
+export function removePairLink(links, a, b) { return (links ?? []).filter((l) => !samePair(l, a, b)); }
+
+export function setPairNote(links, a, b, note) { return (links ?? []).map((l) => (samePair(l, a, b) ? { ...l, note } : l)); }
+
+/** Links whose two tracks are still on the board. */
+export function prunePairLinks(links, has) { return (links ?? []).filter((l) => has(l.a) && has(l.b)); }

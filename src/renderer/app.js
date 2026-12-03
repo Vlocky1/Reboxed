@@ -3515,7 +3515,33 @@ async function smoke(app) {
         const at = (x, y, type) => card.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: r0.left + x, clientY: r0.top + y }));
         at(130, 110, 'pointerdown'); at(330, 260, 'pointermove'); at(330, 260, 'pointerup');
         const moved = pl.plan.board?.[card.dataset.id];
+        // 1.42.1: link two cards with the ● handle, write a comment; hide panel blocks for the plan's list
+        const other = [...pl.boardIn.querySelectorAll('.pl-bcard')].find((c) => c.dataset.id !== card.dataset.id);
+        const hb = pl.boardCard(card.dataset.id).querySelector('.pl-bhandle').getBoundingClientRect();
+        const ob = other.getBoundingClientRect();
+        const ev = (el, type, x, y) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: x, clientY: y }));
+        ev(pl.boardCard(card.dataset.id).querySelector('.pl-bhandle'), 'pointerdown', hb.x + 7, hb.y + 7);
+        ev(pl.board, 'pointermove', ob.x + ob.width / 2, ob.y + 30);
+        ev(pl.board, 'pointerup', ob.x + ob.width / 2, ob.y + 30);
+        for (let k = 0; k < 40 && !document.querySelector('.pl-note-edit'); k++) await wait(25);
+        const noteBox = document.querySelector('.pl-note-edit');
+        if (noteBox) { noteBox.value = 'Filter out the bass on the break'; noteBox.closest('.dialog').querySelector('.dialog-buttons button.primary').click(); }
+        await wait(150);
+        const linkOk = pl.plan.links?.length === 1 && pl.plan.links[0].note === 'Filter out the bass on the break'
+          && pl.boardIn.querySelectorAll('.pl-blink').length === 1 && pl.boardIn.querySelectorAll('.pl-bline').length === 1;
+        const listH0 = pl.list.clientHeight;
+        for (const k of ['hideStats', 'hideCurve', 'hideSugg']) pl.sideToggles.find((b) => b.dataset.k === k).click();
+        await wait(100);
+        const listH1 = pl.list.clientHeight;
+        pl.sideBtn.click(); await wait(100);
+        const sideGone = pl.el.querySelector('.pl-side').offsetParent === null;
+        pl.sideBtn.click();
+        for (const k of ['hideStats', 'hideCurve', 'hideSugg']) pl.sideToggles.find((b) => b.dataset.k === k).click();
+        await wait(50);
+        const sideBack = pl.el.querySelector('.pl-side').offsetParent !== null && !pl.suggBox.hidden;
         await wait(300); await window.rb.smokeShot('planner-board'); await wait(300);
+        pl.boardRemove(other.dataset.id);
+        const pruned = (pl.plan.links ?? []).length === 0;
         pl.setView('map');
         const boardKept = !!moved && moved[0] === 300 && moved[1] === 230 && pl.board.hidden;
         app.toggleLayout();
@@ -3526,10 +3552,10 @@ async function smoke(app) {
         const undocked = pl.el.offsetParent === null && app.browser.el.offsetParent !== null;
         app.setPlannerEnabled(false);
         const gone = ![...app.modeSel.options].some((o) => o.value === 'planner');
-        step('PLANNER (extension): map of the analysed tracks, plan with rated transitions, suggestions, saved as a playlist',
+        step('PLANNER (extension): map, plan with rated transitions, suggestions, playlist; zoom cards, free board with commented links, panel blocks hidden',
           refused && shown && placed === analysed.length && placed > 1 && rows === pl.plan.trackIds.length && rows >= 1 && links === rows - 1
-            && cards >= 1 && savedN === rows && left && gone && cardS >= 26 && cardHit && bcards === 2 && boardKept && docked && undocked && app.plannerBtn.hidden,
-          `off at first ${refused} · shown ${shown} · ${placed}/${analysed.length} placed · ${rows} in the plan, ${links} transitions, ${cards} suggestions · ${perMode.join(', ')} · playlist ${savedN} · zoom cards ${cardS}px hit ${cardHit} · board ${bcards} cards, moved to ${moved} · Space back ${left} · docked ${docked} / undocked ${undocked} · off again ${gone}`);
+            && cards >= 1 && savedN === rows && left && gone && cardS >= 26 && cardHit && bcards === 2 && boardKept && linkOk && pruned && listH1 > listH0 + 100 && sideGone && sideBack && docked && undocked && app.plannerBtn.hidden,
+          `off at first ${refused} · shown ${shown} · ${placed}/${analysed.length} placed · ${rows} in the plan, ${links} transitions, ${cards} suggestions · ${perMode.join(', ')} · playlist ${savedN} · zoom cards ${cardS}px hit ${cardHit} · board ${bcards} cards, moved to ${moved}, link ${linkOk} (pruned ${pruned}) · plan list ${listH0}→${listH1}px, panel off ${sideGone} back ${sideBack} · Space back ${left} · docked ${docked} / undocked ${undocked} · off again ${gone}`);
       }
       // 1.42: a Spotify playlist linked to two playlists of the collection: a track downloaded from
       // it lands in both; the playlist shows 🔗 and its right-click offers the link

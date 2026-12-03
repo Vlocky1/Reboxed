@@ -1277,3 +1277,27 @@ body.planner-dock:not(.planner-on) .app > .browser { display: none; }
 .cv-item img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 4px; }
 .cv-item b, .cv-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cv-item:has(input:not(:checked)) img { opacity: .35; }
+/* PLANNER 1.42.1: board cards never dragged by the browser, links between cards, panel blocks hidden on demand */
+.pl-board, .pl-board * { user-select: none; -webkit-user-drag: none; }
+.pl-bcard { touch-action: none; }
+.pl-bcard.dragging { transition: none; }
+.pl-bhandle { position: absolute; right: -7px; top: 50%; width: 14px; height: 14px; margin-top: -7px; border-radius: 50%; background: var(--accent); border: 2px solid #fff; cursor: crosshair; opacity: 0; transition: opacity .12s; }
+.pl-bcard:hover .pl-bhandle { opacity: 1; }
+.pl-blines { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+.pl-bline { stroke: rgba(255,255,255,.55); stroke-width: 2; }
+.pl-bline.temp { stroke: var(--accent); stroke-dasharray: 5 4; }
+.pl-blabels { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 3; }
+.pl-blink { position: absolute; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 5px; max-width: 220px; padding: 3px 7px; background: #111114; border: 1px solid var(--line-2); border-radius: 12px; font-size: 11px; cursor: pointer; white-space: nowrap; }
+.pl-blink:hover { border-color: var(--accent); }
+.pl-bnote { overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.pl-bnote.empty { color: var(--dim); font-style: italic; }
+.pl-bcard { z-index: 2; }
+.pl-note-edit { width: min(460px, 80vw); resize: vertical; font: inherit; }
+.planner.pl-side-off .pl-body { grid-template-columns: minmax(0, 1fr) 0; }
+.planner.pl-side-off .pl-side { display: none; }
+.pl-sidebtn.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.pl-sidetogs { display: flex; gap: 3px; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+.pl-stog { font-size: 10px; padding: 2px 8px; border-radius: 10px; border: 1px solid var(--line-2); background: transparent; color: var(--dim); cursor: pointer; }
+.pl-stog.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pl-head[hidden], .pl-curvebox[hidden], .pl-stabs[hidden], .pl-sugg[hidden] { display: none; }
+.planner:has(.pl-sugg[hidden]) .pl-list { flex: 1 1 100%; }
