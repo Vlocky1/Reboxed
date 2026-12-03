@@ -3461,7 +3461,7 @@ async function smoke(app) {
       {
         const pl = app.planner;
         app.setMode('planner');
-        const refused = !document.body.classList.contains('planner-on') && ![...app.modeSel.options].some((o) => o.value === 'planner');
+        const refused = !document.body.classList.contains('planner-on') && pl.el.offsetParent === null && ![...app.modeSel.options].some((o) => o.value === 'planner');
         app.setPlannerEnabled(true);
         app.modeSel.value = 'planner'; app.modeSel.dispatchEvent(new Event('change'));
         await wait(300);
@@ -3480,7 +3480,7 @@ async function smoke(app) {
         const saved = lib.playlistList().find((p) => p.label === 'Smoke plan');
         const savedN = saved ? lib.findNode(saved.id).node.trackIds.length : 0;
         app.toggleLayout();
-        const left = !document.body.classList.contains('planner-on') && pl.el.hidden && app.modeSel.value === app.playMode;
+        const left = !document.body.classList.contains('planner-on') && pl.el.offsetParent === null && app.modeSel.value === app.playMode;
         app.setPlannerEnabled(false);
         const gone = ![...app.modeSel.options].some((o) => o.value === 'planner');
         step('PLANNER (extension): map of the analysed tracks, plan with rated transitions, suggestions, saved as a playlist',
