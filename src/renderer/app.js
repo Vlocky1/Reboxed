@@ -43,6 +43,7 @@ import { LyricsLink } from './ui/lyrics-link.js';
 import { DownloadCenter, platformOf } from './ui/downloads.js';
 import { openRelink } from './ui/relink.js';
 import { openSetup } from './ui/setup.js';
+import { Planner } from './ui/planner.js';
 
 /** Drag data type of a beatgrid action (menu item or deck bar button). */
 const GRID_BTN_TYPE = 'application/x-rb-gridbtn';
@@ -208,13 +209,12 @@ class App {
       this.mplBtn.classList.toggle('on', this.library.settings.mixPointLink);
     });
     this.refreshMixPoint();
-    // CLASSIC / PERFORMANCE: the decks, with or without the history; LIBRARY: the full browser
-    this.modeSel = h('select.mode-select', {
-      title: tx('CLASSIC: play freely, nothing goes into the history · PERFORMANCE: every track played goes into the day\'s history (a set) · LIBRARY: the full browser'),
-      onchange: (e) => this.setMode(e.target.value),
-    },
-    h('option', { value: 'classic' }, 'CLASSIC'), h('option', { value: 'performance' }, 'PERFORMANCE'), h('option', { value: 'library' }, 'LIBRARY'));
+    // CLASSIC / PERFORMANCE: the decks, with or without the history; LIBRARY: the full browser;
+    // PLANNER (extension): prepare a set on a map of the library
+    this.modeSel = h('select.mode-select', { onchange: (e) => this.setMode(e.target.value) });
+    this.renderModeOptions();
     this.modeSel.value = this.library.settings.playMode === 'performance' ? 'performance' : 'classic';
+    this.planner = new Planner(this);
     this.modeSel.classList.toggle('perf', this.modeSel.value === 'performance');
     this.layoutBtns = [
       h('button.lbtn', { title: '2 decks', onclick: () => { this.library.setSetting('deckCount', 2); this.applyLayout(); } }, icon('layout2')),
@@ -247,7 +247,8 @@ class App {
       (this.decksEl = h('section.decks')),
       this.samplerView.el,
       this.padView.el,
-      this.browser.el);
+      this.browser.el,
+      this.planner.el);
     if (s.showPads && this.padsEnabled) this.togglePads(true);
     document.body.replaceChildren(root);
     applyTheme(this.library.settings);
@@ -343,6 +344,7 @@ class App {
   }
 
   toggleLayout() {
+    if (document.body.classList.contains('planner-on')) { this.setMode(this.playMode); return; }
     const full = document.body.classList.toggle('browse-full');
     if (this.modeSel) this.modeSel.value = full ? 'library' : this.playMode;
   }
@@ -351,7 +353,13 @@ class App {
 
   /** The mode select: CLASSIC / PERFORMANCE (decks, history off / on) or LIBRARY (full browser). */
   setMode(value) {
+    if (value === 'planner' && !this.plannerEnabled) value = this.playMode;
     document.body.classList.toggle('browse-full', value === 'library');
+    const planner = value === 'planner';
+    if (planner !== document.body.classList.contains('planner-on')) {
+      document.body.classList.toggle('planner-on', planner);
+      this.planner.show(planner);
+    }
     if (value === 'classic' || value === 'performance') {
       const changed = value !== this.playMode;
       this.library.setSetting('playMode', value);
@@ -361,6 +369,26 @@ class App {
       this.modeSel.value = value;
       this.modeSel.classList.toggle('perf', this.playMode === 'performance');
     }
+  }
+
+  /** The modes offered in the top bar select (PLANNER only when its extension is on). */
+  renderModeOptions() {
+    const planner = this.plannerEnabled;
+    this.modeSel.title = tx('CLASSIC: play freely, nothing goes into the history · PERFORMANCE: every track played goes into the day\'s history (a set) · LIBRARY: the full browser')
+      + (planner ? ` · ${tx('PLANNER: prepare a set on a map of your tracks')}` : '');
+    const value = this.modeSel.value;
+    this.modeSel.replaceChildren(h('option', { value: 'classic' }, 'CLASSIC'), h('option', { value: 'performance' }, 'PERFORMANCE'), h('option', { value: 'library' }, 'LIBRARY'),
+      planner ? h('option', { value: 'planner' }, 'PLANNER') : '');
+    if (value) this.modeSel.value = value === 'planner' && !planner ? this.playMode : value;
+  }
+
+  /** PLANNER is an extension (Preferences > Mods / Plugins), off by default. */
+  get plannerEnabled() { return !!this.library.settings.extensions?.planner; }
+
+  setPlannerEnabled(on) {
+    this.library.setSetting('extensions', { ...(this.library.settings.extensions ?? {}), planner: !!on });
+    if (!on && document.body.classList.contains('planner-on')) this.setMode(this.playMode);
+    this.renderModeOptions();
   }
 
   /** FX / MIXER panels shown or hidden from the global section (saved). */
@@ -1646,7 +1674,7 @@ class App {
     for (const lp of this.midi?.launchpads?.values() ?? []) lp.frame(ledNow);
     lap('pads');
     const style = this.library.settings.waveformColor;
-    if (!document.body.classList.contains('browse-full')) {
+    if (!document.body.classList.contains('browse-full') && !document.body.classList.contains('planner-on')) {
       const stemMode = this.library.settings.stemWaveform;
       // The zoom is real (listening) time, like rekordbox: a faster deck shows more of its track,
       // so decks at the same BPM show beat grids of the same size, lined up when synced.
@@ -3427,6 +3455,38 @@ async function smoke(app) {
         step('CLASSIC mode writes nothing in the history; PERFORMANCE writes the tracks played',
           modes === 'classic,performance,library' && h1 === h0 && p1 === p0 && h2 === h0 + 1 && p2 === p0 + 1 && perfEdge && lib.settings.playMode === 'classic' && app.modeSel.value === 'classic',
           `options ${modes} · classic: history ${h0}→${h1}, plays ${p0}→${p1} · performance: history →${h2}, plays →${p2}, red edge ${perfEdge}`);
+      }
+      // 1.41: PLANNER, an extension: a map of the analysed tracks, a plan rated transition by
+      // transition, suggestions, saved as a playlist; Space goes back to the decks
+      {
+        const pl = app.planner;
+        app.setMode('planner');
+        const refused = !document.body.classList.contains('planner-on') && ![...app.modeSel.options].some((o) => o.value === 'planner');
+        app.setPlannerEnabled(true);
+        app.modeSel.value = 'planner'; app.modeSel.dispatchEvent(new Event('change'));
+        await wait(300);
+        const shown = document.body.classList.contains('planner-on') && !pl.el.hidden && app.browser.el.offsetParent === null && pl.canvas.width > 50;
+        const analysed = lib.all().filter((t) => t.features?.length);
+        const placed = pl.pos?.size ?? 0;
+        pl.add(analysed.slice(0, Math.min(3, Math.max(1, analysed.length - 1))).map((t) => t.id));
+        await wait(100);
+        const rows = pl.list.querySelectorAll('.pl-row').length;
+        const links = pl.list.querySelectorAll('.pl-link .pl-trans').length;
+        const cards = pl.suggBox.querySelectorAll('.pl-card').length;
+        const perMode = [];
+        for (const m of ['tempo', 'key', 'sound']) { pl.modeSel.value = m; pl.modeSel.dispatchEvent(new Event('change')); await wait(50); perMode.push(`${m} ${pl.pos.size}`); }
+        await window.rb.smokeShot('planner');
+        pl.toPlaylist(pl.plan.trackIds, 'Smoke plan');
+        const saved = lib.playlistList().find((p) => p.label === 'Smoke plan');
+        const savedN = saved ? lib.findNode(saved.id).node.trackIds.length : 0;
+        app.toggleLayout();
+        const left = !document.body.classList.contains('planner-on') && pl.el.hidden && app.modeSel.value === app.playMode;
+        app.setPlannerEnabled(false);
+        const gone = ![...app.modeSel.options].some((o) => o.value === 'planner');
+        step('PLANNER (extension): map of the analysed tracks, plan with rated transitions, suggestions, saved as a playlist',
+          refused && shown && placed === analysed.length && placed > 1 && rows === pl.plan.trackIds.length && rows >= 1 && links === rows - 1
+            && cards >= 1 && savedN === rows && left && gone,
+          `off at first ${refused} · shown ${shown} · ${placed}/${analysed.length} placed · ${rows} in the plan, ${links} transitions, ${cards} suggestions · ${perMode.join(', ')} · playlist ${savedN} · Space back ${left} · off again ${gone}`);
       }
       lib.addToHistory(kicks[0].id); await wait(100);
       await showRow(kicks[0].id);
