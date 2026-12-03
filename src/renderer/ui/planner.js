@@ -4,9 +4,9 @@
 // suggestions for what comes next. Plans are kept in settings.planner.
 import { tx } from '../../shared/i18n.js';
 import { displayKey } from '../../shared/keys.js';
-import { CURVE_IDS, energyScale, energyColor, inZone, keyColor, magicSort, mapPositions, planStats, suggestMatching, suggestNext, targetAt, transition } from '../../shared/planner.js';
+import { addPairLink, removePairLink, setPairNote, prunePairLinks, CURVE_IDS, energyScale, energyColor, inZone, keyColor, magicSort, mapPositions, planStats, suggestMatching, suggestNext, targetAt, transition } from '../../shared/planner.js';
 import { mediaUrl } from '../analysis/analyzer.js';
-import { contextMenu, confirmDialog, h, promptText, toast, openWiki } from './dom.js';
+import { contextMenu, confirmDialog, h, modal, promptText, toast, openWiki } from './dom.js';
 import { icon } from './icons.js';
 
 const DEFAULT = { plans: [], current: null, source: 'collection', mapMode: 'sound', colorBy: 'key', hover: false, size: 20, view: 'map' };
@@ -84,6 +84,7 @@ export class Planner {
       dataset: { view: v }, onclick: () => this.setView(v) }, icon(ic), ` ${label}`));
     const bar = h('div.pl-bar', {}, this.tabs,
       h('div.pl-tools', {}, h('div.seg.pl-views', {}, this.viewBtns), this.sourceSel, this.modeSel, this.colorSel, this.search, this.hoverBtn,
+        this.sideBtn = h('button.dbtn.small.pl-sidebtn', { title: tx('Show/hide the panel on the right (plan, curve, suggestions)'), onclick: () => { this.save({ sideOff: !this.cfg.sideOff }); this.applySide(); } }, tx('Panel')),
         h('button.lbtn.help-btn', { title: tx('Help: the wiki'), onclick: () => openWiki('wiki-planner') }, '?')));
 
     this.canvas = h('canvas.pl-map');
@@ -95,8 +96,8 @@ export class Planner {
     this.board = h('div.pl-board', { hidden: true }, this.boardIn,
       h('div.pl-board-bar', {},
         h('button.dbtn.small', { title: tx('Put every track of the plan on the board'), onclick: () => this.boardAdd(this.plan.trackIds) }, tx('+ The plan\'s tracks')),
-        h('button.dbtn.small', { title: tx('Take every track off the board (they stay in the plan and the library)'), onclick: () => this.setPlan({ board: {} }) }, tx('Clear the board'))),
-      h('div.pl-hint', {}, tx('Drop tracks here (suggestions, plan) · Drag a card to move it · Drag the background to look around · Double-click: add to the plan · Right-click: more')));
+        h('button.dbtn.small', { title: tx('Take every track off the board (they stay in the plan and the library)'), onclick: () => this.setPlan({ board: {}, links: [] }) }, tx('Clear the board'))),
+      h('div.pl-hint', {}, tx('Drop tracks here (suggestions, plan) · Drag a card to move it · Drag its ● onto another card to link them · Drag the background to look around · Double-click: add to the plan')));
     this.installBoard();
     const mapBox = h('div.pl-mapbox', {}, this.canvas, this.tip, this.zoneBar, this.legend, this.missing,
       h('div.pl-hint.pl-map-hint', {}, tx('Click: add to the plan · Shift+drag: select a zone · Drag: move · Wheel: zoom · Double-click: whole map')), this.board);
@@ -109,9 +110,16 @@ export class Planner {
     this.installListDrop();
     this.suggTabs = h('div.pl-stabs');
     this.suggBox = h('div.pl-sugg');
+    this.curveBox = h('div.pl-curvebox', {}, this.curveCanvas, h('div.frow', {}, h('span.dim', {}, tx('Target')), this.curveSel));
+    // each block of the panel can be hidden: the plan's list takes the room
+    this.sideToggles = [['hideStats', tx('Stats')], ['hideCurve', tx('Curve')], ['hideSugg', tx('Suggestions')]].map(([k, label]) => h('button.pl-stog', {
+      dataset: { k }, title: tx('Show/hide this block (the plan\'s list takes the room)'),
+      onclick: () => { this.save({ [k]: !this.cfg[k] }); this.applySide(); },
+    }, label));
     const side = h('div.pl-side', {},
+      h('div.pl-sidetogs', {}, this.sideToggles),
       this.head,
-      h('div.pl-curvebox', {}, this.curveCanvas, h('div.frow', {}, h('span.dim', {}, tx('Target')), this.curveSel)),
+      this.curveBox,
       h('div.pl-actions', {},
         h('button.dbtn.small', { title: tx('Order the plan for smooth key, tempo and energy changes that follow the target curve (the first track stays first)'), onclick: () => this.sortPlan() }, tx('Smart order')),
         h('button.dbtn.small', { title: tx('Save the plan as a playlist of the library'), onclick: () => this.toPlaylist(this.plan.trackIds, this.plan.name) }, tx('Save as playlist')),
@@ -121,6 +129,17 @@ export class Planner {
       this.suggBox);
     this.el = h('section.planner', { hidden: true }, bar, h('div.pl-body', {}, mapBox, side));
     new ResizeObserver(() => { if (!this.el.hidden) { this.sizeCanvas(); this.draw(); this.drawCurve(); } }).observe(mapBox);
+  }
+
+  applySide() {
+    const c = this.cfg;
+    this.el.classList.toggle('pl-side-off', !!c.sideOff);
+    this.sideBtn.classList.toggle('on', !c.sideOff);
+    this.head.hidden = !!c.hideStats;
+    this.curveBox.hidden = !!c.hideCurve;
+    this.suggTabs.hidden = !!c.hideSugg; this.suggBox.hidden = !!c.hideSugg;
+    this.sideToggles.forEach((b) => b.classList.toggle('on', !c[b.dataset.k]));
+    if (!c.hideCurve) this.drawCurve();
   }
 
   show(on) {
@@ -143,6 +162,7 @@ export class Planner {
     if (this.dirty) this.compute();
     this.sizeCanvas();
     this.renderSide();
+    this.applySide();
     this.applyView();
     this.draw();
   }
@@ -173,10 +193,11 @@ export class Planner {
   boardRemove(id) {
     const board = { ...(this.plan.board ?? {}) };
     delete board[id];
-    this.setPlan({ board });
+    this.setPlan({ board, links: prunePairLinks(this.plan.links, (x) => !!board[x]) });
   }
 
   renderBoard() {
+    if (this.boardDrag) { this.boardPending = true; return; } // never rebuilt under the mouse
     const board = this.plan.board ?? {};
     const inPlan = this.plan.trackIds;
     const cards = Object.entries(board).map(([id, [x, y]]) => {
@@ -187,30 +208,100 @@ export class Planner {
         n ? h('span.pl-bnum', { title: tx('Its place in the plan') }, String(n)) : '',
         t.artwork ? h('img.pl-bart', { src: mediaUrl(t.artwork), alt: '', draggable: false }) : h('div.pl-bart.none', { style: { background: this.colorOf(t) } }, ((t.title || '?').trim()[0] ?? '?').toUpperCase()),
         h('div.pl-title', {}, t.title || '—'), h('div.pl-artist', {}, t.artist || ''),
-        h('div.pl-chips', {}, this.chips(t).slice(0, 3)));
+        h('div.pl-chips', {}, this.chips(t).slice(0, 3)),
+        h('span.pl-bhandle', { title: tx('Drag onto another track to link them (then add a comment)') }));
     }).filter(Boolean);
-    this.boardIn.replaceChildren(...(cards.length ? cards : [h('div.pl-board-empty', { style: { left: `${-this.boardView.ox + 40}px`, top: `${-this.boardView.oy + 60}px` } },
+    this.boardSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    this.boardSvg.setAttribute('class', 'pl-blines');
+    this.boardSvg.setAttribute('width', BOARD_W); this.boardSvg.setAttribute('height', BOARD_H);
+    this.boardLabels = h('div.pl-blabels');
+    this.boardIn.replaceChildren(this.boardSvg, this.boardLabels, ...(cards.length ? cards : [h('div.pl-board-empty', { style: { left: `${-this.boardView.ox + 40}px`, top: `${-this.boardView.oy + 60}px` } },
       h('b', {}, tx('Your free board is empty')),
       h('p', {}, tx('Drag tracks here from the suggestions or the plan, or right-click a track on the map ▸ Put on the board. Then place them where you like: nothing is sorted here.')))]));
     this.placeBoard();
+    this.drawBoardLinks();
   }
 
   placeBoard() { this.boardIn.style.transform = `translate(${this.boardView.ox}px, ${this.boardView.oy}px)`; }
 
+  boardCard(id) { return this.boardIn.querySelector(`.pl-bcard[data-id="${CSS.escape(id)}"]`); }
+
+  /** Centre of a card, in board pixels. */
+  cardCentre(card) {
+    return { x: parseFloat(card.style.left) + card.offsetWidth / 2, y: parseFloat(card.style.top) + card.offsetHeight / 2 };
+  }
+
+  /** The links between cards: a line, and half-way the transition rating and the comment. */
+  drawBoardLinks(temp = null) {
+    if (!this.boardSvg) return;
+    const ns = 'http://www.w3.org/2000/svg';
+    const line = (a, b, cls) => {
+      const l = document.createElementNS(ns, 'line');
+      l.setAttribute('x1', a.x); l.setAttribute('y1', a.y); l.setAttribute('x2', b.x); l.setAttribute('y2', b.y);
+      l.setAttribute('class', cls);
+      return l;
+    };
+    const lines = []; const labels = [];
+    for (const l of this.plan.links ?? []) {
+      const ca = this.boardCard(l.a); const cb = this.boardCard(l.b);
+      const ta = this.lib.get(l.a); const tb = this.lib.get(l.b);
+      if (!ca || !cb || !ta || !tb) continue;
+      const a = this.cardCentre(ca); const b = this.cardCentre(cb);
+      lines.push(line(a, b, 'pl-bline'));
+      labels.push(h('div.pl-blink', {
+        dataset: { a: l.a, b: l.b }, style: { left: `${(a.x + b.x) / 2}px`, top: `${(a.y + b.y) / 2}px` },
+        title: tx('Click: comment · Right-click: more'),
+      }, this.transBadge(transition(ta, tb, this.energy ?? new Map())),
+      l.note ? h('span.pl-bnote', {}, l.note) : h('span.pl-bnote.empty', {}, tx('+ comment'))));
+    }
+    if (temp) lines.push(line(temp.a, temp.b, 'pl-bline temp'));
+    this.boardSvg.replaceChildren(...lines);
+    this.boardLabels.replaceChildren(...labels);
+  }
+
+  saveLinks(links) { this.setPlan({ links }); }
+
+  async editLinkNote(a, b) {
+    const l = (this.plan.links ?? []).find((x) => (x.a === a && x.b === b) || (x.a === b && x.b === a));
+    if (!l) return;
+    const ta = this.lib.get(a); const tb = this.lib.get(b);
+    const area = h('textarea.text.pl-note-edit', { rows: 4, spellcheck: true, placeholder: tx('How you go from one to the other: the moment, the effect, the EQ…') }, l.note ?? '');
+    setTimeout(() => area.focus());
+    const r = await modal(tx`${ta?.title ?? '?'} → ${tb?.title ?? '?'}`, area, [{ label: tx('Save'), primary: true, value: () => ({ note: area.value.trim() }) }, { label: tx('Cancel'), value: null }]);
+    if (r) this.saveLinks(setPairNote(this.plan.links, a, b, r.note));
+  }
+
+  linkMenu(e, a, b) {
+    contextMenu(e.clientX, e.clientY, [
+      { label: tx('Edit the comment…'), action: () => this.editLinkNote(a, b) },
+      { label: tx('Add both to the plan, in this order'), action: () => this.add([a, b]) },
+      '-',
+      { label: tx('Remove the link'), action: () => this.saveLinks(removePairLink(this.plan.links, a, b)) },
+    ]);
+  }
+
   installBoard() {
     this.boardView = { ox: 0, oy: 0 };
     let drag = null;
+    const toBoard = (e) => { const r = this.board.getBoundingClientRect(); return { x: e.clientX - r.left - this.boardView.ox, y: e.clientY - r.top - this.boardView.oy }; };
+    // the browser's own drag (of the cover or the text) would steal the mouse: never on the board
+    this.board.addEventListener('dragstart', (e) => { if (e.target.closest?.('.pl-bcard, .pl-blink')) e.preventDefault(); });
     this.board.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || e.target.closest('.pl-board-bar')) return;
+      if (e.button !== 0 || e.target.closest('.pl-board-bar, .pl-blink')) return;
+      e.preventDefault();
       const card = e.target.closest('.pl-bcard');
-      this.board.setPointerCapture(e.pointerId);
-      drag = card
-        ? { card, id: card.dataset.id, x0: e.clientX, y0: e.clientY, left: parseFloat(card.style.left), top: parseFloat(card.style.top), moved: false }
-        : { pan: true, x0: e.clientX, y0: e.clientY, ox: this.boardView.ox, oy: this.boardView.oy };
-      if (card) card.classList.add('dragging');
+      try { this.board.setPointerCapture(e.pointerId); } catch { /* a pointer the browser does not know */ }
+      if (card && e.target.closest('.pl-bhandle')) {
+        drag = { link: true, id: card.dataset.id, from: this.cardCentre(card) };
+      } else if (card) {
+        drag = { card, id: card.dataset.id, x0: e.clientX, y0: e.clientY, left: parseFloat(card.style.left), top: parseFloat(card.style.top), moved: false };
+        card.classList.add('dragging');
+      } else drag = { pan: true, x0: e.clientX, y0: e.clientY, ox: this.boardView.ox, oy: this.boardView.oy };
+      this.boardDrag = true;
     });
     this.board.addEventListener('pointermove', (e) => {
       if (!drag) return;
+      if (drag.link) { this.drawBoardLinks({ a: drag.from, b: toBoard(e) }); return; }
       const dx = e.clientX - drag.x0; const dy = e.clientY - drag.y0;
       if (drag.pan) {
         const r = this.board.getBoundingClientRect();
@@ -219,24 +310,38 @@ export class Planner {
         this.placeBoard();
         return;
       }
+      if (!drag.card.isConnected) drag.card = this.boardCard(drag.id) ?? drag.card;
       if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
       drag.card.style.left = `${Math.max(0, Math.min(BOARD_W - 120, drag.left + dx))}px`;
       drag.card.style.top = `${Math.max(0, Math.min(BOARD_H - 150, drag.top + dy))}px`;
+      this.drawBoardLinks();
     });
-    const end = () => {
-      if (drag?.card) {
-        drag.card.classList.remove('dragging');
-        if (drag.moved) {
-          const board = { ...(this.plan.board ?? {}), [drag.id]: [Math.round(parseFloat(drag.card.style.left)), Math.round(parseFloat(drag.card.style.top))] };
+    const end = (e) => {
+      const d = drag; drag = null; this.boardDrag = false;
+      if (d?.link) {
+        const over = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.pl-bcard');
+        const to = over?.dataset.id;
+        if (to && to !== d.id && e.type === 'pointerup') {
+          const before = (this.plan.links ?? []).length;
+          this.saveLinks(addPairLink(this.plan.links, d.id, to));
+          if ((this.plan.links ?? []).length > before) this.editLinkNote(d.id, to);
+        } else this.drawBoardLinks();
+      } else if (d?.card) {
+        d.card.classList.remove('dragging');
+        if (d.moved) {
+          const board = { ...(this.plan.board ?? {}), [d.id]: [Math.round(parseFloat(d.card.style.left)), Math.round(parseFloat(d.card.style.top))] };
           this.save({ plans: this.cfg.plans.map((p) => (p.id === this.plan.id ? { ...p, board } : p)) });
         }
       }
-      drag = null;
+      if (this.boardPending) { this.boardPending = false; this.renderBoard(); }
     };
     this.board.addEventListener('pointerup', end);
     this.board.addEventListener('pointercancel', end);
+    this.board.addEventListener('click', (e) => { const l = e.target.closest('.pl-blink'); if (l) this.editLinkNote(l.dataset.a, l.dataset.b); });
     this.board.addEventListener('dblclick', (e) => { const c = e.target.closest('.pl-bcard'); if (c) this.add([c.dataset.id]); });
     this.board.addEventListener('contextmenu', (e) => {
+      const l = e.target.closest('.pl-blink');
+      if (l) { e.preventDefault(); this.linkMenu(e, l.dataset.a, l.dataset.b); return; }
       const c = e.target.closest('.pl-bcard');
       if (!c) return;
       e.preventDefault();
@@ -244,7 +349,7 @@ export class Planner {
     });
     this.board.addEventListener('mouseover', (e) => {
       const c = e.target.closest('.pl-bcard');
-      if (!c || c.dataset.id === this.boardHover) return;
+      if (!c || c.dataset.id === this.boardHover || drag) return;
       this.boardHover = c.dataset.id;
       if (this.cfg.hover) { clearTimeout(this.hoverTimer); this.hoverTimer = setTimeout(() => this.preview(c.dataset.id), 250); }
     });
@@ -255,8 +360,8 @@ export class Planner {
       e.preventDefault();
       this.board.classList.remove('drop');
       const ids = JSON.parse(e.dataTransfer.getData('application/x-rb-tracks') || '[]');
-      const r = this.board.getBoundingClientRect();
-      this.boardAdd(ids, e.clientX - r.left - this.boardView.ox - 50, e.clientY - r.top - this.boardView.oy - 40);
+      const at = toBoard(e);
+      this.boardAdd(ids, at.x - 50, at.y - 40);
     });
   }
 
