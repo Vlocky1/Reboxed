@@ -96,11 +96,21 @@ export class Planner {
     this.board = h('div.pl-board', { hidden: true }, this.boardIn,
       h('div.pl-board-bar', {},
         h('button.dbtn.small', { title: tx('Put every track of the plan on the board'), onclick: () => this.boardAdd(this.plan.trackIds) }, tx('+ The plan\'s tracks')),
-        h('button.dbtn.small', { title: tx('Take every track off the board (they stay in the plan and the library)'), onclick: () => this.setPlan({ board: {}, links: [] }) }, tx('Clear the board'))),
+        h('button.dbtn.small', { title: tx('Take every track off the board (they stay in the plan and the library)'), onclick: () => this.setPlan({ board: {}, links: [] }) }, tx('Clear the board')),
+        h('span.pl-zoom', {},
+          h('button.dbtn.small', { title: tx('Zoom out (or the mouse wheel)'), onclick: () => this.zoomBoard(this.boardView.s / 1.25) }, '−'),
+          (this.boardZoomLabel = h('span.pl-zoomval', {}, '100 %')),
+          h('button.dbtn.small', { title: tx('Zoom in (or the mouse wheel)'), onclick: () => this.zoomBoard(this.boardView.s * 1.25) }, '+'),
+          h('button.dbtn.small', { title: tx('See every card'), onclick: () => this.fitBoard() }, tx('See all')))),
       h('div.pl-hint', {}, tx('Drop tracks here (suggestions, plan) · Drag a card to move it · Drag its ● onto another card to link them · Drag the background to look around · Double-click: add to the plan')));
     this.installBoard();
     const mapBox = h('div.pl-mapbox', {}, this.canvas, this.tip, this.zoneBar, this.legend, this.missing,
-      h('div.pl-hint.pl-map-hint', {}, tx('Click: add to the plan · Shift+drag: select a zone · Drag: move · Wheel: zoom · Double-click: whole map')), this.board);
+      h('div.pl-hint.pl-map-hint', {}, tx('Click: add to the plan · Shift+drag: select a zone · Drag: move · Wheel: zoom · Double-click: whole map')),
+      h('div.pl-zoom.pl-map-zoom', {},
+        h('button.dbtn.small', { title: tx('Zoom out (or the mouse wheel)'), onclick: () => this.zoomMap(1 / 1.4) }, '−'),
+        h('button.dbtn.small', { title: tx('Zoom in (or the mouse wheel)'), onclick: () => this.zoomMap(1.4) }, '+'),
+        h('button.dbtn.small', { title: tx('The whole map'), onclick: () => this.resetView() }, tx('See all'))),
+      this.board);
     this.installMap();
 
     this.head = h('div.pl-head');
@@ -112,7 +122,7 @@ export class Planner {
     this.suggBox = h('div.pl-sugg');
     this.curveBox = h('div.pl-curvebox', {}, this.curveCanvas, h('div.frow', {}, h('span.dim', {}, tx('Target')), this.curveSel));
     // each block of the panel can be hidden: the plan's list takes the room
-    this.sideToggles = [['hideStats', tx('Stats')], ['hideCurve', tx('Curve')], ['hideSugg', tx('Suggestions')]].map(([k, label]) => h('button.pl-stog', {
+    this.sideToggles = [['hideStats', tx('Stats')], ['hideCurve', tx('Curve')], ['hidePl', tx('Playlist')], ['hideSugg', tx('Suggestions')]].map(([k, label]) => h('button.pl-stog', {
       dataset: { k }, title: tx('Show/hide this block (the plan\'s list takes the room)'),
       onclick: () => { this.save({ [k]: !this.cfg[k] }); this.applySide(); },
     }, label));
@@ -125,10 +135,33 @@ export class Planner {
         h('button.dbtn.small', { title: tx('Save the plan as a playlist of the library'), onclick: () => this.toPlaylist(this.plan.trackIds, this.plan.name) }, tx('Save as playlist')),
         h('button.dbtn.small', { title: tx('Empty the plan'), onclick: () => this.clearPlan() }, tx('Clear'))),
       this.list,
+      this.buildPlBox(),
       this.suggTabs,
       this.suggBox);
     this.el = h('section.planner', { hidden: true }, bar, h('div.pl-body', {}, mapBox, side));
     new ResizeObserver(() => { if (!this.el.hidden) { this.sizeCanvas(); this.draw(); this.drawCurve(); } }).observe(mapBox);
+  }
+
+  /** A playlist of the library, its tracks ready to drag onto the board or into the plan. */
+  buildPlBox() {
+    this.plSel = h('select.pl-sel', { title: tx('A playlist of your library: drag its tracks onto the board or into the plan'), onchange: (e) => { this.save({ sidePl: e.target.value }); this.renderPlBox(); } });
+    this.plFind = h('input.pl-search', { type: 'search', placeholder: tx('Filter…'), spellcheck: false, oninput: () => this.renderPlBox() });
+    this.plRows = h('div.pl-plrows');
+    this.plBox = h('div.pl-plbox', {}, h('div.frow', {}, this.plSel, this.plFind), this.plRows);
+    return this.plBox;
+  }
+
+  renderPlBox() {
+    if (!this.plBox || this.plBox.hidden) return;
+    const lists = this.lib.playlistList();
+    const cur = lists.some((p) => p.id === this.cfg.sidePl) ? this.cfg.sidePl : 'collection';
+    this.plSel.replaceChildren(h('option', { value: 'collection', selected: cur === 'collection' }, tx('Collection')),
+      ...lists.map((p) => h('option', { value: p.id, selected: p.id === cur }, p.label)));
+    const ids = cur === 'collection' ? this.lib.all().map((t) => t.id) : this.lib.findNode(cur)?.node.trackIds ?? [];
+    const q = this.plFind.value.trim().toLowerCase();
+    const tracks = ids.map((id) => this.lib.get(id)).filter((t) => t && (!q || `${t.title} ${t.artist ?? ''}`.toLowerCase().includes(q)));
+    this.plRows.replaceChildren(...(tracks.length ? tracks.slice(0, 300).map((t) => this.card({ track: t, why: null })) : [h('p.dim', {}, tx('No track here.'))]),
+      tracks.length > 300 ? h('p.dim', {}, tx`${tracks.length - 300} more: filter to find them`) : '');
   }
 
   applySide() {
@@ -138,6 +171,8 @@ export class Planner {
     this.head.hidden = !!c.hideStats;
     this.curveBox.hidden = !!c.hideCurve;
     this.suggTabs.hidden = !!c.hideSugg; this.suggBox.hidden = !!c.hideSugg;
+    this.plBox.hidden = !!c.hidePl;
+    if (!c.hidePl) this.renderPlBox();
     this.sideToggles.forEach((b) => b.classList.toggle('on', !c[b.dataset.k]));
     if (!c.hideCurve) this.drawCurve();
   }
@@ -184,7 +219,8 @@ export class Planner {
     const board = { ...(this.plan.board ?? {}) };
     const fresh = ids.filter((id) => this.lib.get(id) && !board[id]);
     if (!fresh.length) { if (ids.length) toast(tx('Already on the board')); return; }
-    const sx = x ?? -this.boardView.ox + 60; const sy = y ?? -this.boardView.oy + 60;
+    const v = this.boardView;
+    const sx = x ?? -v.ox / v.s + 60; const sy = y ?? -v.oy / v.s + 60;
     fresh.forEach((id, k) => { board[id] = [Math.round(Math.max(0, Math.min(BOARD_W - 120, sx + (k % 8) * 128))), Math.round(Math.max(0, Math.min(BOARD_H - 150, sy + Math.floor(k / 8) * 150)))]; });
     this.setPlan({ board });
     if (this.cfg.view !== 'board') { this.setView('board'); toast(tx`${fresh.length} track(s) on the free board`, 2500); }
@@ -215,14 +251,48 @@ export class Planner {
     this.boardSvg.setAttribute('class', 'pl-blines');
     this.boardSvg.setAttribute('width', BOARD_W); this.boardSvg.setAttribute('height', BOARD_H);
     this.boardLabels = h('div.pl-blabels');
-    this.boardIn.replaceChildren(this.boardSvg, this.boardLabels, ...(cards.length ? cards : [h('div.pl-board-empty', { style: { left: `${-this.boardView.ox + 40}px`, top: `${-this.boardView.oy + 60}px` } },
+    this.boardIn.replaceChildren(this.boardSvg, this.boardLabels, ...(cards.length ? cards : [h('div.pl-board-empty', { style: { left: `${-this.boardView.ox / this.boardView.s + 40}px`, top: `${-this.boardView.oy / this.boardView.s + 60}px` } },
       h('b', {}, tx('Your free board is empty')),
       h('p', {}, tx('Drag tracks here from the suggestions or the plan, or right-click a track on the map ▸ Put on the board. Then place them where you like: nothing is sorted here.')))]));
     this.placeBoard();
     this.drawBoardLinks();
   }
 
-  placeBoard() { this.boardIn.style.transform = `translate(${this.boardView.ox}px, ${this.boardView.oy}px)`; }
+  placeBoard() {
+    const v = this.boardView;
+    const r = this.board.getBoundingClientRect();
+    if (r.width) {
+      // never further than the board's edges (a board smaller than the window stays at the top left)
+      v.ox = Math.min(0, Math.max(r.width - BOARD_W * v.s, v.ox));
+      v.oy = Math.min(0, Math.max(r.height - BOARD_H * v.s, v.oy));
+    }
+    this.boardIn.style.transform = `translate(${v.ox}px, ${v.oy}px) scale(${v.s})`;
+    if (this.boardZoomLabel) this.boardZoomLabel.textContent = `${Math.round(v.s * 100)} %`;
+  }
+
+  /** Board zoom, around a point of the window (default: its centre). */
+  zoomBoard(s, at = null) {
+    const v = this.boardView;
+    const r = this.board.getBoundingClientRect();
+    const px = at?.x ?? r.width / 2; const py = at?.y ?? r.height / 2;
+    const next = Math.max(0.2, Math.min(1.6, s));
+    v.ox = px - (px - v.ox) * (next / v.s); v.oy = py - (py - v.oy) * (next / v.s);
+    v.s = next;
+    this.placeBoard();
+  }
+
+  /** Every card in view. */
+  fitBoard() {
+    const pts = Object.values(this.plan.board ?? {});
+    const r = this.board.getBoundingClientRect();
+    if (!pts.length || !r.width) { this.boardView.ox = 0; this.boardView.oy = 0; this.zoomBoard(1, { x: 0, y: 0 }); return; }
+    const x0 = Math.min(...pts.map((q) => q[0])) - 30; const y0 = Math.min(...pts.map((q) => q[1])) - 50;
+    const x1 = Math.max(...pts.map((q) => q[0])) + 150; const y1 = Math.max(...pts.map((q) => q[1])) + 190;
+    const v = this.boardView;
+    v.s = Math.max(0.2, Math.min(1, r.width / (x1 - x0), r.height / (y1 - y0)));
+    v.ox = -x0 * v.s; v.oy = -y0 * v.s;
+    this.placeBoard();
+  }
 
   boardCard(id) { return this.boardIn.querySelector(`.pl-bcard[data-id="${CSS.escape(id)}"]`); }
 
@@ -281,9 +351,14 @@ export class Planner {
   }
 
   installBoard() {
-    this.boardView = { ox: 0, oy: 0 };
+    this.boardView = { ox: 0, oy: 0, s: 1 };
     let drag = null;
-    const toBoard = (e) => { const r = this.board.getBoundingClientRect(); return { x: e.clientX - r.left - this.boardView.ox, y: e.clientY - r.top - this.boardView.oy }; };
+    const toBoard = (e) => { const r = this.board.getBoundingClientRect(); const v = this.boardView; return { x: (e.clientX - r.left - v.ox) / v.s, y: (e.clientY - r.top - v.oy) / v.s }; };
+    this.board.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const r = this.board.getBoundingClientRect();
+      this.zoomBoard(this.boardView.s * Math.exp(-e.deltaY * 0.0015), { x: e.clientX - r.left, y: e.clientY - r.top });
+    }, { passive: false });
     // the browser's own drag (of the cover or the text) would steal the mouse: never on the board
     this.board.addEventListener('dragstart', (e) => { if (e.target.closest?.('.pl-bcard, .pl-blink')) e.preventDefault(); });
     this.board.addEventListener('pointerdown', (e) => {
@@ -304,16 +379,15 @@ export class Planner {
       if (drag.link) { this.drawBoardLinks({ a: drag.from, b: toBoard(e) }); return; }
       const dx = e.clientX - drag.x0; const dy = e.clientY - drag.y0;
       if (drag.pan) {
-        const r = this.board.getBoundingClientRect();
-        this.boardView.ox = Math.min(0, Math.max(r.width - BOARD_W, drag.ox + dx));
-        this.boardView.oy = Math.min(0, Math.max(r.height - BOARD_H, drag.oy + dy));
+        this.boardView.ox = drag.ox + dx; this.boardView.oy = drag.oy + dy;
         this.placeBoard();
         return;
       }
       if (!drag.card.isConnected) drag.card = this.boardCard(drag.id) ?? drag.card;
       if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
-      drag.card.style.left = `${Math.max(0, Math.min(BOARD_W - 120, drag.left + dx))}px`;
-      drag.card.style.top = `${Math.max(0, Math.min(BOARD_H - 150, drag.top + dy))}px`;
+      const sc = this.boardView.s;
+      drag.card.style.left = `${Math.max(0, Math.min(BOARD_W - 120, drag.left + dx / sc))}px`;
+      drag.card.style.top = `${Math.max(0, Math.min(BOARD_H - 150, drag.top + dy / sc))}px`;
       this.drawBoardLinks();
     });
     const end = (e) => {
@@ -486,6 +560,18 @@ export class Planner {
     this.dpr = dpr;
   }
 
+  /** Map zoom around the centre of the window. */
+  zoomMap(k) {
+    const next = Math.max(0.2, Math.min(40, this.view.scale * k));
+    const f = this.frame();
+    const p = { x: this.W / 2, y: this.H / 2 };
+    const r = next / this.view.scale;
+    this.view.ox = p.x - f.bx - (p.x - f.bx - this.view.ox) * r;
+    this.view.oy = p.y - f.by - (p.y - f.by - this.view.oy) * r;
+    this.view.scale = next;
+    this.draw();
+  }
+
   resetView() { this.view = { scale: 1, ox: 0, oy: 0 }; this.draw(); }
 
   /** Area of the map in the canvas: the key wheel stays round, the other maps fill the space. */
@@ -568,7 +654,7 @@ export class Planner {
       e.preventDefault();
       const p = local(e);
       const zoom = Math.exp(-e.deltaY * 0.0015);
-      const next = Math.max(0.5, Math.min(40, this.view.scale * zoom));
+      const next = Math.max(0.2, Math.min(40, this.view.scale * zoom));
       const k = next / this.view.scale;
       const f = this.frame();
       this.view.ox = p.x - f.bx - (p.x - f.bx - this.view.ox) * k;
@@ -940,6 +1026,7 @@ export class Planner {
     this.renderList(tracks);
     this.drawCurve();
     this.renderSugg();
+    this.renderPlBox();
   }
 
   renderList(tracks) {

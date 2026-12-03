@@ -3529,14 +3529,24 @@ async function smoke(app) {
         await wait(150);
         const linkOk = pl.plan.links?.length === 1 && pl.plan.links[0].note === 'Filter out the bass on the break'
           && pl.boardIn.querySelectorAll('.pl-blink').length === 1 && pl.boardIn.querySelectorAll('.pl-bline').length === 1;
+        // 1.42.2: zoom out on the board and the map; a playlist of the library in the panel, its tracks draggable
+        pl.zoomBoard(1 / 1.25); pl.zoomBoard(0.3);
+        const boardOut = Math.abs(pl.boardView.s - 0.3) < 0.01 && /scale\(0\.3\)/.test(pl.boardIn.style.transform);
+        pl.fitBoard();
+        const fitted = pl.boardView.s > 0.3 && pl.boardView.s <= 1;
+        pl.setView('map'); for (let k = 0; k < 6; k++) pl.zoomMap(1 / 1.4);
+        const mapOut = pl.view.scale >= 0.2 && pl.view.scale < 0.5;
+        pl.resetView(); pl.setView('board');
+        pl.plSel.value = 'collection'; pl.plSel.dispatchEvent(new Event('change')); await wait(50);
+        const plRows = pl.plRows.querySelectorAll('.pl-card[draggable="true"]').length;
         const listH0 = pl.list.clientHeight;
-        for (const k of ['hideStats', 'hideCurve', 'hideSugg']) pl.sideToggles.find((b) => b.dataset.k === k).click();
+        for (const k of ['hideStats', 'hideCurve', 'hidePl', 'hideSugg']) pl.sideToggles.find((b) => b.dataset.k === k).click();
         await wait(100);
         const listH1 = pl.list.clientHeight;
         pl.sideBtn.click(); await wait(100);
         const sideGone = pl.el.querySelector('.pl-side').offsetParent === null;
         pl.sideBtn.click();
-        for (const k of ['hideStats', 'hideCurve', 'hideSugg']) pl.sideToggles.find((b) => b.dataset.k === k).click();
+        for (const k of ['hideStats', 'hideCurve', 'hidePl', 'hideSugg']) pl.sideToggles.find((b) => b.dataset.k === k).click();
         await wait(50);
         const sideBack = pl.el.querySelector('.pl-side').offsetParent !== null && !pl.suggBox.hidden;
         await wait(300); await window.rb.smokeShot('planner-board'); await wait(300);
@@ -3554,8 +3564,8 @@ async function smoke(app) {
         const gone = ![...app.modeSel.options].some((o) => o.value === 'planner');
         step('PLANNER (extension): map, plan with rated transitions, suggestions, playlist; zoom cards, free board with commented links, panel blocks hidden',
           refused && shown && placed === analysed.length && placed > 1 && rows === pl.plan.trackIds.length && rows >= 1 && links === rows - 1
-            && cards >= 1 && savedN === rows && left && gone && cardS >= 26 && cardHit && bcards === 2 && boardKept && linkOk && pruned && listH1 > listH0 + 100 && sideGone && sideBack && docked && undocked && app.plannerBtn.hidden,
-          `off at first ${refused} · shown ${shown} · ${placed}/${analysed.length} placed · ${rows} in the plan, ${links} transitions, ${cards} suggestions · ${perMode.join(', ')} · playlist ${savedN} · zoom cards ${cardS}px hit ${cardHit} · board ${bcards} cards, moved to ${moved}, link ${linkOk} (pruned ${pruned}) · plan list ${listH0}→${listH1}px, panel off ${sideGone} back ${sideBack} · Space back ${left} · docked ${docked} / undocked ${undocked} · off again ${gone}`);
+            && cards >= 1 && savedN === rows && left && gone && cardS >= 26 && cardHit && bcards === 2 && boardKept && linkOk && pruned && boardOut && fitted && mapOut && plRows === lib.all().length && listH1 > listH0 + 100 && sideGone && sideBack && docked && undocked && app.plannerBtn.hidden,
+          `off at first ${refused} · shown ${shown} · ${placed}/${analysed.length} placed · ${rows} in the plan, ${links} transitions, ${cards} suggestions · ${perMode.join(', ')} · playlist ${savedN} · zoom cards ${cardS}px hit ${cardHit} · board ${bcards} cards, moved to ${moved}, link ${linkOk} (pruned ${pruned}) · zoom board 30% ${boardOut}, see all ${fitted}, map ${pl.view.scale} ${mapOut} · playlist block ${plRows} draggable · plan list ${listH0}→${listH1}px, panel off ${sideGone} back ${sideBack} · Space back ${left} · docked ${docked} / undocked ${undocked} · off again ${gone}`);
       }
       // 1.42: a Spotify playlist linked to two playlists of the collection: a track downloaded from
       // it lands in both; the playlist shows 🔗 and its right-click offers the link
