@@ -46,7 +46,9 @@ Les mises à jour se font ensuite depuis l’appli (bouton **⬆ Update**).
 | **Téléchargement** | Recherche et liens, playlists suivies, nouveautés |
 | **Tags** | Auto-tag (Deezer, MusicBrainz, Spotify, Discogs), nettoyeur de noms |
 | **Automix** | Phrase sur phrase, et Automix IA avec Gemini (optionnel) |
-| **PLANNER** | Préparer un set sur une carte de tes morceaux : courbe d’énergie, transitions notées, suggestions (extension) |
+| **PLANNER** | Préparer un set sur une carte de tes morceaux (jaquettes au zoom) : courbe d’énergie, transitions notées, suggestions, tableau libre, affichable sous les decks (extension) |
+| **Playlists liées** | Une playlist Spotify / Deezer liée à des playlists de la collection : chaque morceau téléchargé y arrive tout seul |
+| **Jaquettes manquantes** | Retrouve les jaquettes des morceaux qui n’en ont pas (clé USB, autre logiciel DJ) |
 | **Paroles** | Synchronisées, sur un second écran |
 
 Chaque fonction a sa page dans le **[wiki](https://reboxed.github.io/wiki.html)**.

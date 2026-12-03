@@ -7,6 +7,36 @@ import { h, toast, help } from './dom.js';
 import { icon } from './icons.js';
 import { DEFAULT_SETTINGS } from '../library.js';
 import { FORMAT_LABELS, stemsSection, spotifySection, discogsSection, aiSection } from './settings.js';
+import { openFindCovers } from './covers.js';
+import { openDuplicates } from './duplicates.js';
+import { openRelink } from './relink.js';
+import { openDjLibrary } from './dj-library.js';
+import { openClubUsb } from './club-usb.js';
+
+/**
+ * Coming from another DJ software: the tools of the move, in the order they are used. Each opens
+ * the same tool as the ⋯ menu (where they stay afterwards).
+ */
+function switchStep(app) {
+  const tool = (n, name, text, where, run) => h('div.setup-tool', {},
+    h('span.setup-num', {}, String(n)),
+    h('div.setup-tool-text', {}, h('b', {}, name), h('span', {}, text), h('small.dim', {}, where)),
+    h('button.dbtn.small', { onclick: async () => { try { await run(); } catch (err) { toast(errText(err)); } } }, tx('Open')));
+  return h('div.setup-tools', {},
+    tool(1, tx('Bring your library'), tx('Import the XML of your other DJ software (File ▸ Export Collection in xml format): tracks, playlists, cues, loops, grids and colours.'),
+      tx('Later: ⋯ ▸ Other DJ software ▸ Import a DJ library (XML)'), () => app.importXml()),
+    tool(2, tx('Find the missing covers'), tx('Tracks that came without a cover (a USB drive, rips…) get one from Deezer or Spotify; you check each one.'),
+      tx('Later: ⋯ ▸ Tags and names ▸ Find missing covers'), () => openFindCovers(app)),
+    tool(3, tx('Clean up the duplicates'), tx('The same track twice (two folders, two formats): keep the best one, the other\'s cues and playlists move to it.'),
+      tx('Later: ⋯ ▸ Collection tools ▸ Find duplicates'), () => openDuplicates(app)),
+    tool(4, tx('Music on a USB drive'), tx('Your files live on a drive: Reboxed finds them there, even when its letter changes.'),
+      tx('Later: ⋯ ▸ Collection tools ▸ Move my collection to a USB drive'), () => openRelink(app)),
+    tool(5, tx('Keep both programs in sync'), tx('Write your Reboxed playlists, cues and colours back into your other DJ software (a copy of its library is put aside first).'),
+      tx('Later: ⋯ ▸ Other DJ software ▸ Write into my other DJ software'), () => openDjLibrary(app)),
+    tool(6, tx('Play in a club'), tx('Club players read drives made by your other DJ software: Reboxed sends it your playlists.'),
+      tx('Later: ⋯ ▸ Other DJ software ▸ Play in a club'), () => openClubUsb(app)),
+    help(tx('Nothing is required here.'), tx('Coming from nowhere? Skip this step: add your music with "+ Folder" at the end.')));
+}
 
 /** Your music: where downloads and the library go, download quality. */
 async function musicStep(app) {
@@ -55,11 +85,15 @@ const STEPS = [
     lead: tx('A few choices and you are ready to mix. Everything can be skipped and changed later.'),
     build: async () => h('div.setup-cards', {},
       ...[['collection', tx('Your music'), tx('Download folder and quality')],
+        ['related', tx('Your old DJ software'), tx('Library, covers and USB drives, moved over')],
         ['link', tx('Your accounts'), tx('Spotify, Discogs and Gemini, all optional')],
         ['wave', 'Stems', tx('Vocals, drums and bass apart')],
         ['download', tx('Downloads'), tx('Three free tools in one click')]]
         .map(([ic, name, text]) => h('div.setup-card', {}, h('span.setup-card-icon', {}, icon(ic)), h('b', {}, name), h('span', {}, text))),
     ) },
+  { id: 'switch', icon: 'related', name: tx('Your old DJ software'), sub: tx('Moving over'), title: tx('Coming from another DJ software'),
+    lead: tx('Bring your library from your other DJ software (its XML export), then finish the move with these tools.'),
+    build: async (app) => switchStep(app) },
   { id: 'music', icon: 'collection', name: tx('Your music'), sub: tx('Folder and quality'), title: tx('Your music'),
     lead: tx('Where downloaded tracks go, and in what quality.'),
     build: (app) => musicStep(app) },

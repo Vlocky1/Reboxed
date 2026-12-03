@@ -7,8 +7,10 @@ import { displayKey } from '../../shared/keys.js';
 import { CURVE_IDS, energyScale, energyColor, inZone, keyColor, magicSort, mapPositions, planStats, suggestMatching, suggestNext, targetAt, transition } from '../../shared/planner.js';
 import { mediaUrl } from '../analysis/analyzer.js';
 import { contextMenu, confirmDialog, h, promptText, toast, openWiki } from './dom.js';
+import { icon } from './icons.js';
 
-const DEFAULT = { plans: [], current: null, source: 'collection', mapMode: 'sound', colorBy: 'key', hover: false, size: 20 };
+const DEFAULT = { plans: [], current: null, source: 'collection', mapMode: 'sound', colorBy: 'key', hover: false, size: 20, view: 'map' };
+const BOARD_W = 3200; const BOARD_H = 2000; // the free board's area (px)
 const MODES = () => [['sound', tx('Sound map')], ['tempo', tx('Tempo × energy')], ['key', tx('Key wheel')]];
 const COLORS = () => [['key', tx('Colour: key')], ['energy', tx('Colour: energy')], ['genre', tx('Colour: genre')]];
 const CURVE_LABELS = () => ({ free: tx('Free'), warmup: tx('Warm-up (rising)'), peak: tx('Peak time (rise, peak, landing)'), wave: tx('Waves'), closing: tx('Closing (falling)') });
@@ -60,6 +62,7 @@ export class Planner {
     this.save({ plans: c.plans.map((p) => (p.id === cur.id ? { ...p, ...patch } : p)), current: cur.id });
     this.renderSide();
     this.draw();
+    if (this.cfg.view === 'board') this.renderBoard();
   }
 
   planTracks() { return this.plan.trackIds.map((id) => this.lib.get(id)).filter(Boolean); }
@@ -76,8 +79,11 @@ export class Planner {
     this.search = h('input.pl-search', { type: 'search', placeholder: tx('Find on the map…'), spellcheck: false, oninput: () => { this.found = this.matches(); this.draw(); } });
     this.hoverBtn = h('button.dbtn.small.pl-hover', { title: tx('Hover preview: hovering a track plays it (headphones if set, otherwise the speakers)'), onclick: () => { this.save({ hover: !this.cfg.hover }); this.hoverBtn.classList.toggle('on', this.cfg.hover); if (!this.cfg.hover) this.stopPreview(); } }, tx('Hover preview'));
     this.hoverBtn.classList.toggle('on', this.cfg.hover);
+    this.viewBtns = [['map', 'planner', tx('Map')], ['board', 'board', tx('Free board')]].map(([v, ic, label]) => h('button.dbtn.small.pl-view', {
+      title: v === 'map' ? tx('The map of your tracks') : tx('A free board: drop tracks on it and move them where you like, in no order'),
+      dataset: { view: v }, onclick: () => this.setView(v) }, icon(ic), ` ${label}`));
     const bar = h('div.pl-bar', {}, this.tabs,
-      h('div.pl-tools', {}, this.sourceSel, this.modeSel, this.colorSel, this.search, this.hoverBtn,
+      h('div.pl-tools', {}, h('div.seg.pl-views', {}, this.viewBtns), this.sourceSel, this.modeSel, this.colorSel, this.search, this.hoverBtn,
         h('button.lbtn.help-btn', { title: tx('Help: the wiki'), onclick: () => openWiki('wiki-planner') }, '?')));
 
     this.canvas = h('canvas.pl-map');
@@ -85,8 +91,15 @@ export class Planner {
     this.zoneBar = h('div.pl-zone', { hidden: true });
     this.legend = h('div.pl-legend');
     this.missing = h('div.pl-missing', { hidden: true });
+    this.boardIn = h('div.pl-board-in', { style: { width: `${BOARD_W}px`, height: `${BOARD_H}px` } });
+    this.board = h('div.pl-board', { hidden: true }, this.boardIn,
+      h('div.pl-board-bar', {},
+        h('button.dbtn.small', { title: tx('Put every track of the plan on the board'), onclick: () => this.boardAdd(this.plan.trackIds) }, tx('+ The plan\'s tracks')),
+        h('button.dbtn.small', { title: tx('Take every track off the board (they stay in the plan and the library)'), onclick: () => this.setPlan({ board: {} }) }, tx('Clear the board'))),
+      h('div.pl-hint', {}, tx('Drop tracks here (suggestions, plan) · Drag a card to move it · Drag the background to look around · Double-click: add to the plan · Right-click: more')));
+    this.installBoard();
     const mapBox = h('div.pl-mapbox', {}, this.canvas, this.tip, this.zoneBar, this.legend, this.missing,
-      h('div.pl-hint', {}, tx('Click: add to the plan · Shift+drag: select a zone · Drag: move · Wheel: zoom · Double-click: whole map')));
+      h('div.pl-hint.pl-map-hint', {}, tx('Click: add to the plan · Shift+drag: select a zone · Drag: move · Wheel: zoom · Double-click: whole map')), this.board);
     this.installMap();
 
     this.head = h('div.pl-head');
@@ -130,7 +143,121 @@ export class Planner {
     if (this.dirty) this.compute();
     this.sizeCanvas();
     this.renderSide();
+    this.applyView();
     this.draw();
+  }
+
+  // ---- free board ---------------------------------------------------------------------------------
+
+  setView(v) { this.save({ view: v }); this.applyView(); }
+
+  applyView() {
+    const board = this.cfg.view === 'board';
+    this.board.hidden = !board;
+    this.el.classList.toggle('pl-on-board', board);
+    this.viewBtns.forEach((b) => b.classList.toggle('on', b.dataset.view === this.cfg.view));
+    if (board) this.renderBoard(); else this.draw();
+  }
+
+  /** Tracks onto the board, from (x, y) in board pixels (a small cascade for several). */
+  boardAdd(ids, x = null, y = null) {
+    const board = { ...(this.plan.board ?? {}) };
+    const fresh = ids.filter((id) => this.lib.get(id) && !board[id]);
+    if (!fresh.length) { if (ids.length) toast(tx('Already on the board')); return; }
+    const sx = x ?? -this.boardView.ox + 60; const sy = y ?? -this.boardView.oy + 60;
+    fresh.forEach((id, k) => { board[id] = [Math.round(Math.max(0, Math.min(BOARD_W - 120, sx + (k % 8) * 128))), Math.round(Math.max(0, Math.min(BOARD_H - 150, sy + Math.floor(k / 8) * 150)))]; });
+    this.setPlan({ board });
+    if (this.cfg.view !== 'board') { this.setView('board'); toast(tx`${fresh.length} track(s) on the free board`, 2500); }
+  }
+
+  boardRemove(id) {
+    const board = { ...(this.plan.board ?? {}) };
+    delete board[id];
+    this.setPlan({ board });
+  }
+
+  renderBoard() {
+    const board = this.plan.board ?? {};
+    const inPlan = this.plan.trackIds;
+    const cards = Object.entries(board).map(([id, [x, y]]) => {
+      const t = this.lib.get(id);
+      if (!t) return null;
+      const n = inPlan.indexOf(id) + 1;
+      return h(`div.pl-bcard${n ? '.in-plan' : ''}`, { dataset: { id }, style: { left: `${x}px`, top: `${y}px` } },
+        n ? h('span.pl-bnum', { title: tx('Its place in the plan') }, String(n)) : '',
+        t.artwork ? h('img.pl-bart', { src: mediaUrl(t.artwork), alt: '', draggable: false }) : h('div.pl-bart.none', { style: { background: this.colorOf(t) } }, ((t.title || '?').trim()[0] ?? '?').toUpperCase()),
+        h('div.pl-title', {}, t.title || '—'), h('div.pl-artist', {}, t.artist || ''),
+        h('div.pl-chips', {}, this.chips(t).slice(0, 3)));
+    }).filter(Boolean);
+    this.boardIn.replaceChildren(...(cards.length ? cards : [h('div.pl-board-empty', { style: { left: `${-this.boardView.ox + 40}px`, top: `${-this.boardView.oy + 60}px` } },
+      h('b', {}, tx('Your free board is empty')),
+      h('p', {}, tx('Drag tracks here from the suggestions or the plan, or right-click a track on the map ▸ Put on the board. Then place them where you like: nothing is sorted here.')))]));
+    this.placeBoard();
+  }
+
+  placeBoard() { this.boardIn.style.transform = `translate(${this.boardView.ox}px, ${this.boardView.oy}px)`; }
+
+  installBoard() {
+    this.boardView = { ox: 0, oy: 0 };
+    let drag = null;
+    this.board.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.target.closest('.pl-board-bar')) return;
+      const card = e.target.closest('.pl-bcard');
+      this.board.setPointerCapture(e.pointerId);
+      drag = card
+        ? { card, id: card.dataset.id, x0: e.clientX, y0: e.clientY, left: parseFloat(card.style.left), top: parseFloat(card.style.top), moved: false }
+        : { pan: true, x0: e.clientX, y0: e.clientY, ox: this.boardView.ox, oy: this.boardView.oy };
+      if (card) card.classList.add('dragging');
+    });
+    this.board.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x0; const dy = e.clientY - drag.y0;
+      if (drag.pan) {
+        const r = this.board.getBoundingClientRect();
+        this.boardView.ox = Math.min(0, Math.max(r.width - BOARD_W, drag.ox + dx));
+        this.boardView.oy = Math.min(0, Math.max(r.height - BOARD_H, drag.oy + dy));
+        this.placeBoard();
+        return;
+      }
+      if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+      drag.card.style.left = `${Math.max(0, Math.min(BOARD_W - 120, drag.left + dx))}px`;
+      drag.card.style.top = `${Math.max(0, Math.min(BOARD_H - 150, drag.top + dy))}px`;
+    });
+    const end = () => {
+      if (drag?.card) {
+        drag.card.classList.remove('dragging');
+        if (drag.moved) {
+          const board = { ...(this.plan.board ?? {}), [drag.id]: [Math.round(parseFloat(drag.card.style.left)), Math.round(parseFloat(drag.card.style.top))] };
+          this.save({ plans: this.cfg.plans.map((p) => (p.id === this.plan.id ? { ...p, board } : p)) });
+        }
+      }
+      drag = null;
+    };
+    this.board.addEventListener('pointerup', end);
+    this.board.addEventListener('pointercancel', end);
+    this.board.addEventListener('dblclick', (e) => { const c = e.target.closest('.pl-bcard'); if (c) this.add([c.dataset.id]); });
+    this.board.addEventListener('contextmenu', (e) => {
+      const c = e.target.closest('.pl-bcard');
+      if (!c) return;
+      e.preventDefault();
+      this.trackMenu(e, c.dataset.id);
+    });
+    this.board.addEventListener('mouseover', (e) => {
+      const c = e.target.closest('.pl-bcard');
+      if (!c || c.dataset.id === this.boardHover) return;
+      this.boardHover = c.dataset.id;
+      if (this.cfg.hover) { clearTimeout(this.hoverTimer); this.hoverTimer = setTimeout(() => this.preview(c.dataset.id), 250); }
+    });
+    this.board.addEventListener('mouseleave', () => { this.boardHover = null; clearTimeout(this.hoverTimer); if (this.cfg.hover) this.stopPreview(); });
+    this.board.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('application/x-rb-tracks')) { e.preventDefault(); this.board.classList.add('drop'); } });
+    this.board.addEventListener('dragleave', (e) => { if (!this.board.contains(e.relatedTarget)) this.board.classList.remove('drop'); });
+    this.board.addEventListener('drop', (e) => {
+      e.preventDefault();
+      this.board.classList.remove('drop');
+      const ids = JSON.parse(e.dataTransfer.getData('application/x-rb-tracks') || '[]');
+      const r = this.board.getBoundingClientRect();
+      this.boardAdd(ids, e.clientX - r.left - this.boardView.ox - 50, e.clientY - r.top - this.boardView.oy - 40);
+    });
   }
 
   renderSources() {
@@ -275,6 +402,16 @@ export class Planner {
   }
 
   pick(x, y, radius = 9) {
+    if (this.cardS) {
+      // cards: the one drawn on top (lowest on screen) wins
+      let hit = null; let hy = -Infinity;
+      for (const [id, p] of this.pos ?? []) {
+        const q = this.toScreen(p);
+        const c = this.cardS;
+        if (Math.abs(x - q.x) <= c / 2 + 6 && y >= q.y - c / 2 - 5 && y <= q.y + c / 2 + 40 && q.y > hy) { hit = id; hy = q.y; }
+      }
+      return hit;
+    }
     let best = null; let bd = radius * radius;
     for (const [id, p] of this.pos ?? []) {
       const q = this.toScreen(p);
@@ -381,13 +518,51 @@ export class Planner {
     const zone = new Set(this.zone ?? []);
     const sugg = new Set((this.suggestions ?? []).slice(0, 9).map((s) => s.track.id));
     const r = Math.max(2.2, Math.min(6, 2.6 * Math.sqrt(this.view.scale)));
+    const alphaOf = (id) => (found && !found.has(id) ? 0.12 : zone.size && !zone.has(id) ? 0.35 : 1);
+    // zoomed in: the tracks on screen as cards (cover, title, artist, BPM, key, energy)
+    this.cardS = 0;
+    let s = Math.round(Math.min(76, 8 * this.view.scale));
+    const onScreen = [];
+    for (const [id, p] of this.pos) {
+      const q = this.toScreen(p);
+      if (q.x < -40 || q.y < -40 || q.x > this.W + 40 || q.y > this.H + 40) continue;
+      onScreen.push([id, q]);
+    }
+    if (onScreen.length <= 40) s = Math.max(s, 44); // few tracks on screen: cards at once
+    if (s >= 26) {
+      if (onScreen.length <= 400) {
+        this.cardS = s;
+        onScreen.sort((a, b) => a[1].y - b[1].y);
+        const planPts = [];
+        for (const [id, q] of onScreen) {
+          const i = plan.indexOf(id);
+          if (i >= 0) { planPts.push([id, q, i]); continue; }
+          this.drawCard(ctx, this.byId.get(id), q, s, { alpha: alphaOf(id), sugg: sugg.has(id) });
+        }
+        // the plan's path, then its cards on top, numbered
+        const pts = plan.map((id) => this.pos.get(id)).map((p) => (p ? this.toScreen(p) : null));
+        ctx.strokeStyle = 'rgba(255,255,255,.6)'; ctx.lineWidth = 2;
+        ctx.beginPath();
+        let open = false;
+        for (const q of pts) { if (!q) { open = false; continue; } if (open) ctx.lineTo(q.x, q.y); else { ctx.moveTo(q.x, q.y); open = true; } }
+        ctx.stroke();
+        for (const [id, q, i] of planPts) this.drawCard(ctx, this.lib.get(id), q, s, { alpha: 1, num: i + 1 });
+        if (this.hoverId) {
+          const hq = onScreen.find(([id]) => id === this.hoverId)?.[1];
+          if (hq) this.drawCard(ctx, this.byId.get(this.hoverId) ?? this.lib.get(this.hoverId), hq, s, { alpha: 1, hover: true, num: plan.indexOf(this.hoverId) + 1 || 0 });
+        }
+        this.drawRubber(ctx);
+        this.renderLegend();
+        return;
+      }
+    }
     // all points, dimmed when a search leaves them out
     for (const [id, p] of this.pos) {
       if (inPlan.has(id)) continue;
       const q = this.toScreen(p);
       if (q.x < -10 || q.y < -10 || q.x > this.W + 10 || q.y > this.H + 10) continue;
       const t = this.byId.get(id);
-      ctx.globalAlpha = found && !found.has(id) ? 0.12 : zone.size && !zone.has(id) ? 0.35 : 0.9;
+      ctx.globalAlpha = Math.min(0.9, alphaOf(id));
       ctx.fillStyle = this.colorOf(t);
       ctx.beginPath(); ctx.arc(q.x, q.y, r, 0, Math.PI * 2); ctx.fill();
       if (sugg.has(id)) { ctx.globalAlpha = 1; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.2; ctx.setLineDash([2, 2]); ctx.beginPath(); ctx.arc(q.x, q.y, r + 3.5, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]); }
@@ -413,12 +588,88 @@ export class Planner {
       const q = this.toScreen(this.pos.get(this.hoverId));
       ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(q.x, q.y, r + 5, 0, Math.PI * 2); ctx.stroke();
     }
-    if (this.rubber) {
-      const { a, b } = this.rubber;
-      ctx.fillStyle = 'rgba(61,141,255,.12)'; ctx.strokeStyle = 'rgba(61,141,255,.9)'; ctx.lineWidth = 1;
-      ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y); ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
-    }
+    this.drawRubber(ctx);
     this.renderLegend();
+  }
+
+  drawRubber(ctx) {
+    if (!this.rubber) return;
+    const { a, b } = this.rubber;
+    ctx.fillStyle = 'rgba(61,141,255,.12)'; ctx.strokeStyle = 'rgba(61,141,255,.9)'; ctx.lineWidth = 1;
+    ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y); ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
+  }
+
+  /** A track's cover as an image, loaded once (the map is drawn again when it arrives). */
+  cover(t) {
+    if (!t?.artwork) return null;
+    this.imgs ??= new Map();
+    let img = this.imgs.get(t.artwork);
+    if (!img) {
+      img = new Image();
+      img.onload = () => { cancelAnimationFrame(this.imgRaf); this.imgRaf = requestAnimationFrame(() => this.draw()); };
+      img.src = mediaUrl(t.artwork);
+      this.imgs.set(t.artwork, img);
+      if (this.imgs.size > 3000) this.imgs.delete(this.imgs.keys().next().value);
+    }
+    return img.complete && img.naturalWidth ? img : null;
+  }
+
+  /** One track as a card centred on its point: cover (or its key colour), title, artist, BPM · key · energy. */
+  drawCard(ctx, t, q, s, { alpha = 1, num = 0, sugg = false, hover = false } = {}) {
+    if (!t) return;
+    const w = s + 22; const x0 = q.x - w / 2; const y0 = q.y - s / 2 - 5;
+    const hgt = s + 48;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = hover ? '#2b2b31' : '#1b1b1f';
+    ctx.beginPath(); ctx.roundRect(x0, y0, w, hgt, 6); ctx.fill();
+    ctx.lineWidth = num || hover ? 2 : 1;
+    ctx.strokeStyle = num ? '#ffffff' : sugg ? 'rgba(255,255,255,.8)' : 'rgba(255,255,255,.08)';
+    if (sugg && !num) ctx.setLineDash([3, 3]);
+    ctx.stroke(); ctx.setLineDash([]);
+    const ix = q.x - s / 2; const iy = q.y - s / 2;
+    const img = this.cover(t);
+    ctx.save();
+    ctx.beginPath(); ctx.roundRect(ix, iy, s, s, 4); ctx.clip();
+    if (img) ctx.drawImage(img, ix, iy, s, s);
+    else {
+      ctx.fillStyle = this.colorOf(t); ctx.fillRect(ix, iy, s, s);
+      ctx.fillStyle = 'rgba(0,0,0,.45)'; ctx.font = `700 ${Math.round(s * 0.36)}px "Segoe UI", sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(((t.title || '?').trim()[0] ?? '?').toUpperCase(), q.x, q.y + 1);
+    }
+    ctx.restore();
+    const fit = (text, max) => {
+      let str = String(text ?? '');
+      if (ctx.measureText(str).width <= max) return str;
+      while (str.length > 1 && ctx.measureText(`${str}…`).width > max) str = str.slice(0, -1);
+      return `${str}…`;
+    };
+    ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#f0f0f2'; ctx.font = '600 10px "Segoe UI", sans-serif';
+    ctx.fillText(fit(t.title || '—', w - 6), q.x, iy + s + 13);
+    ctx.fillStyle = '#9a9aa0'; ctx.font = '9px "Segoe UI", sans-serif';
+    ctx.fillText(fit(t.artist || '', w - 6), q.x, iy + s + 24);
+    // BPM · key (coloured) · energy
+    const e = this.energy?.get(t.id);
+    const parts = [t.bpm > 0 ? String(Math.round(t.bpm)) : '', t.key ? displayKey(t.key, this.lib.settings.keyNotation) : '', e != null ? `E${e}` : ''].filter(Boolean);
+    ctx.font = '700 9px "Segoe UI", sans-serif';
+    const widths = parts.map((x) => ctx.measureText(x).width + 6);
+    let x = q.x - (widths.reduce((a, b) => a + b, 0) + 2 * (parts.length - 1)) / 2;
+    parts.forEach((txt, k) => {
+      const isKey = t.key && txt === displayKey(t.key, this.lib.settings.keyNotation) && k === (t.bpm > 0 ? 1 : 0);
+      const isEn = txt === `E${e}`;
+      ctx.fillStyle = isKey ? keyColor(t.key) : isEn ? energyColor(e) : '#33333a';
+      ctx.beginPath(); ctx.roundRect(x, iy + s + 29, widths[k], 12, 2); ctx.fill();
+      ctx.fillStyle = isKey || isEn ? '#111' : '#ddd';
+      ctx.fillText(txt, x + widths[k] / 2, iy + s + 38.5);
+      x += widths[k] + 2;
+    });
+    if (num) {
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(x0 + 2, y0 + 2, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#000'; ctx.font = '700 10px "Segoe UI", sans-serif'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(num), x0 + 2, y0 + 2.5);
+    }
+    ctx.globalAlpha = 1;
   }
 
   /** Axes or wheel behind the points. */
@@ -560,6 +811,7 @@ export class Planner {
       ...this.app.visibleDecks().map((d) => ({ label: tx`Load to Deck ${d.index + 1}`, action: () => this.app.loadTrack(d.index, id) })),
       '-',
       { label: tx('Suggestions after this track'), action: () => { this.seedId = id; this.suggTab = 'next'; this.renderSugg(); } },
+      (this.plan.board ?? {})[id] ? { label: tx('Take off the board'), action: () => this.boardRemove(id) } : { label: tx('Put on the board'), action: () => this.boardAdd([id]) },
     ]);
   }
 

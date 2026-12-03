@@ -1230,3 +1230,50 @@ body.planner-on .app > .sampler, body.planner-on .app > .pads, body.planner-on .
 .pl-card { cursor: pointer; }
 .pl-none { padding: 10px; }
 .pl-hover.on { background: var(--accent); color: #fff; border-color: color-mix(in srgb, var(--accent) 55%, #000); }
+/* PLANNER docked under the decks (top bar button), in place of the browser */
+body.planner-dock:not(.planner-on) .app > .browser { display: none; }
+/* PLANNER: Map | Free board, and the free board (cards placed by hand, no order) */
+.pl-views .dbtn { display: inline-flex; align-items: center; gap: 4px; }
+.pl-views .dbtn.on { background: var(--accent); color: #fff; border-color: color-mix(in srgb, var(--accent) 55%, #000); }
+.pl-board { position: absolute; inset: 0; overflow: hidden; background: var(--bg-0); z-index: 4; cursor: grab; touch-action: none; }
+.pl-board[hidden] { display: none; }
+.pl-board::before { content: ''; position: absolute; inset: 0; background-image: radial-gradient(rgba(255,255,255,.08) 1px, transparent 1px); background-size: 24px 24px; pointer-events: none; }
+.pl-board.drop { outline: 2px dashed var(--accent-2); outline-offset: -4px; }
+.pl-board-in { position: absolute; left: 0; top: 0; }
+.pl-bcard { position: absolute; width: 112px; padding: 6px; background: #1b1b1f; border: 1px solid rgba(255,255,255,.08); border-radius: 8px; cursor: grab; box-shadow: 0 4px 14px rgba(0,0,0,.4); }
+.pl-bcard:hover { border-color: var(--line-2); background: #232328; }
+.pl-bcard.dragging { cursor: grabbing; z-index: 5; box-shadow: 0 10px 28px rgba(0,0,0,.6); transform: scale(1.04); }
+.pl-bcard.in-plan { border: 2px solid #fff; }
+.pl-bart { display: block; width: 100px; height: 100px; border-radius: 5px; object-fit: cover; }
+.pl-bart.none { display: grid; place-items: center; font: 700 36px "Segoe UI", sans-serif; color: rgba(0,0,0,.45); }
+.pl-bcard .pl-title { margin-top: 5px; font-size: 11px; }
+.pl-bcard .pl-chips { margin-top: 4px; }
+.pl-bnum { position: absolute; left: -8px; top: -8px; width: 20px; height: 20px; border-radius: 50%; background: #fff; color: #000; font-weight: 700; font-size: 11px; display: grid; place-items: center; z-index: 1; }
+.pl-board-bar { position: absolute; left: 8px; top: 8px; display: flex; gap: 4px; z-index: 6; cursor: default; }
+.pl-board .pl-hint { z-index: 6; }
+.pl-board-empty { position: absolute; width: 380px; color: var(--text-2); }
+.pl-board-empty p { color: var(--dim); }
+/* Linked playlists (online list ↔ collection playlist) */
+.plink-mark { margin-left: 4px; font-size: 10px; opacity: .8; }
+.plink h4 { margin: 12px 0 4px; font-size: 12px; color: var(--text-2); }
+.plink-list { max-height: 300px; overflow: auto; }
+.plink-row { display: flex; align-items: center; gap: 8px; padding: 4px 2px; }
+.plink-row .plink-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plink-cover { width: 28px; height: 28px; border-radius: 3px; object-fit: cover; background: var(--bg-2); flex: none; }
+.plink .frow .text { flex: 1; }
+/* Setup: coming from another DJ software (numbered tools) */
+.setup-tools { display: flex; flex-direction: column; gap: 8px; }
+.setup-tool { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; }
+.setup-tool .setup-num { flex: none; }
+.setup-tool-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.setup-tool-text span { color: var(--text-2); font-size: 12px; }
+.setup-tool-text small { font-size: 11px; }
+/* Find missing covers */
+.covers-dialog { width: min(860px, 94vw); }
+.covers progress { width: 100%; }
+.cv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; max-height: 56vh; overflow: auto; margin-top: 8px; }
+.cv-item { position: relative; display: flex; flex-direction: column; gap: 2px; padding: 6px; background: var(--bg-2); border-radius: 6px; cursor: pointer; font-size: 11px; min-width: 0; }
+.cv-item input { position: absolute; left: 10px; top: 10px; }
+.cv-item img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 4px; }
+.cv-item b, .cv-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-item:has(input:not(:checked)) img { opacity: .35; }
