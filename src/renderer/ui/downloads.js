@@ -3,7 +3,7 @@
 // collection, get analysed and land in a "Downloads" playlist. Quality and folder live in
 // Preferences > Downloads.
 import { errText, locale, tx } from '../../shared/i18n.js';
-import { h, toast, fmtTime } from './dom.js';
+import { contextMenu, h, toast, fmtTime } from './dom.js';
 import { icon } from './icons.js';
 import { DEFAULT_SETTINGS } from '../library.js';
 import { cleanTrackName, parseKeywords } from '../../shared/clean-name.js';
@@ -11,6 +11,7 @@ import { findOnYoutube } from '../../shared/yt-match.js';
 import { matchLostDownloads } from '../../shared/dl-recover.js';
 import { CollectionIndex } from '../../shared/in-collection.js';
 import { followEntry, newTracks, markListSeen } from '../../shared/followed-lists.js';
+import { addToLinked, linkButton, openLinkFromList } from './playlist-links.js';
 
 const FORMAT_NAMES = { m4a: 'M4A', mp3: 'MP3 320', flac: 'FLAC', wav: 'WAV' };
 const PLATFORMS = { youtube: 'YouTube', soundcloud: 'SoundCloud', spotify: 'Spotify', deezer: 'Deezer' };
@@ -262,6 +263,8 @@ export class DownloadCenter {
       if (!pl.trackIds.includes(id)) lib.addToPlaylist(pl.id, [id]);
     }
     this.addToNamed(id, item.addTo);
+    // linked playlists of the collection (right-click a playlist ▸ Link to a Spotify / Deezer playlist)
+    if (id) addToLinked(this.app, id, item.fromSrc ?? item.addTo?.src);
     this.save({ done: { ...this.cfg.done, [item.id]: file } });
     if (id) this.watchByEar(id);
   }
@@ -718,7 +721,7 @@ export class DownloadCenter {
 
   enqueueSpotify(t, addToPlaylist = true, list = this.sp) {
     if (!t.match || this.isDone(t.match.id)) return;
-    this.enqueue([{ ...t.match, meta: { title: t.title, artist: t.artist }, cover: t.coverLarge || t.cover || '', addTo: addToPlaylist && list?.name && (!list.search || list.followed) ? { name: list.name, src: list.src } : null }]);
+    this.enqueue([{ ...t.match, meta: { title: t.title, artist: t.artist }, cover: t.coverLarge || t.cover || '', addTo: addToPlaylist && list?.name && (!list.search || list.followed) ? { name: list.name, src: list.src } : null, fromSrc: list?.src ?? null }]);
   }
 
   /** A Spotify / Deezer list read from a link: its name, progress, download all, the tracks. */
@@ -733,6 +736,7 @@ export class DownloadCenter {
         h('span.dim', {}, tx` ${sp.tracks.length} track${sp.tracks.length > 1 ? 's' : ''} · ${found} found on YouTube${owned ? tx` · ${owned} already in your collection` : ''}`),
         h('span.spacer'),
         sp.kind !== 'track' && sp.url ? this.followButton(sp) : null,
+        sp.kind !== 'track' && sp.url ? linkButton(this.app, sp, () => this.renderTab(false)) : null,
         sp.running ? h('button.dbtn', { onclick: () => { sp.stop = true; } }, tx('Stop')) : h('button.dbtn', { onclick: () => this.findSpotifyOnYoutube(opts) }, tx('Search again (not found)')),
         left ? h('button.dbtn.dlc-primary', { onclick: () => sp.tracks.forEach((t) => this.enqueueSpotify(t, opts.addToPlaylist, sp)) }, tx`Download all ${left}`) : null),
       // Spotify's public page stops at 100 tracks: the whole list needs the Spotify account
@@ -757,11 +761,14 @@ export class DownloadCenter {
     return [
       h('div.dlc-bar', {}, h('span.dlc-logo.small', { innerHTML: LOGOS.spotify }), h('b', {}, tx('My Spotify playlists')), h('span.dim', {}, ` ${this.myPls.length}`), h('span.spacer'),
         h('button.dbtn.small', { onclick: () => { this.showMyPls = false; this.renderTab(false); } }, tx('Close'))),
-      h('div.dlc-list', {}, this.myPls.map((p) => h('div.dlc-row', {},
+      h('div.dlc-list', {}, this.myPls.map((p) => h('div.dlc-row', {
+        oncontextmenu: (e) => { e.preventDefault(); contextMenu(e.clientX, e.clientY, [{ label: tx('Link to playlists of my collection…'), action: async () => { await openLinkFromList(this.app, { ...p, platform: 'spotify' }); this.renderTab(false); } }]); },
+      },
         coverThumb(p.cover),
         h('div.dlc-info', {}, h('div.dlc-title', { title: p.name }, p.name), h('div.dlc-sub', {}, tx`${p.total} track${p.total > 1 ? 's' : ''}${p.owner ? ` · ${p.owner}` : ''}`)),
         h('div.dlc-action', {},
           this.isFollowedList(p.url) ? h('span.dlc-owned', { title: tx('Followed: new tracks show in New releases') }, '★') : null,
+          linkButton(this.app, { ...p, platform: 'spotify' }, () => this.renderTab(false)),
           h('button.dbtn.small.dlc-get', { onclick: async () => { this.showMyPls = false; (this.queries ??= {}).spotify = p.url; await this.readLink(p.url); } }, tx('Open')))))),
     ];
   }
@@ -822,6 +829,7 @@ export class DownloadCenter {
     const listParts = (this.listNews ?? []).flatMap((x) => [
       h('div.dlc-bar.dlc-listnew', {}, h('span.dlc-logo.small', { innerHTML: LOGOS[x.list.platform] ?? '' }), h('b', {}, x.list.name),
         h('span.dlc-new', {}, `${x.tracks.length} NEW`), h('span.spacer'),
+        linkButton(this.app, x.list, () => this.renderTab(false)),
         h('button.dbtn', { title: tx('These tracks are seen: they leave New releases'), onclick: () => this.markListNewsSeen(x) }, tx('Mark as seen')),
         h('button.dbtn.dlc-primary', { title: tx('Find each new track on YouTube and download it (into the playlist named after it)'), onclick: () => x.tracks.forEach((t) => { if (t.status === 'waiting' || t.status === 'error') this.findOne(t, x.list, { download: true, addToPlaylist: true }); }) }, tx`Find & download all ${x.tracks.length}`)),
       h('div.dlc-list', {}, x.tracks.map((t) => this.spotifyRow(t, x.list))),
