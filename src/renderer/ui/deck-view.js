@@ -359,6 +359,12 @@ export class DeckView {
       this.art.style.setProperty('--art-hue', hue);
       this.art.classList.toggle('empty', !t?.artwork);
       this.art.textContent = t && !t.artwork ? (t.title ?? '?').trim().charAt(0).toUpperCase() : '';
+      // a new track: the cover pops and the title slides in (CSS, only with animations)
+      if (t && document.body.classList.contains('anim')) {
+        this.el.classList.remove('just-loaded');
+        void this.el.offsetWidth;
+        this.el.classList.add('just-loaded');
+      }
     }
     this.rangeBtn.textContent = d.tempoRange === 100 ? 'WIDE' : `±${d.tempoRange}`;
     this.tempoFader.value = String(d.tempoPct / d.tempoRange);

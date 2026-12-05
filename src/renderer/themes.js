@@ -49,12 +49,26 @@ export function themeVars(settings = {}) {
   return vars;
 }
 
+/**
+ * Animations: 'full' (launch intro, glows that breathe), 'light' (only short moves when things open),
+ * 'off'. Not set: full, unless Windows asks for less motion. A test can force one with data-anim-force.
+ */
+export function animMode(settings = {}) {
+  const forced = document.documentElement.dataset.animForce;
+  if (forced) return forced;
+  if (settings.animations) return settings.animations;
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'off' : 'full';
+}
+
 /** Apply theme, accent, size and top bar style to the page. */
 export function applyTheme(settings = {}) {
   const root = document.documentElement;
   for (const [k, v] of Object.entries(themeVars(settings))) root.style.setProperty(k, v);
   root.dataset.theme = settings.theme ?? 'dark';
   document.body?.classList.toggle('gbar-icons', settings.topbarLabels === 'icons');
+  const mode = animMode(settings);
+  document.body?.classList.toggle('anim', mode !== 'off');
+  document.body?.classList.toggle('anim-full', mode === 'full');
   window.rb?.setZoom?.(settings.uiScale || 1);
   window.dispatchEvent(new Event('reboxed-theme'));
 }

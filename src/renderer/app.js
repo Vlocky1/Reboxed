@@ -14,7 +14,8 @@ import { installKeyboard } from './ui/keyboard.js';
 import { openSettings } from './ui/settings.js';
 import { MidiController } from './ui/midi.js';
 import { PluginRegistry } from './controller/plugins.js';
-import { applyTheme } from './themes.js';
+import { applyTheme, animMode } from './themes.js';
+import { playIntro } from './ui/intro.js';
 import { editSample } from './ui/sample-editor.js';
 import { openDrumSwapEditor } from './ui/drum-swap-editor.js';
 import { checkForUpdates, openUpdateDialog } from './ui/updates.js';
@@ -255,7 +256,10 @@ class App {
     if (s.showPads && this.padsEnabled) this.togglePads(true);
     if (this.plannerEnabled && this.ui.get('plannerDock', false)) this.togglePlannerDock(true);
     document.body.replaceChildren(root);
+    // tests and screenshots run without motion (a step switches it on to check it)
+    if (/[?&](smoke|shots)/.test(location.search)) document.documentElement.dataset.animForce = 'off';
     applyTheme(this.library.settings);
+    if (animMode(this.library.settings) === 'full') playIntro();
     this.applyPanels();
     this.applyLayout();
     this.restoreSampler();
@@ -335,7 +339,7 @@ class App {
     else if (key === 'phonesDevice') this.engine.setPhonesDevice(value).catch((e) => toast(errText(e)));
     else if (key === 'deckCount') this.applyLayout();
     else if (key === 'showMixPoint') this.refreshMixPoint();
-    else if (['theme', 'themeAccent', 'uiScale', 'topbarLabels'].includes(key)) applyTheme(this.library.settings);
+    else if (['theme', 'themeAccent', 'uiScale', 'topbarLabels', 'animations'].includes(key)) applyTheme(this.library.settings);
     else this.applySettingsToEngine();
     this.deckViews.forEach((v) => v.refresh());
   }
@@ -2829,6 +2833,36 @@ async function smoke(app) {
       (await import('./themes.js')).applyTheme(app.library.settings);
       step('appearance: themes, accent, top bar', cards >= 8 && before === '#0e0e0f' && midnight === '#0b1020' && accent === '#ff4f8b' && labelHidden
         && groups.join() === 'Panels,Mixing helpers,Tools' && bg() === '#0e0e0f', `${cards} themes · bg ${before} → ${midnight} · accent ${accent} · gbtn ${panelBg} · groups ${groups}`);
+    }
+
+    {
+      // Animations: Full plays the intro and moves menus/toasts; Off leaves everything still
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const { applyTheme: apply, animMode: mode } = await import('./themes.js');
+      const { playIntro: intro } = await import('./ui/intro.js');
+      const root = document.documentElement;
+      root.dataset.animForce = 'full'; apply(app.library.settings);
+      const fullCls = document.body.classList.contains('anim') && document.body.classList.contains('anim-full');
+      const el = intro();
+      await wait(250);
+      const introOn = !!el && document.body.contains(el) && getComputedStyle(el.querySelector('.intro-logo')).animationName === 'rb-logo';
+      await window.rb.smokeShot('intro');
+      await wait(2500);
+      await window.rb.smokeShot('anim-full');
+      const introGone = !document.querySelector('.intro') && !document.body.classList.contains('intro-reveal');
+      contextMenu(40, 40, [{ label: 'A' }, { label: 'B' }]);
+      const menuAnim = getComputedStyle(document.querySelector('.menu.root')).animationName;
+      closeMenu();
+      const t = toast('Animated', 600);
+      await wait(450);
+      const toastOut = t.classList.contains('out');
+      root.dataset.animForce = 'off'; apply(app.library.settings);
+      contextMenu(40, 40, [{ label: 'A' }]);
+      const menuStill = getComputedStyle(document.querySelector('.menu.root')).animationName;
+      closeMenu();
+      const offCls = !document.body.classList.contains('anim') && mode(app.library.settings) === 'off';
+      step('animations: launch intro, menus, toasts; off leaves everything still', fullCls && introOn && introGone && menuAnim === 'rb-pop' && toastOut && menuStill === 'none' && offCls,
+        `full ${fullCls} · intro ${introOn} then gone ${introGone} · menu ${menuAnim} · toast out ${toastOut} · off: menu ${menuStill}, class ${offCls}`);
     }
 
     // ---- Keyboard: rebind a key in Preferences, then use it; AZERTY preset; pinned close button ----

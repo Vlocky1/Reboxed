@@ -1902,4 +1902,9 @@ export const FR = {
   "New plan with {0} track(s)": "Nouveau plan avec {0} morceau(x)",
   "{0} track(s) of the chain added to the plan": "{0} morceau(x) de la chaîne ajouté(s) au plan",
   "Put its chain in the plan ({0} tracks)": "Mettre sa chaîne dans le plan ({0} morceaux)",
+  "Animations": "Animations",
+  "Full: launch intro, lights that breathe": "Complètes : intro au lancement, lumières qui respirent",
+  "Light: only short moves when things open": "Légères : juste de petits mouvements à l’ouverture",
+  "Off: everything still": "Aucune : tout reste immobile",
+  "Smooth moves for menus, windows, the planner… They never touch the sound or the waveforms.": "Des mouvements doux pour les menus, les fenêtres, le planner… Ils ne touchent jamais au son ni aux formes d’onde.",
 };

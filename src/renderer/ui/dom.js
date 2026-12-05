@@ -204,6 +204,8 @@ export function toast(text, ms = 3000) {
   if (!host) { host = h('div.toasts'); document.body.append(host); }
   const t = h('div.toast', {}, text);
   host.append(t);
+  // with animations, it slides out instead of vanishing
+  if (document.body.classList.contains('anim')) setTimeout(() => t.classList.add('out'), Math.max(0, ms - 220));
   setTimeout(() => t.remove(), ms);
   return t;
 }
