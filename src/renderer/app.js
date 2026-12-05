@@ -14,7 +14,8 @@ import { installKeyboard } from './ui/keyboard.js';
 import { openSettings } from './ui/settings.js';
 import { MidiController } from './ui/midi.js';
 import { PluginRegistry } from './controller/plugins.js';
-import { applyTheme } from './themes.js';
+import { applyTheme, animMode } from './themes.js';
+import { playIntro } from './ui/intro.js';
 import { editSample } from './ui/sample-editor.js';
 import { openDrumSwapEditor } from './ui/drum-swap-editor.js';
 import { checkForUpdates, openUpdateDialog } from './ui/updates.js';
@@ -255,7 +256,10 @@ class App {
     if (s.showPads && this.padsEnabled) this.togglePads(true);
     if (this.plannerEnabled && this.ui.get('plannerDock', false)) this.togglePlannerDock(true);
     document.body.replaceChildren(root);
+    // tests and screenshots run without motion (a step switches it on to check it)
+    if (/[?&](smoke|shots)/.test(location.search)) document.documentElement.dataset.animForce = 'off';
     applyTheme(this.library.settings);
+    if (animMode(this.library.settings) === 'full') playIntro();
     this.applyPanels();
     this.applyLayout();
     this.restoreSampler();
@@ -335,7 +339,7 @@ class App {
     else if (key === 'phonesDevice') this.engine.setPhonesDevice(value).catch((e) => toast(errText(e)));
     else if (key === 'deckCount') this.applyLayout();
     else if (key === 'showMixPoint') this.refreshMixPoint();
-    else if (['theme', 'themeAccent', 'uiScale', 'topbarLabels'].includes(key)) applyTheme(this.library.settings);
+    else if (['theme', 'themeAccent', 'uiScale', 'topbarLabels', 'animations'].includes(key)) applyTheme(this.library.settings);
     else this.applySettingsToEngine();
     this.deckViews.forEach((v) => v.refresh());
   }
@@ -2831,6 +2835,36 @@ async function smoke(app) {
         && groups.join() === 'Panels,Mixing helpers,Tools' && bg() === '#0e0e0f', `${cards} themes · bg ${before} → ${midnight} · accent ${accent} · gbtn ${panelBg} · groups ${groups}`);
     }
 
+    {
+      // Animations: Full plays the intro and moves menus/toasts; Off leaves everything still
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const { applyTheme: apply, animMode: mode } = await import('./themes.js');
+      const { playIntro: intro } = await import('./ui/intro.js');
+      const root = document.documentElement;
+      root.dataset.animForce = 'full'; apply(app.library.settings);
+      const fullCls = document.body.classList.contains('anim') && document.body.classList.contains('anim-full');
+      const el = intro();
+      await wait(250);
+      const introOn = !!el && document.body.contains(el) && getComputedStyle(el.querySelector('.intro-logo')).animationName === 'rb-logo';
+      await window.rb.smokeShot('intro');
+      await wait(2500);
+      await window.rb.smokeShot('anim-full');
+      const introGone = !document.querySelector('.intro') && !document.body.classList.contains('intro-reveal');
+      contextMenu(40, 40, [{ label: 'A' }, { label: 'B' }]);
+      const menuAnim = getComputedStyle(document.querySelector('.menu.root')).animationName;
+      closeMenu();
+      const t = toast('Animated', 600);
+      await wait(450);
+      const toastOut = t.classList.contains('out');
+      root.dataset.animForce = 'off'; apply(app.library.settings);
+      contextMenu(40, 40, [{ label: 'A' }]);
+      const menuStill = getComputedStyle(document.querySelector('.menu.root')).animationName;
+      closeMenu();
+      const offCls = !document.body.classList.contains('anim') && mode(app.library.settings) === 'off';
+      step('animations: launch intro, menus, toasts; off leaves everything still', fullCls && introOn && introGone && menuAnim === 'rb-pop' && toastOut && menuStill === 'none' && offCls,
+        `full ${fullCls} · intro ${introOn} then gone ${introGone} · menu ${menuAnim} · toast out ${toastOut} · off: menu ${menuStill}, class ${offCls}`);
+    }
+
     // ---- Keyboard: rebind a key in Preferences, then use it; AZERTY preset; pinned close button ----
     // 1.29: Preferences read at a glance: no wall of text (details fold behind "?"), online services
     // in their own Accounts tab, pad instructions behind a "?" on the deck
@@ -3515,7 +3549,72 @@ async function smoke(app) {
         const at = (x, y, type) => card.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: r0.left + x, clientY: r0.top + y }));
         at(130, 110, 'pointerdown'); at(330, 260, 'pointermove'); at(330, 260, 'pointerup');
         const moved = pl.plan.board?.[card.dataset.id];
+        // 1.42.1: link two cards with the ● handle, write a comment; hide panel blocks for the plan's list
+        const other = [...pl.boardIn.querySelectorAll('.pl-bcard')].find((c) => c.dataset.id !== card.dataset.id);
+        const hb = pl.boardCard(card.dataset.id).querySelector('.pl-bhandle').getBoundingClientRect();
+        const ob = other.getBoundingClientRect();
+        const ev = (el, type, x, y) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: x, clientY: y }));
+        ev(pl.boardCard(card.dataset.id).querySelector('.pl-bhandle'), 'pointerdown', hb.x + 7, hb.y + 7);
+        ev(pl.board, 'pointermove', ob.x + ob.width / 2, ob.y + 30);
+        ev(pl.board, 'pointerup', ob.x + ob.width / 2, ob.y + 30);
+        for (let k = 0; k < 40 && !document.querySelector('.pl-note-edit'); k++) await wait(25);
+        const noteBox = document.querySelector('.pl-note-edit');
+        if (noteBox) { noteBox.value = 'Filter out the bass on the break'; noteBox.closest('.dialog').querySelector('.dialog-buttons button.primary').click(); }
+        await wait(150);
+        const linkOk = pl.plan.links?.length === 1 && pl.plan.links[0].note === 'Filter out the bass on the break'
+          && pl.boardIn.querySelectorAll('.pl-blink').length === 1 && pl.boardIn.querySelectorAll('.pl-bline').length === 1;
+        // 1.42.2: zoom out on the board and the map; a playlist of the library in the panel, its tracks draggable
+        pl.zoomBoard(1 / 1.25); pl.zoomBoard(0.3);
+        const boardOut = Math.abs(pl.boardView.s - 0.3) < 0.01 && /scale\(0\.3\)/.test(pl.boardIn.style.transform);
+        pl.fitBoard();
+        const fitted = pl.boardView.s > 0.3 && pl.boardView.s <= 1;
+        pl.setView('map'); for (let k = 0; k < 6; k++) pl.zoomMap(1 / 1.4);
+        const mapOut = pl.view.scale >= 0.2 && pl.view.scale < 0.5;
+        pl.resetView(); pl.setView('board');
+        pl.plSel.value = 'collection'; pl.plSel.dispatchEvent(new Event('change')); await wait(50);
+        const plRows = pl.plRows.querySelectorAll('.pl-card[draggable="true"]').length;
+        // 1.43: a chain into the plan in one click, the link's ✕, an endless board, the grid with filters, resizable blocks
+        const { addPairLink: addPairLinkSmoke } = await import('../shared/planner.js');
+        const [ca, cb] = [card.dataset.id, other.dataset.id];
+        pl.setPlan({ trackIds: pl.plan.trackIds.filter((x) => x !== ca && x !== cb) });
+        pl.boardIn.querySelector('.pl-blink-btn.chain').click(); await wait(50);
+        const chained = pl.plan.trackIds.includes(ca) && pl.plan.trackIds.includes(cb);
+        pl.boardView.ox = 50000; pl.boardView.oy = -40000; pl.placeBoard();
+        const endless = /translate\(50000px, -40000px\)/.test(pl.boardIn.style.transform);
+        pl.fitBoard();
+        pl.boardIn.querySelector('.pl-blink-btn.del').click(); await wait(50);
+        const delOk = (pl.plan.links ?? []).length === 0;
+        pl.saveLinks(addPairLinkSmoke(pl.plan.links, ca, cb, 'Filter out the bass on the break'));
+        pl.setView('grid'); await wait(100);
+        const tilesAll = pl.gGrid.querySelectorAll('.pl-gtile').length;
+        pl.save({ grid: { keys: ['8A'] } }); pl.renderGrid();
+        const tiles8A = [...pl.gGrid.querySelectorAll('.pl-gtile')].map((x) => lib.get(x.dataset.id)?.key);
+        pl.save({ grid: { dance: [99, 100] } }); pl.renderGrid();
+        const tilesNone = pl.gGrid.querySelectorAll('.pl-gtile').length;
+        pl.save({ grid: {} }); pl.renderGrid();
+        const gridOk = tilesAll === pl.tracks.length && tiles8A.length >= 1 && tiles8A.every((k) => k === '8A') && tilesNone <= tilesAll && pl.gKeys.querySelectorAll('.pl-gkey').length === 24;
+        await wait(200); await window.rb.smokeShot('planner-grid'); await wait(200);
+        pl.setView('board');
+        const sb = pl.splits.sugg; const sr = sb.getBoundingClientRect();
+        const sh0 = pl.blocks.sugg.getBoundingClientRect().height;
+        const pe = (type, y) => sb.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: sr.x + 10, clientY: y }));
+        pe('pointerdown', sr.y + 3); pe('pointermove', sr.y - 120); pe('pointerup', sr.y - 120);
+        const sh1 = pl.blocks.sugg.getBoundingClientRect().height;
+        const resized = sh1 > sh0 + 60 && pl.cfg.sizes?.sugg > 0;
+        sb.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        const listH0 = pl.list.clientHeight;
+        for (const k of ['hideStats', 'hideCurve', 'hidePl', 'hideSugg']) pl.sideToggles.find((b) => b.dataset.k === k).click();
+        await wait(100);
+        const listH1 = pl.list.clientHeight;
+        pl.sideBtn.click(); await wait(100);
+        const sideGone = pl.el.querySelector('.pl-side').offsetParent === null;
+        pl.sideBtn.click();
+        for (const k of ['hideStats', 'hideCurve', 'hidePl', 'hideSugg']) pl.sideToggles.find((b) => b.dataset.k === k).click();
+        await wait(50);
+        const sideBack = pl.el.querySelector('.pl-side').offsetParent !== null && !pl.suggBox.hidden;
         await wait(300); await window.rb.smokeShot('planner-board'); await wait(300);
+        pl.boardRemove(other.dataset.id);
+        const pruned = (pl.plan.links ?? []).length === 0;
         pl.setView('map');
         const boardKept = !!moved && moved[0] === 300 && moved[1] === 230 && pl.board.hidden;
         app.toggleLayout();
@@ -3526,10 +3625,10 @@ async function smoke(app) {
         const undocked = pl.el.offsetParent === null && app.browser.el.offsetParent !== null;
         app.setPlannerEnabled(false);
         const gone = ![...app.modeSel.options].some((o) => o.value === 'planner');
-        step('PLANNER (extension): map of the analysed tracks, plan with rated transitions, suggestions, saved as a playlist',
+        step('PLANNER (extension): map, plan with rated transitions, suggestions, playlist; zoom cards, free board with commented links, panel blocks hidden',
           refused && shown && placed === analysed.length && placed > 1 && rows === pl.plan.trackIds.length && rows >= 1 && links === rows - 1
-            && cards >= 1 && savedN === rows && left && gone && cardS >= 26 && cardHit && bcards === 2 && boardKept && docked && undocked && app.plannerBtn.hidden,
-          `off at first ${refused} · shown ${shown} · ${placed}/${analysed.length} placed · ${rows} in the plan, ${links} transitions, ${cards} suggestions · ${perMode.join(', ')} · playlist ${savedN} · zoom cards ${cardS}px hit ${cardHit} · board ${bcards} cards, moved to ${moved} · Space back ${left} · docked ${docked} / undocked ${undocked} · off again ${gone}`);
+            && cards >= 1 && savedN === rows && left && gone && cardS >= 26 && cardHit && bcards === 2 && boardKept && linkOk && chained && endless && delOk && gridOk && resized && pruned && boardOut && fitted && mapOut && plRows === lib.all().length && listH1 > listH0 + 100 && sideGone && sideBack && docked && undocked && app.plannerBtn.hidden,
+          `off at first ${refused} · shown ${shown} · ${placed}/${analysed.length} placed · ${rows} in the plan, ${links} transitions, ${cards} suggestions · ${perMode.join(', ')} · playlist ${savedN} · zoom cards ${cardS}px hit ${cardHit} · board ${bcards} cards, moved to ${moved}, link ${linkOk} (pruned ${pruned}) · chain→plan ${chained} · endless ${endless} · ✕ ${delOk} · grid ${tilesAll} all / ${tiles8A.length} in 8A / ${tilesNone} at 99+ ${gridOk} · resize ${Math.round(sh0)}→${Math.round(sh1)}px ${resized} · zoom board 30% ${boardOut}, see all ${fitted}, map ${pl.view.scale} ${mapOut} · playlist block ${plRows} draggable · plan list ${listH0}→${listH1}px, panel off ${sideGone} back ${sideBack} · Space back ${left} · docked ${docked} / undocked ${undocked} · off again ${gone}`);
       }
       // 1.42: a Spotify playlist linked to two playlists of the collection: a track downloaded from
       // it lands in both; the playlist shows 🔗 and its right-click offers the link
