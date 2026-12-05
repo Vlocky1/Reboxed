@@ -312,3 +312,88 @@ export function setPairNote(links, a, b, note) { return (links ?? []).map((l) =>
 
 /** Links whose two tracks are still on the board. */
 export function prunePairLinks(links, has) { return (links ?? []).filter((l) => has(l.a) && has(l.b)); }
+
+// ---- danceability ------------------------------------------------------------------------------
+
+/**
+ * Danceability 0..100 from the audio fingerprint and the tempo (null when not analysed): a tempo
+ * in the dance range, a steady pulse (1 to 2 attacks a beat), a present low end, an even level.
+ */
+export function danceability(t) {
+  const f = t?.features;
+  if (!f || f.length !== FEATURE_DIM) return null;
+  let tempo = 0.5;
+  if (t.bpm > 0) {
+    let b = t.bpm;
+    if (b < 85) b *= 2; // half time counts as its double
+    tempo = b > 150 ? 0.7 : Math.exp(-(((b - 124) / 24) ** 2));
+  }
+  const pulse = clamp(1 - Math.abs(f[16] - 0.4) / 0.4, 0, 1);
+  const low = clamp(f[14] / 0.5, 0, 1);
+  const steady = clamp(1 - f[17], 0, 1);
+  const loud = clamp(f[13], 0, 1);
+  return Math.round(100 * (0.3 * tempo + 0.25 * pulse + 0.25 * low + 0.15 * steady + 0.05 * loud));
+}
+
+/** Colour of a danceability value (cold to warm). */
+export function danceColor(d) {
+  if (d == null) return '#555';
+  const p = clamp(d / 100, 0, 1);
+  return `hsl(${Math.round(200 - 160 * p)}, 75%, 55%)`;
+}
+
+// ---- chains of linked tracks (free board) -----------------------------------------------------
+
+/**
+ * Every track linked to this one, directly or through others, in playing order: from one end of
+ * the chain (preferably where a link starts) along the links; branches follow at the end.
+ */
+export function linkChain(links, id) {
+  const adj = new Map();
+  const starts = new Set();
+  for (const l of links ?? []) {
+    if (!adj.has(l.a)) adj.set(l.a, []);
+    if (!adj.has(l.b)) adj.set(l.b, []);
+    adj.get(l.a).push(l.b); adj.get(l.b).push(l.a);
+    starts.add(l.a);
+  }
+  if (!adj.has(id)) return [id];
+  // the whole group
+  const group = new Set([id]); const todo = [id];
+  while (todo.length) for (const n of adj.get(todo.pop())) if (!group.has(n)) { group.add(n); todo.push(n); }
+  const ends = [...group].filter((n) => adj.get(n).length === 1);
+  const first = ends.find((n) => starts.has(n)) ?? ends[0] ?? id;
+  const out = []; const seen = new Set();
+  const walk = (n) => {
+    seen.add(n); out.push(n);
+    for (const m of adj.get(n)) if (!seen.has(m)) walk(m);
+  };
+  walk(first);
+  return out;
+}
+
+// ---- grid filters ------------------------------------------------------------------------------
+
+/**
+ * Tracks within the ranges: danceability [lo, hi] (0..100), energy [lo, hi] (1..10), BPM [lo, hi]
+ * (double / half time counts), keys (Camelot, empty = all). A range left wide open keeps the
+ * tracks without that value.
+ */
+export function gridFilter(tracks, { dance = [0, 100], energy = [1, 10], bpm = [0, 999], keys = [] } = {}, energyMap = new Map()) {
+  const keySet = new Set(keys);
+  const open = (r, a, b) => r[0] <= a && r[1] >= b;
+  return tracks.filter((t) => {
+    const d = danceability(t);
+    if (!open(dance, 0, 100) && (d == null || d < dance[0] || d > dance[1])) return false;
+    const e = energyMap.get(t.id);
+    if (!open(energy, 1, 10) && (e == null || e < energy[0] || e > energy[1])) return false;
+    if (!open(bpm, 0, 999)) {
+      const b = t.bpm;
+      if (!(b > 0)) return false;
+      const fits = [b, b * 2, b / 2].some((x) => x >= bpm[0] && x <= bpm[1]);
+      if (!fits) return false;
+    }
+    if (keySet.size && !keySet.has(t.key)) return false;
+    return true;
+  });
+}

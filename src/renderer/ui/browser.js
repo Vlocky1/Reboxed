@@ -5,6 +5,7 @@ import { IndexedTrack, compileQuery, SEARCH_FIELDS, SearchController, compileTra
 import { displayKey, compatibleKeys } from '../../shared/keys.js';
 import { TRACK_COLORS } from '../../shared/rekordbox-xml.js';
 import { findRelated } from '../../shared/related.js';
+import { danceability } from '../../shared/planner.js';
 import { suggestNext, aiPrompt, parseAiAnswer, MOODS } from '../../shared/suggest-ai.js';
 import { icon } from './icons.js';
 import { mediaUrl } from '../analysis/analyzer.js';
@@ -44,6 +45,7 @@ export const COLUMNS = {
   album: { label: 'Album', width: 160, get: (r) => r.track.album, sort: (r) => (r.track.album ?? '').toLowerCase() },
   genre: { label: 'Genre', width: 120, get: (r) => r.track.genre, sort: (r) => (r.track.genre ?? '').toLowerCase() },
   bpm: { label: 'BPM', width: 64, get: (r) => (r.track.bpm ? r.track.bpm.toFixed(2) : ''), sort: (r) => r.track.bpm ?? 0, num: true },
+  danceability: { label: tx('Danceability'), width: 70, get: (r) => danceability(r.track) ?? '', sort: (r) => danceability(r.track) ?? -1, num: true },
   key: { label: tx('Key'), width: 50, get: (r, s) => displayKey(r.track.key, s.keyNotation), sort: (r) => CAMELOT.indexOf(r.track.key) },
   preview: { label: tx('Preview'), width: 130, get: () => '', sort: (r) => (r.track.wavePreview ? 0 : 1) },
   duration: { label: tx('Time'), width: 56, get: (r) => (r.track.duration ? fmtTime(r.track.duration) : ''), sort: (r) => r.track.duration ?? 0, num: true },
