@@ -3539,6 +3539,35 @@ async function smoke(app) {
         pl.resetView(); pl.setView('board');
         pl.plSel.value = 'collection'; pl.plSel.dispatchEvent(new Event('change')); await wait(50);
         const plRows = pl.plRows.querySelectorAll('.pl-card[draggable="true"]').length;
+        // 1.43: a chain into the plan in one click, the link's ✕, an endless board, the grid with filters, resizable blocks
+        const { addPairLink: addPairLinkSmoke } = await import('../shared/planner.js');
+        const [ca, cb] = [card.dataset.id, other.dataset.id];
+        pl.setPlan({ trackIds: pl.plan.trackIds.filter((x) => x !== ca && x !== cb) });
+        pl.boardIn.querySelector('.pl-blink-btn.chain').click(); await wait(50);
+        const chained = pl.plan.trackIds.includes(ca) && pl.plan.trackIds.includes(cb);
+        pl.boardView.ox = 50000; pl.boardView.oy = -40000; pl.placeBoard();
+        const endless = /translate\(50000px, -40000px\)/.test(pl.boardIn.style.transform);
+        pl.fitBoard();
+        pl.boardIn.querySelector('.pl-blink-btn.del').click(); await wait(50);
+        const delOk = (pl.plan.links ?? []).length === 0;
+        pl.saveLinks(addPairLinkSmoke(pl.plan.links, ca, cb, 'Filter out the bass on the break'));
+        pl.setView('grid'); await wait(100);
+        const tilesAll = pl.gGrid.querySelectorAll('.pl-gtile').length;
+        pl.save({ grid: { keys: ['8A'] } }); pl.renderGrid();
+        const tiles8A = [...pl.gGrid.querySelectorAll('.pl-gtile')].map((x) => lib.get(x.dataset.id)?.key);
+        pl.save({ grid: { dance: [99, 100] } }); pl.renderGrid();
+        const tilesNone = pl.gGrid.querySelectorAll('.pl-gtile').length;
+        pl.save({ grid: {} }); pl.renderGrid();
+        const gridOk = tilesAll === pl.tracks.length && tiles8A.length >= 1 && tiles8A.every((k) => k === '8A') && tilesNone <= tilesAll && pl.gKeys.querySelectorAll('.pl-gkey').length === 24;
+        await wait(200); await window.rb.smokeShot('planner-grid'); await wait(200);
+        pl.setView('board');
+        const sb = pl.splits.sugg; const sr = sb.getBoundingClientRect();
+        const sh0 = pl.blocks.sugg.getBoundingClientRect().height;
+        const pe = (type, y) => sb.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: sr.x + 10, clientY: y }));
+        pe('pointerdown', sr.y + 3); pe('pointermove', sr.y - 120); pe('pointerup', sr.y - 120);
+        const sh1 = pl.blocks.sugg.getBoundingClientRect().height;
+        const resized = sh1 > sh0 + 60 && pl.cfg.sizes?.sugg > 0;
+        sb.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
         const listH0 = pl.list.clientHeight;
         for (const k of ['hideStats', 'hideCurve', 'hidePl', 'hideSugg']) pl.sideToggles.find((b) => b.dataset.k === k).click();
         await wait(100);
@@ -3564,8 +3593,8 @@ async function smoke(app) {
         const gone = ![...app.modeSel.options].some((o) => o.value === 'planner');
         step('PLANNER (extension): map, plan with rated transitions, suggestions, playlist; zoom cards, free board with commented links, panel blocks hidden',
           refused && shown && placed === analysed.length && placed > 1 && rows === pl.plan.trackIds.length && rows >= 1 && links === rows - 1
-            && cards >= 1 && savedN === rows && left && gone && cardS >= 26 && cardHit && bcards === 2 && boardKept && linkOk && pruned && boardOut && fitted && mapOut && plRows === lib.all().length && listH1 > listH0 + 100 && sideGone && sideBack && docked && undocked && app.plannerBtn.hidden,
-          `off at first ${refused} · shown ${shown} · ${placed}/${analysed.length} placed · ${rows} in the plan, ${links} transitions, ${cards} suggestions · ${perMode.join(', ')} · playlist ${savedN} · zoom cards ${cardS}px hit ${cardHit} · board ${bcards} cards, moved to ${moved}, link ${linkOk} (pruned ${pruned}) · zoom board 30% ${boardOut}, see all ${fitted}, map ${pl.view.scale} ${mapOut} · playlist block ${plRows} draggable · plan list ${listH0}→${listH1}px, panel off ${sideGone} back ${sideBack} · Space back ${left} · docked ${docked} / undocked ${undocked} · off again ${gone}`);
+            && cards >= 1 && savedN === rows && left && gone && cardS >= 26 && cardHit && bcards === 2 && boardKept && linkOk && chained && endless && delOk && gridOk && resized && pruned && boardOut && fitted && mapOut && plRows === lib.all().length && listH1 > listH0 + 100 && sideGone && sideBack && docked && undocked && app.plannerBtn.hidden,
+          `off at first ${refused} · shown ${shown} · ${placed}/${analysed.length} placed · ${rows} in the plan, ${links} transitions, ${cards} suggestions · ${perMode.join(', ')} · playlist ${savedN} · zoom cards ${cardS}px hit ${cardHit} · board ${bcards} cards, moved to ${moved}, link ${linkOk} (pruned ${pruned}) · chain→plan ${chained} · endless ${endless} · ✕ ${delOk} · grid ${tilesAll} all / ${tiles8A.length} in 8A / ${tilesNone} at 99+ ${gridOk} · resize ${Math.round(sh0)}→${Math.round(sh1)}px ${resized} · zoom board 30% ${boardOut}, see all ${fitted}, map ${pl.view.scale} ${mapOut} · playlist block ${plRows} draggable · plan list ${listH0}→${listH1}px, panel off ${sideGone} back ${sideBack} · Space back ${left} · docked ${docked} / undocked ${undocked} · off again ${gone}`);
       }
       // 1.42: a Spotify playlist linked to two playlists of the collection: a track downloaded from
       // it lands in both; the playlist shows 🔗 and its right-click offers the link

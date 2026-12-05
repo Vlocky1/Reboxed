@@ -1312,3 +1312,75 @@ body.planner-dock:not(.planner-on) .app > .browser { display: none; }
 .pl-plbox .pl-sel { flex: 1; min-width: 0; }
 .pl-plbox .pl-search { width: 110px; }
 .pl-plrows { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
+/* PLANNER 1.43: tools grouped under captions, grid view with filters, resizable panel, endless board */
+.pl-tools { flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.pl-group { display: flex; flex-direction: column; gap: 2px; padding: 0 10px 0 0; border-right: 1px solid var(--line); }
+.pl-group:last-child { border-right: 0; padding-right: 0; }
+.pl-group[hidden] { display: none; }
+.pl-gl { font-size: 9px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+.pl-gk { display: flex; align-items: center; gap: 4px; }
+/* board: endless dotted background that moves with the view */
+.pl-board::before { display: none; }
+.pl-board { background-color: var(--bg-0); background-image: radial-gradient(rgba(255,255,255,.09) 1px, transparent 1px); background-size: 24px 24px; }
+.pl-board-in { width: 0; height: 0; }
+.pl-board-bar { display: flex; gap: 10px; align-items: flex-end; background: color-mix(in srgb, var(--bg-2) 92%, transparent); padding: 4px 8px; border-radius: 6px; border: 1px solid var(--line); }
+.pl-board-bar .pl-group { padding-right: 10px; }
+.pl-board-bar .pl-zoom { margin: 0; }
+/* link label buttons: remove, chain to the plan */
+.pl-blink-btn { border: 0; background: transparent; color: var(--dim); cursor: pointer; font-size: 12px; padding: 0 2px; line-height: 1; }
+.pl-blink-btn:hover { color: #fff; }
+.pl-blink-btn.del:hover { color: #ff5a5a; }
+.pl-blink-btn.chain:hover { color: var(--accent); }
+/* resizable panel */
+.pl-side { position: relative; }
+.pl-block { overflow: auto; min-height: 0; }
+.pl-head.pl-block { flex: none; }
+.pl-curvebox.pl-block { display: flex; flex-direction: column; flex: none; }
+.pl-curvebox .pl-curve { flex: 1 1 auto; min-height: 40px; height: 62px; }
+.pl-curvebox[style*="flex"] .pl-curve { height: auto; }
+.pl-planblock { flex: 1 1 auto; min-height: 90px; display: flex; flex-direction: column; }
+.pl-planblock .pl-list { flex: 1 1 auto; min-height: 50px; }
+.pl-suggwrap { flex: 1 1 45%; display: flex; flex-direction: column; overflow: hidden; }
+.pl-suggwrap .pl-sugg { flex: 1 1 auto; min-height: 0; }
+.pl-suggwrap[hidden], .pl-split[hidden] { display: none; }
+.pl-plbox { flex: 1 1 35%; }
+.pl-split { flex: none; height: 6px; cursor: row-resize; background: transparent; border-top: 1px solid var(--line); position: relative; }
+.pl-split::after { content: ''; position: absolute; left: 50%; top: 1px; width: 30px; height: 3px; margin-left: -15px; border-radius: 2px; background: var(--line-2); }
+.pl-split:hover::after, .pl-split.on::after { background: var(--accent); }
+.pl-vsplit { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 5; }
+.pl-vsplit:hover { background: color-mix(in srgb, var(--accent) 40%, transparent); }
+.pl-sidetogs { align-items: center; }
+.pl-sidetogs .pl-gl { margin-right: 4px; }
+.pl-actions { align-items: center; }
+/* grid view */
+.pl-gridview { position: absolute; inset: 0; z-index: 4; background: var(--bg-0); display: flex; flex-direction: column; min-height: 0; }
+.pl-gridview[hidden] { display: none; }
+.pl-gfilters { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-end; padding: 8px 10px; background: var(--bg-2); border-bottom: 1px solid var(--line); }
+.pl-gf { display: flex; flex-direction: column; gap: 3px; }
+.pl-dual { display: flex; align-items: center; gap: 8px; }
+.pl-dual-bar { position: relative; width: 150px; height: 18px; }
+.pl-dual-bar::before { content: ''; position: absolute; left: 0; right: 0; top: 7px; height: 4px; border-radius: 2px; background: var(--line-2); }
+.pl-dual-fill { position: absolute; top: 7px; height: 4px; border-radius: 2px; background: var(--accent); }
+.pl-dual-bar input { position: absolute; left: 0; top: 0; width: 100%; height: 18px; margin: 0; background: none; pointer-events: none; -webkit-appearance: none; appearance: none; }
+.pl-dual-bar input::-webkit-slider-runnable-track { background: none; height: 18px; }
+.pl-dual-bar input::-webkit-slider-thumb { -webkit-appearance: none; pointer-events: auto; width: 14px; height: 14px; margin-top: 2px; border-radius: 50%; background: #fff; border: 2px solid var(--accent); cursor: grab; }
+.pl-dual-val { min-width: 62px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text-2); }
+.pl-gkeys { display: flex; flex-direction: column; gap: 2px; }
+.pl-gkrow { display: flex; gap: 2px; }
+.pl-gkey { min-width: 28px; padding: 1px 3px; font-size: 10px; font-weight: 700; border-radius: 3px; border: 1px solid var(--line-2); background: transparent; color: var(--text-2); cursor: pointer; }
+.pl-gkey.on { color: #111; }
+.pl-gkey.all { min-width: 20px; }
+.pl-gactions { display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-bottom: 1px solid var(--line); }
+.pl-gcount { font-size: 12px; color: var(--text-2); }
+.pl-ggrid { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; padding: 10px; align-content: start; }
+.pl-gtile { position: relative; padding: 6px; background: #1b1b1f; border: 1px solid rgba(255,255,255,.06); border-radius: 8px; cursor: pointer; min-width: 0; }
+.pl-gtile:hover { border-color: var(--line-2); background: #232328; }
+.pl-gtile.in-plan { border: 2px solid #fff; }
+.pl-gart { display: block; width: 100%; aspect-ratio: 1; border-radius: 5px; object-fit: cover; }
+.pl-gart.none { display: grid; place-items: center; font: 700 34px "Segoe UI", sans-serif; color: rgba(0,0,0,.45); }
+.pl-gplay { position: absolute; right: 10px; top: 10px; width: 26px; height: 26px; border-radius: 50%; border: 0; background: rgba(0,0,0,.65); color: #fff; cursor: pointer; opacity: 0; }
+.pl-gtile:hover .pl-gplay { opacity: 1; }
+.pl-gtile .pl-title { margin-top: 5px; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pl-gtile .pl-artist { font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pl-gtile .pl-chips { margin-top: 4px; flex-wrap: wrap; }
+.pl-gnone { grid-column: 1 / -1; }

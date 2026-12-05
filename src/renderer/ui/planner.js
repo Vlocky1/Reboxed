@@ -4,15 +4,14 @@
 // suggestions for what comes next. Plans are kept in settings.planner.
 import { tx } from '../../shared/i18n.js';
 import { displayKey } from '../../shared/keys.js';
-import { addPairLink, removePairLink, setPairNote, prunePairLinks, CURVE_IDS, energyScale, energyColor, inZone, keyColor, magicSort, mapPositions, planStats, suggestMatching, suggestNext, targetAt, transition } from '../../shared/planner.js';
+import { addPairLink, removePairLink, setPairNote, prunePairLinks, linkChain, danceability, danceColor, gridFilter, CURVE_IDS, energyScale, energyColor, inZone, keyColor, magicSort, mapPositions, planStats, suggestMatching, suggestNext, targetAt, transition } from '../../shared/planner.js';
 import { mediaUrl } from '../analysis/analyzer.js';
 import { contextMenu, confirmDialog, h, modal, promptText, toast, openWiki } from './dom.js';
 import { icon } from './icons.js';
 
 const DEFAULT = { plans: [], current: null, source: 'collection', mapMode: 'sound', colorBy: 'key', hover: false, size: 20, view: 'map' };
-const BOARD_W = 3200; const BOARD_H = 2000; // the free board's area (px)
 const MODES = () => [['sound', tx('Sound map')], ['tempo', tx('Tempo × energy')], ['key', tx('Key wheel')]];
-const COLORS = () => [['key', tx('Colour: key')], ['energy', tx('Colour: energy')], ['genre', tx('Colour: genre')]];
+const COLORS = () => [['key', tx('Colour: key')], ['energy', tx('Colour: energy')], ['dance', tx('Colour: danceability')], ['genre', tx('Colour: genre')]];
 const CURVE_LABELS = () => ({ free: tx('Free'), warmup: tx('Warm-up (rising)'), peak: tx('Peak time (rise, peak, landing)'), wave: tx('Waves'), closing: tx('Closing (falling)') });
 const newId = () => crypto.randomUUID();
 /** A set length: "48 min", "1 h 12". */
@@ -72,45 +71,53 @@ export class Planner {
   build() {
     const sel = (opts, value, onchange, title) => h('select.pl-sel', { title, onchange: (e) => onchange(e.target.value) },
       opts.map(([v, l]) => h('option', { value: v, selected: v === value }, l)));
+    // a group of tools under a small caption: what it is for reads at a glance
+    const group = (label, ...kids) => h('div.pl-group', {}, label ? h('span.pl-gl', {}, label) : '', h('div.pl-gk', {}, ...kids));
     this.tabs = h('div.pl-tabs');
-    this.sourceSel = h('select.pl-sel', { title: tx('Tracks shown on the map'), onchange: (e) => { this.save({ source: e.target.value }); this.zone = null; this.invalidate(true); } });
+    this.sourceSel = h('select.pl-sel', { title: tx('Tracks shown on the map and in the grid'), onchange: (e) => { this.save({ source: e.target.value }); this.zone = null; this.invalidate(true); } });
     this.modeSel = sel(MODES(), this.cfg.mapMode, (v) => { this.save({ mapMode: v }); this.resetView(); this.invalidate(true); }, tx('How tracks are placed'));
     this.colorSel = sel(COLORS(), this.cfg.colorBy, (v) => { this.save({ colorBy: v }); this.draw(); }, tx('Colour of the points'));
-    this.search = h('input.pl-search', { type: 'search', placeholder: tx('Find on the map…'), spellcheck: false, oninput: () => { this.found = this.matches(); this.draw(); } });
+    this.search = h('input.pl-search', { type: 'search', placeholder: tx('Find a track…'), spellcheck: false, oninput: () => { this.found = this.matches(); this.draw(); this.renderGrid(); } });
     this.hoverBtn = h('button.dbtn.small.pl-hover', { title: tx('Hover preview: hovering a track plays it (headphones if set, otherwise the speakers)'), onclick: () => { this.save({ hover: !this.cfg.hover }); this.hoverBtn.classList.toggle('on', this.cfg.hover); if (!this.cfg.hover) this.stopPreview(); } }, tx('Hover preview'));
     this.hoverBtn.classList.toggle('on', this.cfg.hover);
-    this.viewBtns = [['map', 'planner', tx('Map')], ['board', 'board', tx('Free board')]].map(([v, ic, label]) => h('button.dbtn.small.pl-view', {
-      title: v === 'map' ? tx('The map of your tracks') : tx('A free board: drop tracks on it and move them where you like, in no order'),
-      dataset: { view: v }, onclick: () => this.setView(v) }, icon(ic), ` ${label}`));
+    this.viewBtns = [['map', 'planner', tx('Map'), tx('The map of your tracks')],
+      ['board', 'board', tx('Free board'), tx('A free board: drop tracks on it and move them where you like, in no order')],
+      ['grid', 'grid', tx('Grid'), tx('Every track as a cover, with filters: danceability, energy, BPM, keys')]].map(([v, ic, label, title]) => h('button.dbtn.small.pl-view', {
+      title, dataset: { view: v }, onclick: () => this.setView(v) }, icon(ic), ` ${label}`));
+    this.sideBtn = h('button.dbtn.small.pl-sidebtn', { title: tx('Show/hide the panel on the right (plan, curve, suggestions)'), onclick: () => { this.save({ sideOff: !this.cfg.sideOff }); this.applySide(); } }, tx('Panel'));
+    this.mapOpts = group(tx('Map'), this.modeSel, this.colorSel);
     const bar = h('div.pl-bar', {}, this.tabs,
-      h('div.pl-tools', {}, h('div.seg.pl-views', {}, this.viewBtns), this.sourceSel, this.modeSel, this.colorSel, this.search, this.hoverBtn,
-        this.sideBtn = h('button.dbtn.small.pl-sidebtn', { title: tx('Show/hide the panel on the right (plan, curve, suggestions)'), onclick: () => { this.save({ sideOff: !this.cfg.sideOff }); this.applySide(); } }, tx('Panel')),
-        h('button.lbtn.help-btn', { title: tx('Help: the wiki'), onclick: () => openWiki('wiki-planner') }, '?')));
+      h('div.pl-tools', {},
+        group(tx('View'), h('div.seg.pl-views', {}, this.viewBtns)),
+        group(tx('Tracks'), this.sourceSel, this.search),
+        this.mapOpts,
+        group(tx('Options'), this.hoverBtn, this.sideBtn, h('button.lbtn.help-btn', { title: tx('Help: the wiki'), onclick: () => openWiki('wiki-planner') }, '?'))));
 
     this.canvas = h('canvas.pl-map');
     this.tip = h('div.pl-tip', { hidden: true });
     this.zoneBar = h('div.pl-zone', { hidden: true });
     this.legend = h('div.pl-legend');
     this.missing = h('div.pl-missing', { hidden: true });
-    this.boardIn = h('div.pl-board-in', { style: { width: `${BOARD_W}px`, height: `${BOARD_H}px` } });
+    this.boardIn = h('div.pl-board-in'); // a whiteboard without edges: cards anywhere, even at negative places
     this.board = h('div.pl-board', { hidden: true }, this.boardIn,
       h('div.pl-board-bar', {},
-        h('button.dbtn.small', { title: tx('Put every track of the plan on the board'), onclick: () => this.boardAdd(this.plan.trackIds) }, tx('+ The plan\'s tracks')),
-        h('button.dbtn.small', { title: tx('Take every track off the board (they stay in the plan and the library)'), onclick: () => this.setPlan({ board: {}, links: [] }) }, tx('Clear the board')),
-        h('span.pl-zoom', {},
+        group(tx('Add'), h('button.dbtn.small', { title: tx('Put every track of the plan on the board'), onclick: () => this.boardAdd(this.plan.trackIds) }, tx('+ The plan\'s tracks'))),
+        group('Zoom',
           h('button.dbtn.small', { title: tx('Zoom out (or the mouse wheel)'), onclick: () => this.zoomBoard(this.boardView.s / 1.25) }, '−'),
           (this.boardZoomLabel = h('span.pl-zoomval', {}, '100 %')),
           h('button.dbtn.small', { title: tx('Zoom in (or the mouse wheel)'), onclick: () => this.zoomBoard(this.boardView.s * 1.25) }, '+'),
-          h('button.dbtn.small', { title: tx('See every card'), onclick: () => this.fitBoard() }, tx('See all')))),
-      h('div.pl-hint', {}, tx('Drop tracks here (suggestions, plan) · Drag a card to move it · Drag its ● onto another card to link them · Drag the background to look around · Double-click: add to the plan')));
+          h('button.dbtn.small', { title: tx('See every card'), onclick: () => this.fitBoard() }, tx('See all'))),
+        group(tx('Board'), h('button.dbtn.small', { title: tx('Take every track off the board (they stay in the plan and the library)'), onclick: () => this.setPlan({ board: {}, links: [] }) }, tx('Clear the board')))),
+      h('div.pl-hint', {}, tx('Drop tracks here · Drag a card to move it · Drag its ● onto another card to link them · Drag the background to go anywhere · Wheel: zoom · Double-click: add to the plan')));
     this.installBoard();
+    this.gridView = this.buildGrid();
     const mapBox = h('div.pl-mapbox', {}, this.canvas, this.tip, this.zoneBar, this.legend, this.missing,
       h('div.pl-hint.pl-map-hint', {}, tx('Click: add to the plan · Shift+drag: select a zone · Drag: move · Wheel: zoom · Double-click: whole map')),
       h('div.pl-zoom.pl-map-zoom', {},
         h('button.dbtn.small', { title: tx('Zoom out (or the mouse wheel)'), onclick: () => this.zoomMap(1 / 1.4) }, '−'),
         h('button.dbtn.small', { title: tx('Zoom in (or the mouse wheel)'), onclick: () => this.zoomMap(1.4) }, '+'),
         h('button.dbtn.small', { title: tx('The whole map'), onclick: () => this.resetView() }, tx('See all'))),
-      this.board);
+      this.board, this.gridView);
     this.installMap();
 
     this.head = h('div.pl-head');
@@ -120,26 +127,178 @@ export class Planner {
     this.installListDrop();
     this.suggTabs = h('div.pl-stabs');
     this.suggBox = h('div.pl-sugg');
-    this.curveBox = h('div.pl-curvebox', {}, this.curveCanvas, h('div.frow', {}, h('span.dim', {}, tx('Target')), this.curveSel));
-    // each block of the panel can be hidden: the plan's list takes the room
+    this.suggWrap = h('div.pl-block.pl-suggwrap', {}, this.suggTabs, this.suggBox);
+    this.curveBox = h('div.pl-block.pl-curvebox', {}, this.curveCanvas, h('div.frow', {}, h('span.dim', {}, tx('Target')), this.curveSel));
+    this.head.classList.add('pl-block');
+    // each block of the panel can be hidden, and resized by the bar under / above it
     this.sideToggles = [['hideStats', tx('Stats')], ['hideCurve', tx('Curve')], ['hidePl', tx('Playlist')], ['hideSugg', tx('Suggestions')]].map(([k, label]) => h('button.pl-stog', {
       dataset: { k }, title: tx('Show/hide this block (the plan\'s list takes the room)'),
       onclick: () => { this.save({ [k]: !this.cfg[k] }); this.applySide(); },
     }, label));
+    const split = (key) => h('div.pl-split', { dataset: { key }, title: tx('Drag to resize · Double-click: back to the default size') });
+    this.blocks = { stats: this.head, curve: this.curveBox, pl: this.buildPlBox(), sugg: this.suggWrap };
+    this.plBox.classList.add('pl-block');
+    this.splits = Object.fromEntries(Object.keys(this.blocks).map((k) => [k, split(k)]));
+    this.vsplit = h('div.pl-vsplit', { title: tx('Drag to widen the panel · Double-click: back to the default width') });
     const side = h('div.pl-side', {},
-      h('div.pl-sidetogs', {}, this.sideToggles),
-      this.head,
-      this.curveBox,
-      h('div.pl-actions', {},
-        h('button.dbtn.small', { title: tx('Order the plan for smooth key, tempo and energy changes that follow the target curve (the first track stays first)'), onclick: () => this.sortPlan() }, tx('Smart order')),
-        h('button.dbtn.small', { title: tx('Save the plan as a playlist of the library'), onclick: () => this.toPlaylist(this.plan.trackIds, this.plan.name) }, tx('Save as playlist')),
-        h('button.dbtn.small', { title: tx('Empty the plan'), onclick: () => this.clearPlan() }, tx('Clear'))),
-      this.list,
-      this.buildPlBox(),
-      this.suggTabs,
-      this.suggBox);
-    this.el = h('section.planner', { hidden: true }, bar, h('div.pl-body', {}, mapBox, side));
-    new ResizeObserver(() => { if (!this.el.hidden) { this.sizeCanvas(); this.draw(); this.drawCurve(); } }).observe(mapBox);
+      this.vsplit,
+      h('div.pl-sidetogs', {}, h('span.pl-gl', {}, tx('Show')), ...this.sideToggles),
+      this.head, this.splits.stats,
+      this.curveBox, this.splits.curve,
+      h('div.pl-planblock', {},
+        h('div.pl-actions', {},
+          h('button.dbtn.small', { title: tx('Order the plan for smooth key, tempo and energy changes that follow the target curve (the first track stays first)'), onclick: () => this.sortPlan() }, tx('Smart order')),
+          h('button.dbtn.small', { title: tx('Save the plan as a playlist of the library'), onclick: () => this.toPlaylist(this.plan.trackIds, this.plan.name) }, tx('Save as playlist')),
+          h('span.spacer'),
+          h('button.dbtn.small', { title: tx('Empty the plan'), onclick: () => this.clearPlan() }, tx('Clear'))),
+        this.list),
+      this.splits.pl, this.plBox,
+      this.splits.sugg, this.suggWrap);
+    this.side = side;
+    this.installSplits();
+    this.body = h('div.pl-body', {}, mapBox, side);
+    this.el = h('section.planner', { hidden: true }, bar, this.body);
+    new ResizeObserver(() => { if (!this.el.hidden) { this.sizeCanvas(); this.draw(); } }).observe(mapBox);
+    new ResizeObserver(() => { if (!this.el.hidden && !this.cfg.hideCurve) this.drawCurve(); }).observe(this.curveBox);
+  }
+
+  // ---- panel blocks: resized by dragging the bars between them --------------------------------------
+
+  installSplits() {
+    // a block above the plan grows when its bar goes down; one below grows when its bar goes up
+    const below = new Set(['pl', 'sugg']);
+    for (const [key, bar] of Object.entries(this.splits)) {
+      bar.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        bar.setPointerCapture?.(e.pointerId);
+        const block = this.blocks[key];
+        const h0 = block.getBoundingClientRect().height; const y0 = e.clientY;
+        const max = Math.max(80, this.side.getBoundingClientRect().height - 160);
+        bar.classList.add('on');
+        const move = (ev) => {
+          const dy = ev.clientY - y0;
+          const hgt = Math.round(Math.max(36, Math.min(max, below.has(key) ? h0 - dy : h0 + dy)));
+          block.style.flex = `0 0 ${hgt}px`;
+        };
+        const up = () => {
+          bar.classList.remove('on');
+          bar.removeEventListener('pointermove', move); bar.removeEventListener('pointerup', up); bar.removeEventListener('pointercancel', up);
+          this.save({ sizes: { ...(this.cfg.sizes ?? {}), [key]: Math.round(block.getBoundingClientRect().height) } });
+        };
+        bar.addEventListener('pointermove', move); bar.addEventListener('pointerup', up); bar.addEventListener('pointercancel', up);
+      });
+      bar.addEventListener('dblclick', () => { const sz = { ...(this.cfg.sizes ?? {}) }; delete sz[key]; this.save({ sizes: sz }); this.applySide(); });
+    }
+    // the panel's width
+    this.vsplit.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.vsplit.setPointerCapture?.(e.pointerId);
+      const w0 = this.side.getBoundingClientRect().width; const x0 = e.clientX;
+      const move = (ev) => { this.body.style.gridTemplateColumns = `minmax(0, 1fr) ${Math.round(Math.max(280, Math.min(760, w0 - (ev.clientX - x0))))}px`; };
+      const up = () => {
+        this.vsplit.removeEventListener('pointermove', move); this.vsplit.removeEventListener('pointerup', up);
+        this.save({ sideW: Math.round(this.side.getBoundingClientRect().width) });
+      };
+      this.vsplit.addEventListener('pointermove', move); this.vsplit.addEventListener('pointerup', up);
+    });
+    this.vsplit.addEventListener('dblclick', () => { this.save({ sideW: null }); this.applySide(); });
+  }
+
+  // ---- grid: every track as a cover, filtered ----------------------------------------------------
+
+  /** Two sliders on one bar: a range [lo, hi]. */
+  dualRange(min, max, [lo, hi], onchange, fmt = String) {
+    const a = h('input', { type: 'range', min, max, step: 1, value: lo });
+    const b = h('input', { type: 'range', min, max, step: 1, value: hi });
+    const fill = h('div.pl-dual-fill');
+    const val = h('span.pl-dual-val');
+    let timer = null;
+    const show = () => {
+      let x = Number(a.value); let y = Number(b.value);
+      if (x > y) [x, y] = [y, x];
+      fill.style.left = `${((x - min) / (max - min)) * 100}%`; fill.style.right = `${100 - ((y - min) / (max - min)) * 100}%`;
+      val.textContent = x === min && y === max ? tx('all') : `${fmt(x)} – ${fmt(y)}`;
+      return [x, y];
+    };
+    const input = () => { const r = show(); clearTimeout(timer); timer = setTimeout(() => onchange(r), 120); };
+    a.addEventListener('input', input); b.addEventListener('input', input);
+    show();
+    return { el: h('div.pl-dual', {}, h('div.pl-dual-bar', {}, fill, a, b), val), set: ([x, y]) => { a.value = x; b.value = y; show(); } };
+  }
+
+  buildGrid() {
+    const g = () => this.cfg.grid ?? {};
+    const set = (patch) => { this.save({ grid: { ...g(), ...patch } }); this.renderGrid(); };
+    this.gDance = this.dualRange(0, 100, g().dance ?? [0, 100], (r) => set({ dance: r }));
+    this.gEnergy = this.dualRange(1, 10, g().energy ?? [1, 10], (r) => set({ energy: r }));
+    this.gBpm = this.dualRange(60, 200, g().bpm ?? [60, 200], (r) => set({ bpm: r }));
+    this.gKeys = h('div.pl-gkeys');
+    this.gSort = h('select.pl-sel', { title: tx('Order of the grid'), onchange: (e) => set({ sort: e.target.value }) },
+      [['bpm', 'BPM'], ['energy', tx('Energy')], ['dance', tx('Danceability')], ['key', tx('Key')], ['title', tx('Title')]].map(([v, l]) => h('option', { value: v, selected: (g().sort ?? 'bpm') === v }, l)));
+    this.gCount = h('span.pl-gcount');
+    this.gGrid = h('div.pl-ggrid');
+    const reset = () => {
+      this.save({ grid: { sort: g().sort } });
+      this.gDance.set([0, 100]); this.gEnergy.set([1, 10]); this.gBpm.set([60, 200]);
+      this.renderGrid();
+    };
+    const f = (label, el, cls = '') => h(`div.pl-gf${cls}`, {}, h('span.pl-gl', {}, label), el);
+    return h('div.pl-gridview', { hidden: true },
+      h('div.pl-gfilters', {},
+        f(tx('Danceability'), this.gDance.el), f(tx('Energy'), this.gEnergy.el), f('BPM', this.gBpm.el),
+        f(tx('Keys'), this.gKeys, '.keys'),
+        f(tx('Sort'), h('div.pl-gk', {}, this.gSort, h('button.dbtn.small', { title: tx('Every filter back to "all"'), onclick: reset }, tx('Reset'))))),
+      h('div.pl-gactions', {}, this.gCount, h('span.spacer'),
+        h('button.dbtn.small', { title: tx('Add every track shown to the plan'), onclick: () => this.add((this.gridShown ?? []).filter((id) => !this.plan.trackIds.includes(id))) }, tx('+ All to the plan')),
+        h('button.dbtn.small', { title: tx('Put every track shown on the free board'), onclick: () => this.boardAdd(this.gridShown ?? []) }, tx('+ All on the board'))),
+      this.gGrid);
+  }
+
+  renderGrid() {
+    if (!this.gridView || this.gridView.hidden || !this.tracks) return;
+    const g = this.cfg.grid ?? {};
+    const keys = new Set(g.keys ?? []);
+    const toggleKey = (k) => { const next = new Set(keys); if (next.has(k)) next.delete(k); else next.add(k); this.save({ grid: { ...g, keys: [...next] } }); this.renderGrid(); };
+    const chip = (k) => h(`button.pl-gkey${keys.has(k) ? '.on' : ''}`, {
+      title: tx('Click: only this key (several can be chosen)'), style: keys.has(k) ? { background: keyColor(k), borderColor: keyColor(k) } : { borderColor: keyColor(k) },
+      onclick: () => toggleKey(k) }, displayKey(k, this.lib.settings.keyNotation));
+    this.gKeys.replaceChildren(
+      h('div.pl-gkrow', {}, ...Array.from({ length: 12 }, (_, i) => chip(`${i + 1}A`))),
+      h('div.pl-gkrow', {}, ...Array.from({ length: 12 }, (_, i) => chip(`${i + 1}B`)),
+        keys.size ? h('button.pl-gkey.all', { title: tx('Every key'), onclick: () => { this.save({ grid: { ...g, keys: [] } }); this.renderGrid(); } }, '✕') : ''));
+    const bpm = g.bpm ?? [60, 200];
+    const found = this.found;
+    let list = gridFilter(this.tracks, { dance: g.dance ?? [0, 100], energy: g.energy ?? [1, 10], bpm: bpm[0] <= 60 && bpm[1] >= 200 ? [0, 999] : bpm, keys: [...keys] }, this.energy);
+    if (found) list = list.filter((t) => found.has(t.id));
+    const cam = (k) => { const m = /^(\d+)([AB])$/.exec(k ?? ''); return m ? Number(m[1]) * 2 + (m[2] === 'B' ? 1 : 0) : 99; };
+    const by = {
+      bpm: (t) => t.bpm || 999, energy: (t) => -(this.energy.get(t.id) ?? -1), dance: (t) => -(danceability(t) ?? -1), key: (t) => cam(t.key),
+      title: (t) => (t.title ?? '').toLowerCase(),
+    }[g.sort ?? 'bpm'];
+    list = [...list].sort((x, y) => { const a = by(x); const b = by(y); return a < b ? -1 : a > b ? 1 : 0; });
+    this.gridShown = list.map((t) => t.id);
+    this.gCount.textContent = tx`${list.length} track(s) of ${this.tracks.length}`;
+    const MAX = 400;
+    this.gGrid.replaceChildren(...(list.length ? list.slice(0, MAX).map((t) => this.gridTile(t)) : [h('p.dim.pl-gnone', {}, tx('No track fits these filters.'))]),
+      list.length > MAX ? h('p.dim.pl-gnone', {}, tx`${list.length - MAX} more: narrow the filters to see them`) : '');
+  }
+
+  gridTile(t) {
+    const n = this.plan.trackIds.indexOf(t.id) + 1;
+    return h(`div.pl-gtile${n ? '.in-plan' : ''}`, {
+      draggable: true, dataset: { id: t.id },
+      title: tx('Click: add to the plan · Drag: onto the board or into the plan · Right-click: more'),
+      ondragstart: (e) => { e.dataTransfer.setData('application/x-rb-tracks', JSON.stringify([t.id])); e.dataTransfer.effectAllowed = 'copy'; },
+      onclick: (e) => { if (!e.target.closest('button')) this.add([t.id]); },
+      oncontextmenu: (e) => { e.preventDefault(); this.trackMenu(e, t.id); },
+      onmouseenter: () => { if (this.cfg.hover) { clearTimeout(this.hoverTimer); this.hoverTimer = setTimeout(() => this.preview(t.id), 250); } },
+      onmouseleave: () => { clearTimeout(this.hoverTimer); if (this.cfg.hover) this.stopPreview(); },
+    },
+    n ? h('span.pl-bnum', {}, String(n)) : '',
+    t.artwork ? h('img.pl-gart', { src: mediaUrl(t.artwork), alt: '', loading: 'lazy', draggable: false }) : h('div.pl-gart.none', { style: { background: this.colorOf(t) } }, ((t.title || '?').trim()[0] ?? '?').toUpperCase()),
+    h('button.pl-gplay', { title: tx('Listen'), onclick: () => this.preview(t.id) }, '▶'),
+    h('div.pl-title', {}, t.title || '—'), h('div.pl-artist', {}, t.artist || ''),
+    h('div.pl-chips', {}, this.chips(t).slice(0, 4)));
   }
 
   /** A playlist of the library, its tracks ready to drag onto the board or into the plan. */
@@ -168,10 +327,13 @@ export class Planner {
     const c = this.cfg;
     this.el.classList.toggle('pl-side-off', !!c.sideOff);
     this.sideBtn.classList.toggle('on', !c.sideOff);
-    this.head.hidden = !!c.hideStats;
-    this.curveBox.hidden = !!c.hideCurve;
-    this.suggTabs.hidden = !!c.hideSugg; this.suggBox.hidden = !!c.hideSugg;
-    this.plBox.hidden = !!c.hidePl;
+    this.body.style.gridTemplateColumns = c.sideW && !c.sideOff ?`minmax(0, 1fr) ${c.sideW}px` : '';
+    const hide = { stats: !!c.hideStats, curve: !!c.hideCurve, pl: !!c.hidePl, sugg: !!c.hideSugg };
+    for (const [k, block] of Object.entries(this.blocks)) {
+      block.hidden = hide[k]; this.splits[k].hidden = hide[k];
+      const px = (c.sizes ?? {})[k];
+      block.style.flex = px ? `0 0 ${px}px` : '';
+    }
     if (!c.hidePl) this.renderPlBox();
     this.sideToggles.forEach((b) => b.classList.toggle('on', !c[b.dataset.k]));
     if (!c.hideCurve) this.drawCurve();
@@ -207,11 +369,13 @@ export class Planner {
   setView(v) { this.save({ view: v }); this.applyView(); }
 
   applyView() {
-    const board = this.cfg.view === 'board';
-    this.board.hidden = !board;
-    this.el.classList.toggle('pl-on-board', board);
-    this.viewBtns.forEach((b) => b.classList.toggle('on', b.dataset.view === this.cfg.view));
-    if (board) this.renderBoard(); else this.draw();
+    const v = this.cfg.view;
+    this.board.hidden = v !== 'board';
+    this.gridView.hidden = v !== 'grid';
+    this.mapOpts.hidden = v !== 'map'; // the map's own options only with the map
+    this.el.classList.toggle('pl-on-board', v === 'board');
+    this.viewBtns.forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+    if (v === 'board') this.renderBoard(); else if (v === 'grid') this.renderGrid(); else this.draw();
   }
 
   /** Tracks onto the board, from (x, y) in board pixels (a small cascade for several). */
@@ -221,7 +385,7 @@ export class Planner {
     if (!fresh.length) { if (ids.length) toast(tx('Already on the board')); return; }
     const v = this.boardView;
     const sx = x ?? -v.ox / v.s + 60; const sy = y ?? -v.oy / v.s + 60;
-    fresh.forEach((id, k) => { board[id] = [Math.round(Math.max(0, Math.min(BOARD_W - 120, sx + (k % 8) * 128))), Math.round(Math.max(0, Math.min(BOARD_H - 150, sy + Math.floor(k / 8) * 150)))]; });
+    fresh.forEach((id, k) => { board[id] = [Math.round(sx + (k % 8) * 128), Math.round(sy + Math.floor(k / 8) * 150)]; });
     this.setPlan({ board });
     if (this.cfg.view !== 'board') { this.setView('board'); toast(tx`${fresh.length} track(s) on the free board`, 2500); }
   }
@@ -249,7 +413,7 @@ export class Planner {
     }).filter(Boolean);
     this.boardSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     this.boardSvg.setAttribute('class', 'pl-blines');
-    this.boardSvg.setAttribute('width', BOARD_W); this.boardSvg.setAttribute('height', BOARD_H);
+    this.boardSvg.setAttribute('width', 1); this.boardSvg.setAttribute('height', 1); // overflow: visible draws every line
     this.boardLabels = h('div.pl-blabels');
     this.boardIn.replaceChildren(this.boardSvg, this.boardLabels, ...(cards.length ? cards : [h('div.pl-board-empty', { style: { left: `${-this.boardView.ox / this.boardView.s + 40}px`, top: `${-this.boardView.oy / this.boardView.s + 60}px` } },
       h('b', {}, tx('Your free board is empty')),
@@ -260,13 +424,10 @@ export class Planner {
 
   placeBoard() {
     const v = this.boardView;
-    const r = this.board.getBoundingClientRect();
-    if (r.width) {
-      // never further than the board's edges (a board smaller than the window stays at the top left)
-      v.ox = Math.min(0, Math.max(r.width - BOARD_W * v.s, v.ox));
-      v.oy = Math.min(0, Math.max(r.height - BOARD_H * v.s, v.oy));
-    }
     this.boardIn.style.transform = `translate(${v.ox}px, ${v.oy}px) scale(${v.s})`;
+    // the dotted background moves and scales with the board: it looks endless
+    this.board.style.backgroundPosition = `${v.ox}px ${v.oy}px`;
+    this.board.style.backgroundSize = `${24 * v.s}px ${24 * v.s}px`;
     if (this.boardZoomLabel) this.boardZoomLabel.textContent = `${Math.round(v.s * 100)} %`;
   }
 
@@ -275,7 +436,7 @@ export class Planner {
     const v = this.boardView;
     const r = this.board.getBoundingClientRect();
     const px = at?.x ?? r.width / 2; const py = at?.y ?? r.height / 2;
-    const next = Math.max(0.2, Math.min(1.6, s));
+    const next = Math.max(0.1, Math.min(2, s));
     v.ox = px - (px - v.ox) * (next / v.s); v.oy = py - (py - v.oy) * (next / v.s);
     v.s = next;
     this.placeBoard();
@@ -289,7 +450,7 @@ export class Planner {
     const x0 = Math.min(...pts.map((q) => q[0])) - 30; const y0 = Math.min(...pts.map((q) => q[1])) - 50;
     const x1 = Math.max(...pts.map((q) => q[0])) + 150; const y1 = Math.max(...pts.map((q) => q[1])) + 190;
     const v = this.boardView;
-    v.s = Math.max(0.2, Math.min(1, r.width / (x1 - x0), r.height / (y1 - y0)));
+    v.s = Math.max(0.1, Math.min(1, r.width / (x1 - x0), r.height / (y1 - y0)));
     v.ox = -x0 * v.s; v.oy = -y0 * v.s;
     this.placeBoard();
   }
@@ -322,7 +483,9 @@ export class Planner {
         dataset: { a: l.a, b: l.b }, style: { left: `${(a.x + b.x) / 2}px`, top: `${(a.y + b.y) / 2}px` },
         title: tx('Click: comment · Right-click: more'),
       }, this.transBadge(transition(ta, tb, this.energy ?? new Map())),
-      l.note ? h('span.pl-bnote', {}, l.note) : h('span.pl-bnote.empty', {}, tx('+ comment'))));
+      l.note ? h('span.pl-bnote', {}, l.note) : h('span.pl-bnote.empty', {}, tx('+ comment')),
+      h('button.pl-blink-btn.chain', { title: tx('Put this whole chain of linked tracks in the plan, in order') }, '⤵'),
+      h('button.pl-blink-btn.del', { title: tx('Remove this link') }, '✕')));
     }
     if (temp) lines.push(line(temp.a, temp.b, 'pl-bline temp'));
     this.boardSvg.replaceChildren(...lines);
@@ -341,9 +504,31 @@ export class Planner {
     if (r) this.saveLinks(setPairNote(this.plan.links, a, b, r.note));
   }
 
+  /** The chain of linked tracks around this one: added to the plan in order (or as a new plan). */
+  chainToPlan(id, { newPlan = false } = {}) {
+    const ids = linkChain(this.plan.links, id).filter((x) => this.lib.get(x));
+    if (newPlan) {
+      // the new plan keeps these cards where they are on the board, and their links
+      const keep = new Set(ids);
+      const board = Object.fromEntries(Object.entries(this.plan.board ?? {}).filter(([k]) => keep.has(k)));
+      const links = (this.plan.links ?? []).filter((l) => keep.has(l.a) && keep.has(l.b));
+      this.addPlan(tx`Chain from ${this.lib.get(ids[0])?.title ?? '?'}`, ids, this.plan.curve);
+      this.setPlan({ board, links });
+      toast(tx`New plan with ${ids.length} track(s)`);
+      return ids;
+    }
+    const fresh = ids.filter((x) => !this.plan.trackIds.includes(x));
+    if (!fresh.length) { toast(tx('This chain is already in the plan')); return null; }
+    this.add(fresh);
+    toast(tx`${fresh.length} track(s) of the chain added to the plan`);
+    return fresh;
+  }
+
   linkMenu(e, a, b) {
     contextMenu(e.clientX, e.clientY, [
       { label: tx('Edit the comment…'), action: () => this.editLinkNote(a, b) },
+      { label: tx('Put the whole chain in the plan'), action: () => this.chainToPlan(a) },
+      { label: tx('Make a new plan from the chain'), action: () => this.chainToPlan(a, { newPlan: true }) },
       { label: tx('Add both to the plan, in this order'), action: () => this.add([a, b]) },
       '-',
       { label: tx('Remove the link'), action: () => this.saveLinks(removePairLink(this.plan.links, a, b)) },
@@ -386,8 +571,8 @@ export class Planner {
       if (!drag.card.isConnected) drag.card = this.boardCard(drag.id) ?? drag.card;
       if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
       const sc = this.boardView.s;
-      drag.card.style.left = `${Math.max(0, Math.min(BOARD_W - 120, drag.left + dx / sc))}px`;
-      drag.card.style.top = `${Math.max(0, Math.min(BOARD_H - 150, drag.top + dy / sc))}px`;
+      drag.card.style.left = `${Math.round(drag.left + dx / sc)}px`;
+      drag.card.style.top = `${Math.round(drag.top + dy / sc)}px`;
       this.drawBoardLinks();
     });
     const end = (e) => {
@@ -411,7 +596,13 @@ export class Planner {
     };
     this.board.addEventListener('pointerup', end);
     this.board.addEventListener('pointercancel', end);
-    this.board.addEventListener('click', (e) => { const l = e.target.closest('.pl-blink'); if (l) this.editLinkNote(l.dataset.a, l.dataset.b); });
+    this.board.addEventListener('click', (e) => {
+      const l = e.target.closest('.pl-blink');
+      if (!l) return;
+      if (e.target.closest('.pl-blink-btn.del')) this.saveLinks(removePairLink(this.plan.links, l.dataset.a, l.dataset.b));
+      else if (e.target.closest('.pl-blink-btn.chain')) this.chainToPlan(l.dataset.a);
+      else this.editLinkNote(l.dataset.a, l.dataset.b);
+    });
     this.board.addEventListener('dblclick', (e) => { const c = e.target.closest('.pl-bcard'); if (c) this.add([c.dataset.id]); });
     this.board.addEventListener('contextmenu', (e) => {
       const l = e.target.closest('.pl-blink');
@@ -547,6 +738,7 @@ export class Planner {
   pickColor(t, by) {
     if (by === 'energy') return energyColor(this.energy.get(t.id));
     if (by === 'genre') return genreColor(t.genre);
+    if (by === 'dance') return danceColor(danceability(t));
     return keyColor(t.key);
   }
 
@@ -978,6 +1170,7 @@ export class Planner {
       t.bpm > 0 ? h('span.pl-chip', {}, String(Math.round(t.bpm * 10) / 10)) : null,
       t.key ? h('span.pl-chip.key', { style: { background: keyColor(t.key) } }, displayKey(t.key, this.lib.settings.keyNotation)) : null,
       e != null ? h('span.pl-chip.en', { title: tx('Energy (1 to 10)'), style: { background: energyColor(e) } }, `E${e}`) : null,
+      danceability(t) != null ? h('span.pl-chip.en', { title: tx('Danceability (0 to 100)'), style: { background: danceColor(danceability(t)) } }, `D${danceability(t)}`) : null,
       t.genre ? h('span.pl-chip.genre', {}, t.genre) : null,
     ];
   }
@@ -1003,6 +1196,8 @@ export class Planner {
       '-',
       { label: tx('Suggestions after this track'), action: () => { this.seedId = id; this.suggTab = 'next'; this.renderSugg(); } },
       (this.plan.board ?? {})[id] ? { label: tx('Take off the board'), action: () => this.boardRemove(id) } : { label: tx('Put on the board'), action: () => this.boardAdd([id]) },
+      linkChain(this.plan.links, id).length > 1 ? { label: tx`Put its chain in the plan (${linkChain(this.plan.links, id).length} tracks)`, action: () => this.chainToPlan(id) } : null,
+      linkChain(this.plan.links, id).length > 1 ? { label: tx('Make a new plan from its chain'), action: () => this.chainToPlan(id, { newPlan: true }) } : null,
     ]);
   }
 
@@ -1027,6 +1222,7 @@ export class Planner {
     this.drawCurve();
     this.renderSugg();
     this.renderPlBox();
+    if (this.cfg.view === 'grid') this.renderGrid();
   }
 
   renderList(tracks) {
