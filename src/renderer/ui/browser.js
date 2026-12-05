@@ -253,6 +253,7 @@ export class Browser {
       const linked = linkedLists(lib.settings.playlistLinks, n.id);
       const row = movable(item(n.id, h('span', {}, icon('playlist'), n.name,
         linked.length ? h('span.plink-mark', { title: tx`Linked to ${linked.map((l) => l.name || l.src).join(', ')}: its downloads land here too` }, '🔗') : '',
+        n.mix ? h('span.aimix-mark', { title: tx('AI set: Automix on this playlist replays Gemini\'s transitions') }, '✦') : '',
         h('span.dim.count-badge', {}, `${n.trackIds.length}`)), 'playlist', pad), n);
       row.addEventListener('contextmenu', (e) => this.nodeMenu(e, n));
       return [row];
@@ -322,6 +323,10 @@ export class Browser {
           lib.addToPlaylist(p.id, lib.rowsFor(n.id).map((r) => r.track.id));
         } },
         '-'] : [
+        ...(n.mix ? [
+          { label: tx('Play this AI set (Automix)'), action: () => { this.select(n.id); this.app.playSavedSet(n); } },
+          { label: tx('Forget its AI transitions'), action: () => { delete n.mix; lib.emit('playlists'); } },
+          '-'] : []),
         { label: tx('Analyze tracks'), action: () => this.app.analyzeTracks(n.trackIds) },
         { label: tx('Export as M3U8…'), action: () => this.app.exportM3u(n) },
         '-']),
