@@ -1,7 +1,7 @@
 // Preferences > Appearance: theme, accent colour, interface size, top bar style.
 import { tx } from '../../shared/i18n.js';
 import { h } from './dom.js';
-import { THEMES, ACCENTS, UI_SCALES, themeVars } from '../themes.js';
+import { THEMES, ACCENTS, UI_SCALES, themeVars, animMode } from '../themes.js';
 
 /** @param {object} library @param {(key: string, value: any) => void} apply */
 export function appearanceSection(library, apply) {
@@ -45,5 +45,12 @@ export function appearanceSection(library, apply) {
     h('h4', {}, tx('Layout')),
     h('div.form-grid', {},
       h('label', {}, tx('Interface size')), sel('uiScale', UI_SCALES, Number),
-      h('label', {}, tx('Top bar')), sel('topbarLabels', [['full', tx('Icons and names')], ['icons', tx('Icons only (more room)')]])));
+      h('label', {}, tx('Top bar')), sel('topbarLabels', [['full', tx('Icons and names')], ['icons', tx('Icons only (more room)')]])),
+    h('h4', {}, tx('Animations')),
+    h('div.form-grid', {},
+      h('label', {}, tx('Animations')), h('div', {},
+        h('select.anim-sel', { onchange: (e) => apply('animations', e.target.value) },
+          [['full', tx('Full: launch intro, lights that breathe')], ['light', tx('Light: only short moves when things open')], ['off', tx('Off: everything still')]]
+            .map(([v, l]) => h('option', { value: v, selected: animMode(s()) === v }, l))),
+        h('small.hint', {}, tx('Smooth moves for menus, windows, the planner… They never touch the sound or the waveforms.')))));
 }
