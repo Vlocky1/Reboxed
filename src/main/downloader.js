@@ -48,6 +48,17 @@ export function platformOf(url) {
 export const SEARCH = { youtube: 'ytsearch', soundcloud: 'scsearch' };
 
 /** yt-dlp entry -> what the UI shows. SoundCloud ids get an "sc:" prefix (they are numbers). */
+/**
+ * A readable name from a SoundCloud address while the real one is unknown:
+ * soundcloud.com/monstercat/vncnt-i-can-not-wait-2 -> "Vncnt I Can Not Wait" by "monstercat".
+ */
+export function nameFromScUrl(url, id) {
+  const m = /soundcloud\.com\/([^/?#]+)\/([^/?#]+)/.exec(url ?? '');
+  if (!m || /^api/i.test(url.replace(/^https?:\/\//, '')) || m[1] === 'tracks') return { title: `SoundCloud ${id}`, channel: '' };
+  const words = decodeURIComponent(m[2]).replace(/-\d+$/, '').split(/[-_]+/).filter(Boolean);
+  return { title: words.map((w) => w[0].toUpperCase() + w.slice(1)).join(' ') || `SoundCloud ${id}`, channel: m[1] };
+}
+
 export function toItem(e) {
   if (!e?.id) return null;
   const thumbs = e.thumbnails ?? [];
@@ -57,12 +68,15 @@ export function toItem(e) {
   if (!url && sc) url = e.url;
   if (!url) url = e.ie_key === 'Youtube' || /^[\w-]{11}$/.test(e.id) ? `https://www.youtube.com/watch?v=${e.id}` : e.url;
   const big = thumbs.find((t) => t.id === 't500x500') ?? thumbs[thumbs.length - 1];
+  // SoundCloud playlists list their tracks without names: a name from the address until fillNames reads them
+  const guess = sc && !e.title ? nameFromScUrl(url, e.id) : null;
   return {
     id: sc ? `sc:${e.id}` : e.id,
     platform: sc ? 'soundcloud' : 'youtube',
     url,
-    title: e.title ?? e.id,
-    channel: e.channel ?? e.uploader ?? '',
+    title: e.title ?? guess?.title ?? e.id,
+    channel: e.channel ?? e.uploader ?? guess?.channel ?? '',
+    ...(guess ? { untitled: true } : {}),
     channelUrl: e.channel_url ?? e.uploader_url ?? '',
     duration: e.duration ?? 0,
     timestamp: e.timestamp ?? e.release_timestamp ?? date,
@@ -173,7 +187,45 @@ export class Downloader {
     if (!platformOf(url)) throw new Error('Not a YouTube or SoundCloud link');
     const d = await this.json(url.trim(), ['--playlist-end', '200']);
     const name = String(d.title ?? d.playlist_title ?? '').replace(/ - (Videos|Home|Tracks)$/, '') || 'Playlist';
-    return { name, kind: d._type === 'playlist' ? 'playlist' : 'track', items: await this.resolveItems(d) };
+    const items = await this.fillNames(await this.resolveItems(d), (done, total) => this.send('dl:progress', '__names', { done, total }));
+    return { name, kind: d._type === 'playlist' ? 'playlist' : 'track', items };
+  }
+
+  /**
+   * Tracks listed without their name (SoundCloud playlists give only ids): read their title, artist,
+   * duration and cover, 10 tracks per yt-dlp call, 4 calls at once. A track that cannot be read
+   * (removed, private) keeps the name taken from its address.
+   */
+  async fillNames(items, onProgress = () => {}) {
+    const todo = items.filter((it) => it.untitled);
+    if (!todo.length) return items;
+    const { exe, args } = await this.base();
+    const read = new Map();
+    const batches = [];
+    // small lists too use the 4 calls at once (2 tracks per call at least, 10 at most)
+    const size = Math.max(2, Math.min(10, Math.ceil(todo.length / 4)));
+    for (let i = 0; i < todo.length; i += size) batches.push(todo.slice(i, i + size));
+    let done = 0;
+    onProgress(0, todo.length);
+    const worker = async () => {
+      while (batches.length) {
+        const batch = batches.shift();
+        const r = await this.exec(exe, ['-j', '--skip-download', '--no-playlist', '--ignore-errors', ...args, ...batch.map((it) => it.url)]).catch(() => null);
+        for (const line of (r?.out ?? '').split(/\r?\n/)) {
+          if (!line.trim()) continue;
+          try { const it = toItem(JSON.parse(line)); if (it) read.set(it.id, it); } catch { /* a broken line: that track keeps its guessed name */ }
+        }
+        done += batch.length;
+        onProgress(done, todo.length);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, batches.length) }, worker));
+    return items.map((it) => {
+      const got = it.untitled && read.get(it.id);
+      if (!got) return it;
+      const { untitled, ...rest } = it;
+      return { ...rest, ...got, url: got.url || it.url, playlist: false };
+    });
   }
 
   async resolveItems(d) {
