@@ -193,6 +193,8 @@ export class DownloadCenter {
   cancel(key) { window.rb.dl.cancel(key); }
 
   onProgress(key, p) {
+    // a SoundCloud playlist: the names of its tracks are being read
+    if (key === '__names') { if (p.done < p.total) this.flash(tx`Reading the track names… ${p.done}/${p.total}`, false); return; }
     const job = this.jobs.get(key);
     if (!job) return;
     Object.assign(job, p);

@@ -163,3 +163,30 @@ export function parseAutomixPlan(text, tracks, { keepOrder = false, beats = 16, 
   }
   return { order, transitions, understood: !!data };
 }
+
+// ---- saved AI sets: a playlist keeps Gemini's transitions to replay them later ----------------------
+
+/** Plain object of a plan (Map "fromId>toId" -> transition), for a playlist saved with the library. */
+export function mixToJson(plan) {
+  const out = {};
+  for (const [k, v] of plan ?? []) {
+    if (!v) continue;
+    out[k] = { outAt: v.outAt ?? null, inAt: v.inAt ?? null, beats: v.beats ?? null, style: v.style ?? null, ...(v.why ? { why: String(v.why).slice(0, 200) } : {}) };
+  }
+  return out;
+}
+
+/** The plan back from a playlist's saved mix (null when there is none). */
+export function mixFromJson(mix) {
+  const t = mix?.transitions;
+  if (!t || typeof t !== 'object') return null;
+  const m = new Map(Object.entries(t).filter(([k, v]) => /^[^>]+>[^>]+$/.test(k) && v && typeof v === 'object'));
+  return m.size ? m : null;
+}
+
+/** How many consecutive pairs of the list still have their saved transition (the list may have been reordered). */
+export function mixCoverage(ids, plan) {
+  let n = 0;
+  for (let i = 0; i + 1 < ids.length; i++) if (plan?.has(`${ids[i]}>${ids[i + 1]}`)) n++;
+  return { kept: n, pairs: Math.max(0, ids.length - 1) };
+}

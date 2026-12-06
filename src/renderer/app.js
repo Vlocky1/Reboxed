@@ -27,7 +27,7 @@ import { PadSurface } from './controller/launchpad.js';
 import { PadSamplerView } from './ui/pad-sampler-view.js';
 import { openManual } from './ui/manual.js';
 import { Automix } from './automix.js';
-import { automixPrompt, parseAutomixPlan } from '../shared/automix-ai.js';
+import { automixPrompt, parseAutomixPlan, mixToJson, mixFromJson, mixCoverage } from '../shared/automix-ai.js';
 import { DrumSwap } from './audio/groove.js';
 import { BeatFxUnit, PAD_FX, BEAT_FX } from './audio/fx.js';
 import { encodeWav } from '../shared/wav.js';
@@ -36,7 +36,7 @@ import { createCues } from '../shared/autocues.js';
 import { transposeKey } from '../shared/keys.js';
 import { RELEASE_FX } from './audio/deck.js';
 import { STEM_ENGINES, ENGINE_NAMES, pickEngine } from '../shared/stem-engines.js';
-import { h, toast, fmtTime, contextMenu, closeMenu, modal, openWiki } from './ui/dom.js';
+import { h, toast, fmtTime, contextMenu, closeMenu, modal, openWiki, promptText } from './ui/dom.js';
 import { icon } from './ui/icons.js';
 import { exportRekordboxXml, importRekordboxXml } from '../shared/rekordbox-xml.js';
 import { openRekordboxImport } from './ui/rekordbox-import.js';
@@ -1353,10 +1353,14 @@ class App {
           const rows = this.browser.rows;
           if (!rows.length) { toast(tx('The current list is empty')); return; }
           const from = Math.max(0, this.browser.anchor ?? 0);
+          // a playlist saved from an AI set replays Gemini's transitions
+          const node = this.library.findNode(this.browser.source)?.node;
+          if (node?.type === 'playlist' && mixFromJson(node.mix)) { this.playSavedSet(node, from); return; }
           a.start(rows.map((x) => x.track.id), from);
         } },
       a.active ? null : { label: tx('Start AI Automix'), action: () => this.startAiAutomix() },
       a.active ? null : { label: tx('AI Automix: keep the list order'), checked: !!a.settings.aiKeepOrder, action: () => save({ aiKeepOrder: !a.settings.aiKeepOrder }) },
+      this.lastAiSet ? { label: tx('Save the AI set as a playlist…'), action: () => this.saveAiSet() } : null,
       '-',
       { label: tx('Crossfade length'), submenu: [4, 8, 16, 32].map((b) => ({ label: `${b} beats`, checked: a.settings.mixBeats === b, action: () => save({ mixBeats: b }) })) },
       { label: tx('Repeat'), checked: a.settings.repeat, action: () => save({ repeat: !a.settings.repeat }) },
@@ -1401,8 +1405,41 @@ class App {
     const ids = plan.order.map((i) => tracks[i].id);
     const byIds = new Map([...plan.transitions].map(([k, v]) => { const [i, j] = k.split('>').map(Number); return [`${tracks[i].id}>${tracks[j].id}`, v]; }));
     await this.automix.start(ids, 0, byIds);
+    if (plan.understood) this.lastAiSet = { ids, plan: byIds };
     const first = plan.transitions.get(`${plan.order[0]}>${plan.order[1]}`);
-    toast(tx`AI Automix: ${ids.length} track(s) in the order Gemini chose${first?.why ? ` · first transition: ${first.why}` : ''}`, 8000);
+    const note = toast(tx`AI Automix: ${ids.length} track(s) in the order Gemini chose${first?.why ? ` · first transition: ${first.why}` : ''}`, 12000);
+    if (plan.understood) note.append(' ', h('button.dbtn.small', { onclick: () => { note.remove(); this.saveAiSet(); } }, tx('Save this set')));
+  }
+
+  /**
+   * Keep the last AI set as a playlist of the collection: its tracks in Gemini's order, and each
+   * transition (exit, entry, length, technique) so that the Automix replays it the same way later.
+   */
+  async saveAiSet(name = null) {
+    const set = this.lastAiSet;
+    if (!set) { toast(tx('Start an AI Automix first')); return null; }
+    const d = new Date();
+    const def = tx`AI set ${d.toLocaleDateString()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const title = name ?? await promptText(tx('Name of the playlist'), def);
+    if (!title) return null;
+    const node = this.library.createNode('playlist', title);
+    this.library.addToPlaylist(node.id, set.ids);
+    node.mix = { v: 1, created: Date.now(), transitions: mixToJson(set.plan) };
+    this.library.emit('playlists');
+    toast(tx`Playlist "${title}" saved with its ${set.ids.length - 1} transition(s): Automix on it replays them`, 5000);
+    return node;
+  }
+
+  /** Play a playlist saved from an AI set: Automix with Gemini's transitions (pairs moved since then mix as usual). */
+  async playSavedSet(node, from = 0) {
+    const ids = node.trackIds.filter((id) => this.library.get(id));
+    if (!ids.length) { toast(tx('The current list is empty')); return; }
+    const plan = mixFromJson(node.mix);
+    await this.automix.start(ids, Math.min(from, ids.length - 1), plan);
+    const { kept, pairs } = mixCoverage(ids, plan);
+    toast(kept === pairs
+      ? tx`AI set "${node.name}": ${pairs} transition(s) as Gemini planned them`
+      : tx`AI set "${node.name}": ${kept} of ${pairs} transition(s) as Gemini planned them (the others were moved: usual Automix)`, 6000);
   }
 
   refreshAutomix() {
@@ -2030,6 +2067,17 @@ async function smoke(app) {
       step('ai automix plan', app.automix.index === 1 && b.track?.id === id100 && b.playing && swapSeen && app.engine.channels.every((c) => Math.abs(c.state.eq.low) < 0.5),
         `index=${app.automix.index} swap=${swapSeen} eq=${app.engine.channels.map((c) => c.state.eq.low.toFixed(1)).join(',')}`);
       app.automix.stop(); b.pause();
+      // the AI set saved as a playlist, then replayed from it with the same transitions
+      app.lastAiSet = { ids: [id128, id100], plan };
+      const node = await app.saveAiSet('Smoke AI set');
+      const saved = app.library.findNode(node.id)?.node;
+      const mixOk = saved?.trackIds.join() === `${id128},${id100}` && saved.mix?.transitions?.[`${id128}>${id100}`]?.style === 'bass_swap';
+      await app.playSavedSet(saved);
+      const replay = app.automix.active && app.automix.plan?.get(`${id128}>${id100}`)?.inAt === 2 && app.automix.queue.join() === `${id128},${id100}`;
+      const mark = !!app.browser.el.querySelector(`.tree-item[data-id="${node.id}"] .aimix-mark`);
+      app.automix.stop(); app.engine.decks.forEach((dk) => dk.pause());
+      app.library.deleteNode(node.id); app.lastAiSet = null;
+      step('ai set saved as a playlist and replayed', mixOk && replay && mark, `saved ${mixOk} · replayed with its plan ${replay} · ✦ in the tree ${mark}`);
     }
     // On-screen jog dragged with the mouse: two quick turns move the play head by exactly two turns (3.6 s)
     {
