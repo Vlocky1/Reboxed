@@ -1506,3 +1506,4 @@ body.intro-reveal :is(.browser, .planner, .sampler, .pads) { animation: rb-rise 
 .deck { background: linear-gradient(180deg, color-mix(in srgb, var(--deck) 7%, var(--panel)) 0%, var(--panel) 38%); }
 .deck-num { box-shadow: 0 0 14px color-mix(in srgb, var(--deck) 55%, transparent); }
 .deck:has(.transport.play.on) .deck-num { box-shadow: 0 0 20px color-mix(in srgb, var(--deck) 85%, transparent); }
+.aimix-mark { margin-left: 5px; color: var(--accent-2); font-size: 11px; text-shadow: 0 0 6px color-mix(in srgb, var(--accent) 60%, transparent); }
