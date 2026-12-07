@@ -12,6 +12,7 @@ import { matchLostDownloads } from '../../shared/dl-recover.js';
 import { CollectionIndex } from '../../shared/in-collection.js';
 import { followEntry, newTracks, markListSeen } from '../../shared/followed-lists.js';
 import { addToLinked, linkButton, openLinkFromList } from './playlist-links.js';
+import { SOURCE_FOLDERS, listPlaylist, tidySourceLists } from '../../shared/source-folders.js';
 
 const FORMAT_NAMES = { m4a: 'M4A', mp3: 'MP3 320', flac: 'FLAC', wav: 'WAV' };
 const PLATFORMS = { youtube: 'YouTube', soundcloud: 'SoundCloud', spotify: 'Spotify', deezer: 'Deezer' };
@@ -82,6 +83,8 @@ export class DownloadCenter {
     this.newCount = 0;
     this.listeners = new Set();
     window.rb.dl.onProgress((key, p) => this.onProgress(key, p));
+    // lists downloaded before the Spotify / Deezer / SoundCloud folders existed go into them
+    try { tidySourceLists(app.library); } catch (err) { console.warn('source folders', err); }
   }
 
   get cfg() { return { ...DEFAULT_SETTINGS.downloads, ...(this.app.library.settings.downloads ?? {}) }; }
@@ -167,12 +170,11 @@ export class DownloadCenter {
     return h(own.sure ? 'span.dlc-owned' : 'span.dlc-owned.maybe', { title: this.ownedLabel(own, duration) }, own.sure ? tx('✓ In collection') : tx('≈ Maybe in collection'));
   }
 
-  /** A track into the playlist named after a list (created on first use). */
+  /** A track into the playlist named after a list (created on first use, in the folder of its source: Spotify, Deezer, SoundCloud). */
   addToNamed(id, addTo) {
     if (!id || !addTo) return;
     const lib = this.app.library;
-    let pl = lib.playlists.find((n) => n.src === addTo.src);
-    if (!pl) { pl = lib.createNode('playlist', addTo.name); pl.src = addTo.src; }
+    const pl = listPlaylist(lib, addTo);
     if (!pl.trackIds.includes(id)) lib.addToPlaylist(pl.id, [id]);
   }
 
@@ -595,7 +597,7 @@ export class DownloadCenter {
       parts.push(...this.myPlaylistsView());
     } else if (catalog && this.sp && (this.sp.platform ?? 'spotify') === p && !this.sp.search) {
       // a list read from a link (playlist, album, artist page)
-      parts.push(h('div.dlc-bar.dlc-filters', {}, check('addToPlaylist', tx('Add to a playlist named after it'))));
+      parts.push(h('div.dlc-bar.dlc-filters', {}, check('addToPlaylist', tx`Add to a playlist named after it, in the "${SOURCE_FOLDERS[p]}" folder`)));
       parts.push(...this.catalogView(this.sp));
     } else if (catalog && this.sp && (this.sp.platform ?? 'spotify') === p && this.sp.search) {
       parts.push(h('p.dim', {}, tx`The audio is found on YouTube and saved with ${PLATFORMS[p]}'s title, artist and cover.`));
@@ -606,8 +608,10 @@ export class DownloadCenter {
       const owned = pending.map((it) => [it, this.ownedUpload(it)]).filter(([, o]) => o?.sure);
       const left = pending.filter((it) => !owned.some(([x]) => x === it));
       if (L.items.length > 1) {
-        const addTo = () => (opts.addToPlaylist ? { name: L.name, src: `${p}:${L.url}` } : null);
-        parts.push(h('div.dlc-bar.dlc-filters', {}, check('addToPlaylist', tx('Add to a playlist named after it'))));
+        // YouTube lists only go to the collection; SoundCloud lists also get a playlist in the "SoundCloud" folder
+        const addTo = () => (opts.addToPlaylist && SOURCE_FOLDERS[p] ? { name: L.name, src: `${p}:${L.url}` } : null);
+        if (SOURCE_FOLDERS[p]) parts.push(h('div.dlc-bar.dlc-filters', {}, check('addToPlaylist', tx`Add to a playlist named after it, in the "${SOURCE_FOLDERS[p]}" folder`)));
+        else parts.push(h('p.dim', {}, tx('YouTube downloads go to the collection only.')));
         parts.push(h('div.dlc-bar', {}, h('b', {}, L.name),
           h('span.dim', {}, tx` ${L.items.length} tracks${owned.length ? tx` · ${owned.length} already in your collection (skipped)` : ''}`), h('span.spacer'),
           left.length ? h('button.dbtn.dlc-primary', {

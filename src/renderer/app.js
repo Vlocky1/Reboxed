@@ -4076,6 +4076,19 @@ async function smoke(app) {
       step('Spotify playlist: each track found on YouTube (or not), listed in the download window',
         dc.sp.tracks[0].match?.id === 'yt1' && dc.sp.tracks[1].status === 'none' && spRows.length === 2 && /Obsidian/.test(spRows[0]) && /Not found/.test(spRows[1]),
         spRows.join(' | '));
+      {
+        // downloaded lists: a playlist in the folder of their source; YouTube lists make none
+        const lib = app.library;
+        const tid = [...lib.tracks.keys()][0];
+        dc.addToNamed(tid, { name: 'Smoke SC list', src: 'soundcloud:smoke' });
+        dc.addToNamed(tid, { name: 'Smoke SP list', src: 'spotify:smoke-folder' });
+        const where = (src) => { const all = []; const walk = (ns, parent) => ns.forEach((n) => { if (n.src === src) all.push(parent?.name ?? '(top)'); if (n.type === 'folder') walk(n.children, n); }); walk(lib.playlists, null); return all.join(); };
+        const sc = where('soundcloud:smoke'); const spf = where('spotify:smoke-folder');
+        const inColl = !!lib.get(tid);
+        for (const src of ['soundcloud:smoke', 'spotify:smoke-folder']) { const walk = (ns) => ns.forEach((n) => { if (n.src === src) lib.deleteNode(n.id); else if (n.type === 'folder') walk(n.children); }); walk(lib.playlists); }
+        step('downloaded lists go into a SoundCloud / Spotify / Deezer folder, the tracks stay in the collection', sc === 'SoundCloud' && spf === 'Spotify' && inColl,
+          `soundcloud list in ${sc} · spotify list in ${spf} · track in the collection ${inColl}`);
+      }
       dc.sp = null;
       if (await window.rb.smokeDlTest()) {
         const r = await window.rb.spotify.playlist('https://open.spotify.com/album/4m2880jivSbbyEGAKfITCa');
