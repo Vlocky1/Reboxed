@@ -1919,4 +1919,6 @@ export const FR = {
   "AI set \"{0}\": {1} transition(s) as Gemini planned them": "Set IA « {0} » : {1} transition(s) comme Gemini les a prévues",
   "AI set \"{0}\": {1} of {2} transition(s) as Gemini planned them (the others were moved: usual Automix)": "Set IA « {0} » : {1} transition(s) sur {2} comme Gemini les a prévues (les autres ont été déplacées : Automix habituel)",
   "Reading the track names… {0}/{1}": "Lecture des noms des morceaux… {0}/{1}",
+  "YouTube downloads go to the collection only.": "Les téléchargements YouTube vont seulement dans la collection.",
+  "Add to a playlist named after it, in the \"{0}\" folder": "Ajouter à une playlist du même nom, dans le dossier « {0} »",
 };
