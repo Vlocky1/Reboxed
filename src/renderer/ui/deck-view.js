@@ -9,6 +9,7 @@ import { displayKey, transposeKey } from '../../shared/keys.js';
 import { TRACK_COLORS } from '../../shared/rekordbox-xml.js';
 import { icon } from './icons.js';
 import { mediaUrl } from '../analysis/analyzer.js';
+import { beatPulse, keyColor, keyFits } from '../../shared/look.js';
 
 const STEM_BUTTONS = [['VOCAL', 3], ['INST', 2], ['BASS', 1], ['DRUMS', 0]];
 /**
@@ -346,6 +347,14 @@ export class DeckView {
     const shifted = d.keyShift ? transposeKey(key, d.keyShift) : key;
     this.keyEl.textContent = key ? displayKey(shifted, notation) : '—';
     this.keyEl.classList.toggle('shifted', !!d.keyShift);
+    // the key in its Camelot colour (as in the browser and PLANNER); next to the master: fits or not
+    this.keyBox.style.setProperty('--key-c', key ? keyColor(shifted) : '');
+    const master = this.app.engine.masterDeck;
+    const mKey = master && master !== d && master.loaded ? (master.keyShift ? transposeKey(master.key, master.keyShift) : master.key) : '';
+    const fits = key && mKey ? keyFits(shifted, mKey) : null;
+    this.keyBox.classList.toggle('fit', fits === true);
+    this.keyBox.classList.toggle('clash', fits === false);
+    this.keyBox.title = [tx('Key: click to shift it (semitones) or sync it'), fits === null ? '' : fits ? tx("Mixes with the master deck's key") : tx("Clashes with the master deck's key")].filter(Boolean).join('\n');
     this.bpm.textContent = d.originalBpm ? d.currentBpm.toFixed(2) : '---.--';
     this.bpmSub.textContent = `${d.tempoPct >= 0 ? '+' : ''}${d.tempoPct.toFixed(2)}%`;
     this.bpmSub.title = d.originalBpm ? tx`Track BPM ${d.originalBpm.toFixed(2)}` : '';
@@ -588,5 +597,11 @@ export class DeckView {
     if (d.playing !== this.playBtn.classList.contains('on')) this.refresh();
     // Blink CUE while paused at a point other than cue (CDJ convention)
     this.cueBtn.classList.toggle('blink', d.loaded && !d.playing && Math.abs(pos - d.cuePoint) > 0.01);
+    // the deck breathes on the beat of its track (only with animations): --beat 0..1, stronger on bars
+    if (document.body.classList.contains('anim')) {
+      const { pulse, bar } = d.playing ? beatPulse(d.bg, pos) : { pulse: 0, bar: false };
+      const v = Math.round(pulse * (bar ? 1 : 0.6) * 20) / 20;
+      if (v !== this.beatV) { this.beatV = v; this.el.style.setProperty('--beat', v); }
+    } else if (this.beatV) { this.beatV = 0; this.el.style.setProperty('--beat', 0); }
   }
 }
