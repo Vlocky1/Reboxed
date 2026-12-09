@@ -1921,4 +1921,7 @@ export const FR = {
   "Reading the track names… {0}/{1}": "Lecture des noms des morceaux… {0}/{1}",
   "YouTube downloads go to the collection only.": "Les téléchargements YouTube vont seulement dans la collection.",
   "Add to a playlist named after it, in the \"{0}\" folder": "Ajouter à une playlist du même nom, dans le dossier « {0} »",
+  "Mixes with the master deck's key": "Se mixe avec la tonalité du deck master",
+  "Clashes with the master deck's key": "Ne va pas avec la tonalité du deck master",
+  "Within reach of the master deck's tempo": "Atteignable depuis le tempo du deck master",
 };

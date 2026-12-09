@@ -2,10 +2,12 @@
 import { errText, lang, tx } from '../../shared/i18n.js';
 import { h, fmtTime, contextMenu, modal, promptText, confirmDialog, toast } from './dom.js';
 import { IndexedTrack, compileQuery, SEARCH_FIELDS, SearchController, compileTrackFilter, BPM_RANGE_PERCENTS } from '../../search/index.js';
-import { displayKey, compatibleKeys } from '../../shared/keys.js';
+import { displayKey, compatibleKeys, transposeKey } from '../../shared/keys.js';
 import { TRACK_COLORS } from '../../shared/rekordbox-xml.js';
 import { findRelated } from '../../shared/related.js';
 import { danceability } from '../../shared/planner.js';
+import { bpmFits, danceColor, keyColor, keyFits, SOURCE_COLORS } from '../../shared/look.js';
+import { sourceOf } from '../../shared/source-folders.js';
 import { suggestNext, aiPrompt, parseAiAnswer, MOODS } from '../../shared/suggest-ai.js';
 import { icon } from './icons.js';
 import { mediaUrl } from '../analysis/analyzer.js';
@@ -241,6 +243,8 @@ export class Browser {
       const pad = { style: { paddingLeft: `${10 + depth * 14}px` } };
       if (n.type === 'folder') {
         const row = movable(item(n.id, h('span', {}, h('span.twisty', { onclick: (e) => { e.stopPropagation(); lib.toggleFolder(n.id); } }, n.open ? '▾' : '▸'), icon('folder'), n.name), 'folder', pad), n);
+        const fsrc = /^folder:(\w+)$/.exec(n.src ?? '')?.[1];
+        if (SOURCE_COLORS[fsrc]) { row.classList.add('src-tint'); row.style.setProperty('--src-c', SOURCE_COLORS[fsrc]); }
         row.addEventListener('contextmenu', (e) => this.nodeMenu(e, n));
         row.onclick = () => lib.toggleFolder(n.id);
         return [row, ...(n.open ? nodes(n.children, depth + 1) : [])];
@@ -255,6 +259,8 @@ export class Browser {
         linked.length ? h('span.plink-mark', { title: tx`Linked to ${linked.map((l) => l.name || l.src).join(', ')}: its downloads land here too` }, '🔗') : '',
         n.mix ? h('span.aimix-mark', { title: tx('AI set: Automix on this playlist replays Gemini\'s transitions') }, '✦') : '',
         h('span.dim.count-badge', {}, `${n.trackIds.length}`)), 'playlist', pad), n);
+      const psrc = sourceOf(n.src);
+      if (psrc) { row.classList.add('src-tint'); row.style.setProperty('--src-c', SOURCE_COLORS[psrc]); }
       row.addEventListener('contextmenu', (e) => this.nodeMenu(e, n));
       return [row];
     });
@@ -446,7 +452,7 @@ export class Browser {
           .map(([v, l]) => h('option', { value: v, selected: s.relatedSeed === v }, l)));
       const moodSel = h('select', { title: tx('Where the set goes next'), onchange: (e) => { this.aiResult = null; set({ suggestMood: e.target.value }); } },
         Object.entries(MOODS).map(([v, l]) => h('option', { value: v, selected: (s.suggestMood ?? 'keep') === v }, l)));
-      this.aiBtn = h('button.dbtn.small', { title: tx('Ask Gemini to re-rank the best matches and name tracks to discover (titles, artists, BPM and keys only are sent)'), onclick: () => this.askAi() }, '✦ ASK GEMINI');
+      this.aiBtn = h('button.dbtn.small.ai-btn', { title: tx('Ask Gemini to re-rank the best matches and name tracks to discover (titles, artists, BPM and keys only are sent)'), onclick: () => this.askAi() }, '✦ ASK GEMINI');
       this.aiStatus = h('span.dim');
       this.whyEl = h('div.suggest-why');
       this.discoverEl = h('div.suggest-discover');
@@ -741,6 +747,13 @@ export class Browser {
     this.spacer.style.height = `${this.rows.length * ROW_H}px`;
     this.spacer.style.width = 'var(--total)';
     const loaded = new Set(this.app.engine.decks.filter((d) => d.track).map((d) => d.track.id));
+    // which deck holds a track (its colour on the row), and what fits the master deck (key, tempo)
+    // a track on several decks takes the colour of the one playing it, else the first
+    const onDeck = new Map();
+    for (const d of this.app.engine.decks) if (d.track && (!onDeck.has(d.track.id) || (d.playing && !this.app.engine.decks[onDeck.get(d.track.id)].playing))) onDeck.set(d.track.id, d.index);
+    const master = this.app.engine.masterDeck?.loaded ? this.app.engine.masterDeck : null;
+    const mKey = master ? (master.keyShift ? transposeKey(master.key, master.keyShift) : master.key) : '';
+    const mBpm = master?.currentBpm || 0;
     const played = this.lib.playedToday();
     const settings = this.lib.settings;
     const frag = [];
@@ -750,6 +763,7 @@ export class Browser {
       const row = h(`div.tr${this.selected.has(r.key) ? '.sel' : ''}${loaded.has(t.id) ? '.loaded' : ''}${played.has(t.id) ? '.played' : ''}${t.missing ? '.missing' : ''}`, {
         style: { top: `${i * ROW_H}px`, width: 'var(--total)' }, draggable: true, dataset: { i },
       });
+      if (onDeck.has(t.id)) row.style.setProperty('--row-deck', `var(--d${onDeck.get(t.id) + 1})`);
       for (const c of this.columns) {
         const def = COLUMNS[c];
         const cell = h(`div.td.c-${c}${def.num ? '.num' : ''}`, { style: { width: `var(--w-${c})` } });
@@ -774,8 +788,19 @@ export class Browser {
           if (!t.analyzed) cell.prepend(h('span.unanalyzed', { title: tx('Not analyzed') }, '● '));
           if (played.has(t.id)) cell.prepend(h('span.played-mark', { title: tx('Already played today') }, '✓ '));
         }
-        else cell.textContent = def.get(r, settings) ?? '';
-        if (c === 'key' && t.key) cell.classList.add('keycell');
+        else if (c === 'key' && t.key) {
+          const fit = master && master.track?.id !== t.id && keyFits(t.key, mKey);
+          cell.classList.add('keycell');
+          cell.append(h(`span.keypill${fit ? '.fit' : ''}`, { style: { '--key-c': keyColor(t.key) }, title: fit ? tx("Mixes with the master deck's key") : '' }, def.get(r, settings) ?? ''));
+        }
+        else if (c === 'danceability' && danceability(t) != null) {
+          const v = danceability(t);
+          cell.append(h('span.dancebar', { style: { '--dance-c': danceColor(v), '--dance': `${v}%` } }), h('span', {}, String(v)));
+        }
+        else {
+          cell.textContent = def.get(r, settings) ?? '';
+          if (c === 'bpm' && master && master.track?.id !== t.id && bpmFits(t.bpm, mBpm)) { cell.classList.add('bpm-fit'); cell.title = tx("Within reach of the master deck's tempo"); }
+        }
         row.append(cell);
       }
       row.addEventListener('pointerdown', (e) => this.onRowDown(e, i));

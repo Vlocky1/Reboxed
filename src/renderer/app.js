@@ -132,11 +132,14 @@ class App {
       this.library.scheduleSave();
     });
     this.engine.decks.forEach((d) => d.addEventListener('change', (e) => {
+      // a track on two decks: its row takes the colour of the one playing it
+      if (e.detail === 'play' && this.engine.decks.some((o) => o !== d && o.track && o.track.id === d.track?.id)) { this.browser?.renderBody(); return; }
       if (e.detail !== 'load') return;
       if (this.browser?.seedDependent) this.browser.refreshRows(); else this.browser?.renderBody();
+      this.deckViews?.forEach((v) => { if (v.deck !== d) v.refresh(); }); // key fit with the master's new track
       this.renderGridQuick();
     }));
-    this.engine.addEventListener('master', () => { if (this.browser?.seedDependent) this.browser.refreshRows(); });
+    this.engine.addEventListener('master', () => { if (this.browser?.seedDependent) this.browser.refreshRows(); else this.browser?.renderBody(); });
     // Deck bar: [MASTER BEAT SYNC KEY SYNC] [pinned beatgrid buttons] [beatgrid menu] [deck menu].
     this.gridQuickBars = this.deckViews.map((v, i) => {
       const bar = this.gridQuickBar();
@@ -1444,7 +1447,7 @@ class App {
 
   refreshAutomix() {
     const a = this.automix;
-    this.automixBtn.classList.toggle('on', a.active);
+    this.automixBtn.classList.toggle('on', a.active); this.automixBtn.classList.toggle('ai', !!(a.active && a.plan));
     this.automixStatus.textContent = a.active ? `${a.plan ? 'AI · ' : ''}${a.mixing ? tx('mixing → ') : ''}${a.index + 1}/${a.queue.length}` : '';
   }
 
@@ -2911,6 +2914,40 @@ async function smoke(app) {
       const offCls = !document.body.classList.contains('anim') && mode(app.library.settings) === 'off';
       step('animations: launch intro, menus, toasts; off leaves everything still', fullCls && introOn && introGone && menuAnim === 'rb-pop' && toastOut && menuStill === 'none' && offCls,
         `full ${fullCls} · intro ${introOn} then gone ${introGone} · menu ${menuAnim} · toast out ${toastOut} · off: menu ${menuStill}, class ${offCls}`);
+    }
+
+    {
+      // 1.47: colour with meaning, motion with the music: a playing deck pulses on its beat (only with
+      // animations), its key has its Camelot colour, its row in the list takes the deck colour
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const { applyTheme: apply } = await import('./themes.js');
+      const root = document.documentElement;
+      const track = app.library.all().find((t) => t.analyzed && t.key) ?? app.library.all().find((t) => t.analyzed);
+      const d = app.engine.decks[0];
+      await app.loadTrack(0, track.id);
+      app.engine.setMasterDeck(0);
+      root.dataset.animForce = 'full'; apply(app.library.settings);
+      d.play();
+      const seen = [];
+      for (let i = 0; i < 40; i++) { await wait(30); seen.push(Number(app.deckViews[0].el.style.getPropertyValue('--beat') || 0)); }
+      const pulses = Math.max(...seen) >= 0.5 && Math.min(...seen) <= 0.2;
+      await window.rb.smokeShot('beat-pulse');
+      const keyC = app.deckViews[0].keyBox.style.getPropertyValue('--key-c');
+      const cols = app.library.settings.columns;
+      if (!cols.includes('key')) app.library.setSetting('columns', [...cols, 'key']);
+      app.browser.query.text = ''; app.browser.select('collection');
+      await wait(100);
+      const row = [...document.querySelectorAll('.tr.loaded')].find((r) => r.querySelector('.c-title')?.textContent.endsWith(track.title));
+      const rowDeck = row?.style.getPropertyValue('--row-deck');
+      const pills = document.querySelectorAll('.keypill').length;
+      root.dataset.animForce = 'off'; apply(app.library.settings);
+      await wait(120);
+      const still = Number(app.deckViews[0].el.style.getPropertyValue('--beat') || 0) === 0;
+      d.pause();
+      d.unload();
+      step('look: the deck pulses on its beat, keys in their colour, rows in their deck colour; off keeps it still',
+        pulses && (!track.key || /hsl/.test(keyC)) && rowDeck === 'var(--d1)' && (!track.key || pills > 0) && still,
+        `beat ${Math.min(...seen)}..${Math.max(...seen)} · key ${keyC || '-'} · row ${rowDeck} · ${pills} key pills · still when off ${still}`);
     }
 
     // ---- Keyboard: rebind a key in Preferences, then use it; AZERTY preset; pinned close button ----
