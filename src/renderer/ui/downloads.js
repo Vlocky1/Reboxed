@@ -62,6 +62,10 @@ export function platformOf(url) {
   return null;
 }
 const ACTIVE = new Set(['queued', 'starting', 'downloading', 'converting']);
+/** A pasted list downloads by itself up to this many tracks; a longer one waits for "Download all". */
+export const AUTO_MAX = 100;
+/** A pasted link: something to read (and download), not words to search. */
+const isLink = (v) => /^https?:\/\/|^spotify:/i.test(v ?? '');
 
 const ago = (ts) => {
   if (!ts) return '';
@@ -189,7 +193,7 @@ export class DownloadCenter {
         .then((file) => this.finished(item, file), () => { /* state already reported through progress */ })
         .catch((err) => this.notAdded(item, err.message));
     }
-    this.changed(this.tab === 'queue');
+    this.changed();
   }
 
   cancel(key) { window.rb.dl.cancel(key); }
@@ -217,6 +221,8 @@ export class DownloadCenter {
     if (!file) { this.notAdded(item, tx('no file came back from the download')); return; }
     await this.app.importPaths([file]);
     if (!this.app.library.idForPath(file)) { this.notAdded(item, tx`cannot read ${file}`); return; }
+    const job = this.jobs.get(item.id);
+    if (job) job.file = file;
     this.afterImport(item, file);
     toast(tx`Downloaded: ${item.title}`);
     this.changed();
@@ -454,14 +460,17 @@ export class DownloadCenter {
    * 'spotify' (the Spotify source, with its last list), 'feeds', 'queue'.
    */
   open(tab = 'search') {
-    const view = tab === 'feeds' || tab === 'queue' ? tab : 'source';
+    if (tab === 'queue') this.queueOpen = true;
+    const view = tab === 'feeds' ? tab : 'source';
     if (tab === 'spotify') this.source = 'spotify';
     if (tab === 'link' && this.link) { this.source = platformOf(this.link) ?? this.source; this.pendingLink = this.link; this.link = null; }
     if (this.overlay) { this.showTab(view); return; }
     this.sourceBtns = new Map(Object.entries(PLATFORMS).map(([id, label]) => [id, h('button.dlc-source', { dataset: { platform: id }, title: SOURCE_HINT[id], onclick: () => this.setSource(id) },
       h('span.dlc-logo', { innerHTML: LOGOS[id] }), h('span', {}, label))]));
-    this.tabBtns = new Map([['feeds', tx('New releases')], ['queue', tx('Queue')]].map(([id, label]) => [id, h('button.seg-btn', { onclick: () => this.showTab(id) }, label)]));
+    this.tabBtns = new Map([['feeds', tx('New releases')]].map(([id, label]) => [id, h('button.seg-btn', { onclick: () => this.showTab(id) }, label)]));
     this.body = h('div.dlc-body');
+    this.queueEl = h('div.dlq');
+    this.qRows = new Map();
     this.toolsLine = h('div.dlc-tools');
     const folderEl = h('span.dlc-folder');
     const summary = async () => { const f = await this.folder(); folderEl.textContent = `${FORMAT_NAMES[this.cfg.format] ?? this.cfg.format} → ${f}`; folderEl.title = f; };
@@ -469,12 +478,12 @@ export class DownloadCenter {
     const footer = h('div.dlc-footer', {},
       h('label', {}, tx('Saving as ')), folderEl,
       h('button.dbtn.small', { onclick: async () => { await this.app.openSettings('downloads'); summary(); } }, tx('Quality & folder…')));
-    const close = () => { this.overlay.remove(); this.overlay = null; this.listeners.delete(this.rerender); };
+    const close = () => { this.overlay.remove(); this.overlay = null; this.queueEl = null; this.listeners.delete(this.rerender); };
     this.overlay = h('div.overlay', { onpointerdown: (e) => { if (e.target === this.overlay) close(); } },
       h('div.dialog.dlc', { role: 'dialog' },
         h('h2', {}, icon('download'), tx(' Download tracks'), h('button.dlc-x', { title: tx('Close (downloads continue)'), onclick: close }, '✕')),
         h('div.dlc-tabs', {}, h('div.dlc-sources', {}, [...this.sourceBtns.values()]), h('span.spacer'), h('div.seg', {}, [...this.tabBtns.values()])),
-        this.toolsLine, this.body, footer,
+        this.toolsLine, this.body, this.queueEl, footer,
         h('p.dlc-legal', {}, tx('Only download music you have the right to use (free downloads, your own or licensed releases). '),
           tx('Spotify and Deezer give the track lists; the audio of each track comes from YouTube. Uses yt-dlp, ffmpeg and deno (installed from here, or already on this computer).'))));
     this.overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); e.stopPropagation(); });
@@ -507,12 +516,11 @@ export class DownloadCenter {
   /** soft: progress update only (keep inputs and scroll). */
   renderTab(soft) {
     if (!this.overlay) return;
-    this.tabBtns.get('queue').textContent = tx`Queue${this.activeCount() ? ` (${this.activeCount()})` : ''}`;
     this.tabBtns.get('feeds').textContent = tx`New releases${this.newCount ? ` (${this.newCount})` : ''}`;
+    this.renderQueueDock();
     if (soft) { this.rows?.forEach((update) => update()); return; }
     const scroll = this.body.scrollTop;
     if (this.tab === 'feeds') this.renderFeeds();
-    else if (this.tab === 'queue') this.renderQueue();
     else this.renderSource();
     this.body.scrollTop = scroll;
   }
@@ -567,21 +575,35 @@ export class DownloadCenter {
     this.sourceBtns?.forEach((b, k) => b.classList.toggle('on', k === p));
     const catalog = p === 'spotify' || p === 'deezer';
     const input = h('input.text', { placeholder: PLACEHOLDER[p], value: this.queries?.[p] ?? '', spellcheck: false });
-    const go = async () => {
+    // auto: a pasted link downloads each track as soon as it is found (the box under the field)
+    const go = async ({ auto = false } = {}) => {
       const v = input.value.trim();
       if (!v) return;
       (this.queries ??= {})[p] = v;
       const lp = platformOf(v);
-      if (/^https?:\/\/|^spotify:/i.test(v) && !lp) { this.flash(tx('This link is not from YouTube, SoundCloud, Spotify or Deezer')); return; }
-      if (lp) { if (lp !== p) { (this.queries ??= {})[lp] = v; this.setSource(lp, false); } await this.readLink(v); return; }
+      if (isLink(v) && !lp) { this.flash(tx('This link is not from YouTube, SoundCloud, Spotify or Deezer')); return; }
+      if (lp) { if (lp !== p) { (this.queries ??= {})[lp] = v; this.setSource(lp, false); } await this.readLink(v, { auto }); return; }
       await this.search(v);
     };
+    const autoOn = () => this.cfg.pasteDownloads !== false;
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
-    const bar = h('div.dlc-bar', {}, h('span.dlc-logo.small', { innerHTML: LOGOS[p] }), input, h('button.dbtn.dlc-primary', { onclick: go }, icon('search'), ' Go'));
+    // Ctrl+V of a link in the field: read it at once (and download when the box is ticked)
+    input.addEventListener('paste', () => setTimeout(() => { if (isLink(input.value.trim())) go({ auto: autoOn() }); }));
+    const paste = async () => {
+      const text = String((await this.clipText().catch(() => '')) ?? '').trim();
+      if (!text) { this.flash(tx('Nothing to paste: copy a link first')); return; }
+      input.value = text;
+      go({ auto: isLink(text) && autoOn() });
+    };
+    const bar = h('div.dlc-bar', {}, h('span.dlc-logo.small', { innerHTML: LOGOS[p] }), input,
+      h('button.dbtn.dlc-paste', { title: tx('Paste the copied link (it is read at once)'), onclick: paste }, icon('paste'), tx(' Paste')),
+      h('button.dbtn.dlc-primary', { onclick: () => go() }, icon('search'), ' Go'));
+    const autoBox = h('label.dlc-check.dlc-auto', { title: tx`A pasted link downloads its tracks as soon as they are found (lists up to ${AUTO_MAX} tracks; a longer one waits for "Download all")` },
+      h('input', { type: 'checkbox', checked: autoOn(), onchange: (e) => this.save({ pasteDownloads: e.target.checked }) }), tx(' Download as soon as found when I paste a link'));
     const opts = this.listOpts ??= { addToPlaylist: true };
     const check = (key, label) => h('label.dlc-check', {}, h('input', { type: 'checkbox', checked: opts[key], onchange: (e) => { opts[key] = e.target.checked; } }), ` ${label}`);
     this.rows = [];
-    const parts = [bar];
+    const parts = [bar, autoBox];
     this.statusEl = h('p.dim');
     // Spotify: the account (whole playlists, "My playlists")
     if (p === 'spotify') {
@@ -625,7 +647,7 @@ export class DownloadCenter {
     } else {
       parts.push(h('p.dim', {}, INTRO[p]));
     }
-    parts.splice(1, 0, this.statusEl);
+    parts.splice(2, 0, this.statusEl);
     this.body.replaceChildren(h('div', {}, ...parts));
     if (this.pendingLink) { const l = this.pendingLink; this.pendingLink = null; input.value = l; go(); }
     else setTimeout(() => input.focus());
@@ -651,21 +673,40 @@ export class DownloadCenter {
   }
 
   /** A link: one track or a list (playlist, album, artist page) from any of the four sources. */
-  async readLink(url) {
+  async readLink(url, { auto = false } = {}) {
     const p = this.source;
+    const addToPlaylist = this.listOpts?.addToPlaylist !== false;
     this.flash(tx('Reading the link…'), false);
     try {
       if (p === 'spotify' || p === 'deezer') {
-        await this.readSpotify(url);
+        const sp = await this.readSpotify(url);
         this.renderTab(false);
-        this.findSpotifyOnYoutube({ download: false, addToPlaylist: this.listOpts?.addToPlaylist !== false });
+        const download = auto && sp.tracks.length <= AUTO_MAX;
+        if (auto && !download) this.flash(tx`${sp.tracks.length} tracks: too many to start by themselves, use "Download all"`, false);
+        else if (download) this.flash(tx('Each track downloads as soon as it is found on YouTube…'), false);
+        this.findSpotifyOnYoutube({ download, addToPlaylist });
       } else {
-        const r = await window.rb.dl.resolveList(url);
+        const r = await this.resolveLink(url);
         this.linkList = { platform: p, url, name: r.name, items: r.items };
         this.searchResults = null;
         this.renderTab(false);
+        if (auto) this.autoDownload(this.linkList, addToPlaylist);
       }
     } catch (err) { this.flash(cleanErr(err)); }
+  }
+
+  /** A pasted YouTube / SoundCloud link: download what it holds (not what is already in the collection). */
+  autoDownload(L, addToPlaylist = true) {
+    const p = L.platform;
+    if (L.items.length > AUTO_MAX) { this.flash(tx`${L.items.length} tracks: too many to start by themselves, use "Download all"`, false); return 0; }
+    const addTo = L.items.length > 1 && addToPlaylist && SOURCE_FOLDERS[p] ? { name: L.name, src: `${p}:${L.url}` } : null;
+    const pending = L.items.filter((it) => !this.isDone(it.id) && !(this.jobs.has(it.id) && ACTIVE.has(this.jobs.get(it.id).state)));
+    const owned = pending.map((it) => [it, this.ownedUpload(it)]).filter(([, o]) => o?.sure);
+    owned.forEach(([, o]) => this.addToNamed(o.id, addTo));
+    const left = pending.filter((it) => !owned.some(([x]) => x === it));
+    if (left.length) this.enqueue(left.map((it) => ({ ...it, addTo })));
+    this.flash(left.length ? tx`Downloading ${left.length} track(s)…` : tx('Already in your collection: nothing to download'), false);
+    return left.length;
   }
 
   // ---- Spotify / Deezer lists → YouTube ------------------------------------------------------------
@@ -678,6 +719,12 @@ export class DownloadCenter {
     this.sp = { platform, url, kind: r.kind, name: r.name, via: r.via, accountError: r.accountError ?? null, src: `${platform}:${link?.[2] ?? r.name}`, tracks: r.tracks.map((t) => ({ ...t, status: 'waiting', match: null })) };
     return this.sp;
   }
+
+  /** The copied text (replaced in tests). */
+  async clipText() { return window.rb.readClipboard?.() ?? ''; }
+
+  /** A YouTube / SoundCloud link read by yt-dlp (replaced in tests). */
+  resolveLink(url) { return window.rb.dl.resolveList(url); }
 
   /** A Spotify / Deezer list read from its link (replaced in tests). */
   catalogRead(url) { return window.rb.catalog.read(url); }
@@ -860,15 +907,62 @@ export class DownloadCenter {
       feedEl);
   }
 
-  renderQueue() {
-    const jobs = [...this.jobs.values()].reverse();
-    this.rows = [];
-    this.body.replaceChildren(jobs.length
-      ? h('div.dlc-list', {}, jobs.map((j) => {
-        const el = this.row(j.item);
-        if (j.state === 'done' && j.file) el.querySelector('.dlc-action').append(h('button.dbtn.small', { title: j.file, onclick: () => window.rb.showItem(j.file) }, tx('Show file')));
-        return el;
-      }))
-      : h('p.dim', {}, tx('No downloads yet.')));
+  // ---- the queue, always at the bottom of the window: what is downloading, at a glance --------------
+
+  renderQueueDock() {
+    const el = this.queueEl;
+    if (!el) return;
+    const jobs = [...this.jobs.values()];
+    const active = jobs.filter((j) => ACTIVE.has(j.state));
+    const running = active.filter((j) => j.state !== 'queued');
+    const waiting = active.length - running.length;
+    const done = jobs.filter((j) => j.state === 'done').length;
+    const failed = jobs.filter((j) => j.state === 'error').length;
+    const pct = active.length ? Math.round(active.reduce((a, j) => a + (j.state === 'converting' ? 100 : j.pct ?? 0), 0) / active.length) : 0;
+    const open = !!this.queueOpen && jobs.length > 0;
+    el.classList.toggle('busy', active.length > 0);
+    el.classList.toggle('open', open);
+    const summary = jobs.length
+      ? [running.length ? tx`${running.length} downloading` : '', waiting ? tx`${waiting} waiting` : '', done ? tx`${done} done` : '', failed ? tx`${failed} failed` : ''].filter(Boolean).join(' · ')
+      : tx('Empty: paste a link or pick a track above');
+    const head = h('div.dlq-head', { onclick: () => { this.queueOpen = !this.queueOpen; this.renderQueueDock(); }, title: open ? tx('Fold the queue') : tx('Show the whole queue') },
+      icon('download'), h('b', {}, tx('Queue')), h('span.dlq-sum', {}, summary),
+      active.length ? h('div.dlq-bar', { style: { '--p': `${pct}%` } }, h('span', {}, `${pct}%`)) : h('span.spacer'),
+      jobs.length ? h('span.dlq-toggle', {}, open ? '▾' : '▴') : null);
+    // folded: what is happening now (or the last one done); open: everything, newest first
+    const shown = open ? jobs.slice().reverse() : active.length ? [...running, ...active.filter((j) => j.state === 'queued')].slice(0, 3) : jobs.slice(-1);
+    const list = h('div.dlq-list', {}, ...shown.map((j) => this.queueRow(j)),
+      !open && active.length > 3 ? h('div.dlq-more', { onclick: () => { this.queueOpen = true; this.renderQueueDock(); } }, tx`+ ${active.length - 3} more`) : null);
+    const scroll = el.querySelector('.dlq-list')?.scrollTop ?? 0;
+    el.replaceChildren(head, list);
+    list.scrollTop = scroll;
   }
+
+  /** One job of the queue strip, kept between updates (its cover is not reloaded). */
+  queueRow(j) {
+    const it = j.item;
+    let r = this.qRows.get(it.id);
+    if (!r || r.job !== j) {
+      const prog = h('div.dlq-prog');
+      const act = h('div.dlq-act');
+      const name = it.meta?.title ? `${it.meta.artist ? `${it.meta.artist} – ` : ''}${it.meta.title}` : it.title;
+      r = { job: j, prog, act, el: h('div.dlq-row', {}, it.thumb ? h('img.dlq-thumb', { src: it.thumb, alt: '' }) : h('div.dlq-thumb'), h('div.dlq-name', { title: name }, name), prog, act) };
+      this.qRows.set(it.id, r);
+    }
+    const pct = j.state === 'done' || j.state === 'converting' ? 100 : Math.round(j.pct ?? 0);
+    r.el.className = `dlq-row ${j.state}`;
+    r.el.title = j.state === 'error' ? j.error ?? '' : '';
+    r.prog.style.setProperty('--p', `${pct}%`);
+    r.prog.textContent = j.state === 'queued' ? tx('Queued') : j.state === 'converting' ? tx('Converting…') : j.state === 'done' ? tx('✓ In collection')
+      : j.state === 'error' ? tx('Failed') : `${pct}%${j.eta && j.eta !== 'NA' ? ` · ${j.eta}` : ''}`;
+    const key = `${j.state}|${j.file ?? ''}`;
+    if (r.actKey !== key) {
+      r.actKey = key;
+      r.act.replaceChildren(ACTIVE.has(j.state) ? h('button.dbtn.small', { title: tx('Cancel'), onclick: (e) => { e.stopPropagation(); this.cancel(it.id); } }, '✕')
+        : j.state === 'done' && j.file ? h('button.dbtn.small', { title: j.file, onclick: () => window.rb.showItem(j.file) }, tx('Show file'))
+          : j.state === 'error' ? h('button.dbtn.small', { title: tx('Try again'), onclick: () => this.enqueue([it]) }, '↻') : '');
+    }
+    return r.el;
+  }
+
 }
