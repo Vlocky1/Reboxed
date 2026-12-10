@@ -1555,3 +1555,33 @@ body.anim .deck-key { filter: brightness(calc(1 + var(--beat, 0) * .35)); }
 body.anim-full .deck:has(.transport.play.on) { box-shadow: inset 0 1px 0 var(--panel-3), 0 0 0 1px color-mix(in srgb, var(--deck) calc(45% + var(--beat, 0) * 35%), #000), 0 0 calc(22px + var(--beat, 0) * 18px) color-mix(in srgb, var(--deck) calc(14% + var(--beat, 0) * 16%), transparent); transition: none; }
 /* rows change colour softly */
 body.anim .tree-item, body.anim .tr { transition: background-color .15s ease, color .15s ease; }
+
+/* ==== 1.48: download window: the queue at the bottom, Paste ==== */
+.dlc-paste { font-weight: 700; }
+.dlc-auto { display: inline-flex; align-items: center; margin: -2px 0 6px; font-size: 11px; color: var(--text-2); }
+.dlq { flex: none; border-top: 1px solid #000; background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 6%, var(--panel)), var(--panel)); }
+.dlq-head { display: flex; align-items: center; gap: 8px; padding: 6px 16px; cursor: pointer; font-size: 12px; user-select: none; }
+.dlq-head:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.dlq-head .ico { color: var(--accent-2); }
+.dlq-sum { color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dlq-bar { flex: 1; min-width: 80px; height: 14px; border-radius: 7px; position: relative; overflow: hidden; background: var(--bg-0); box-shadow: inset 0 0 0 1px #000; }
+.dlq-bar::before { content: ''; position: absolute; inset: 0; width: var(--p); background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .3s ease; }
+.dlq-bar span { position: relative; display: block; text-align: center; font-size: 9px; line-height: 14px; font-weight: 700; color: #fff; font-variant-numeric: tabular-nums; }
+.dlq-toggle { color: var(--text-2); font-size: 11px; }
+.dlq-list { display: flex; flex-direction: column; gap: 2px; padding: 0 16px 6px; }
+.dlq-list:empty { display: none; }
+.dlq.open .dlq-list { max-height: 34vh; overflow-y: auto; }
+.dlq-row { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 6px; border-radius: 4px; background: var(--bg-2); font-size: 11px; }
+.dlq-thumb { width: 36px; height: 22px; border-radius: 2px; object-fit: cover; background: var(--bg-0); flex: none; }
+.dlq-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dlq-prog { flex: 0 0 150px; height: 18px; line-height: 18px; text-align: center; border-radius: 3px; font-size: 10px; font-weight: 700; color: #fff; font-variant-numeric: tabular-nums;
+  background: linear-gradient(90deg, var(--accent) var(--p, 0%), var(--panel-2) var(--p, 0%)); }
+.dlq-row.queued .dlq-prog { color: var(--text-2); }
+.dlq-row.done .dlq-prog { background: color-mix(in srgb, var(--green) 25%, var(--panel-2)); color: var(--green); }
+.dlq-row.error .dlq-prog { background: color-mix(in srgb, var(--red) 25%, var(--panel-2)); color: var(--red); }
+.dlq-act { flex: 0 0 70px; display: flex; justify-content: flex-end; }
+.dlq-act .dbtn { height: 20px; padding: 0 6px; }
+.dlq-more { font-size: 11px; color: var(--accent-2); cursor: pointer; padding: 2px 6px; }
+body.anim .dlq.busy .dlq-head .ico { animation: rb-dl-bob 1.2s ease-in-out infinite; }
+@keyframes rb-dl-bob { 50% { transform: translateY(2px); } }
+@media (prefers-reduced-motion: reduce) { body.anim .dlq.busy .dlq-head .ico { animation: none; } }
