@@ -338,9 +338,12 @@ export class PioneerController {
       case 'TapBpm': if (press) this.tapGrid(i); break;
       case 'Slip': if (press) d.toggleSlip(); break;
       case 'Vinyl': if (press) { d.vinyl = !d.vinyl; toast(`Deck ${i + 1}: ${d.vinyl ? 'VINYL (scratch)' : 'PITCH BEND'} jog mode`); } break;
-      case 'Deck': case 'DeckState': if (press && d && i >= 2 && app.deckCount < 4) { app.library.setSetting('deckCount', 4); app.applyLayout(); } break;
-      // DECK 3 / DECK 4 layer selected on the hardware: show 4 decks.
-      case 'DualDeckState13': case 'DualDeckState24': case 'Deck3': case 'Deck4': if (press && app.deckCount < 4) { app.library.setSetting('deckCount', 4); app.applyLayout(); } break;
+      // DECK 1 / 3 or 2 / 4 chosen on the hardware: that side of the screen shows it (the 2-deck view
+      // stays 2 decks; 4 decks are shown only when chosen by hand)
+      case 'Deck': case 'DeckState': if (press && d) app.showDeckOnSide?.(i); break;
+      case 'Deck3': if (press) app.showDeckOnSide?.(2); break;
+      case 'Deck4': if (press) app.showDeckOnSide?.(3); break;
+      case 'DualDeckState13': case 'DualDeckState24': break;
 
       // ---- Groove Circuit
       case 'DrumSwapGain': app.groove[i].setLevel(ev.value01 * 1.5); break;
@@ -543,6 +546,8 @@ export class PioneerController {
     const sign = (!!this.app.library.settings.controllerTempoInvert !== !!this.plugin.tempoInvert) ? -1 : 1;
     const pct = sign * (v01 * 2 - 1) * d.tempoRange;
     if (!s.tempoCaught && !d.loaded) s.tempoCaught = true; // nothing playing to jump: follow the fader as it is
+    // the answer to the connection's status request: the fader's real place wins over the saved tempo
+    if (!s.tempoCaught && performance.now() < (this.statusUntil ?? 0) && !d.playing) s.tempoCaught = true;
     if (!s.tempoCaught) {
       const prev = s.lastTempo;
       s.lastTempo = pct;

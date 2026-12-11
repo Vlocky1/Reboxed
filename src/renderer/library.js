@@ -430,6 +430,8 @@ export class Library extends EventTarget {
     let h = this.histories.find((x) => x.date === date);
     if (!h) { h = { id: `history-${date}`, date, trackIds: [] }; this.histories.unshift(h); }
     if (h.trackIds.at(-1) !== trackId) h.trackIds.push(trackId);
+    const un = this.settings.unplayed;
+    if (un?.date === date && un.ids.includes(trackId)) this.settings = { ...this.settings, unplayed: { date, ids: un.ids.filter((x) => x !== trackId) } };
     const t = this.tracks.get(trackId);
     if (t) this.tracks.set(trackId, { ...t, playCount: (t.playCount ?? 0) + 1 });
     this.emit('history', { id: h.id });
@@ -438,7 +440,20 @@ export class Library extends EventTarget {
   /** Ids of the tracks played today (in today's history): marked as played in the browser. */
   playedToday() {
     const h = this.histories.find((x) => x.date === today());
-    return new Set(h?.trackIds ?? []);
+    const un = this.settings.unplayed?.date === today() ? new Set(this.settings.unplayed.ids) : null;
+    return new Set((h?.trackIds ?? []).filter((id) => !un?.has(id)));
+  }
+
+  /**
+   * Take the "played" mark (✓, greyed row) off tracks, or off all of today's (ids omitted). The day's
+   * history stays as it is; playing a track again marks it again.
+   */
+  resetPlayed(ids) {
+    const date = today();
+    const all = this.histories.find((x) => x.date === date)?.trackIds ?? [];
+    const prev = this.settings.unplayed?.date === date ? this.settings.unplayed.ids : [];
+    this.setSetting('unplayed', { date, ids: [...new Set([...prev, ...(ids ?? all)])] });
+    this.emit('history', {});
   }
 
   /** Delete one day's history (the tracks stay in the collection; play counts are kept). */

@@ -46,11 +46,16 @@ export class MixerView {
     this.meters = [];
     /** MIDI-mappable continuous controls: id -> {label, apply(v01)} */
     this.controls = new Map();
+    // Last position of every control (0..1), kept for the next launch (onState: something changed).
+    this.values = {};
+    this.onState = null;
+    const note = (id, v01) => { this.values[id] = Math.round(v01 * 1e4) / 1e4; this.onState?.(); };
+    this.note = note;
     const reg = (id, label, min, max, setUi, onInput) => {
-      this.controls.set(id, { label, apply: (v01) => { const v = min + v01 * (max - min); setUi(v); onInput(v); } });
+      this.controls.set(id, { label, apply: (v01) => { const v = min + v01 * (max - min); setUi(v); onInput(v); note(id, v01); } });
     };
     const mk = (id, label, o) => {
-      const k = knob(o);
+      const k = knob({ ...o, onInput: (v) => { o.onInput(v); note(id, (v - o.min) / (o.max - o.min)); } });
       reg(id, label, o.min, o.max, (v) => k.setValue(v), o.onInput);
       return k;
     };
@@ -58,18 +63,20 @@ export class MixerView {
     this.strips = engine.channels.map((ch, i) => {
       const n = i + 1;
       const cueBtn = h('button.dbtn.cuech', { title: tx('Headphone cue') }, icon('headphones'));
-      cueBtn.onclick = () => { ch.setCue(!ch.state.cue); cueBtn.classList.toggle('on', ch.state.cue); };
+      cueBtn.onclick = () => { ch.setCue(!ch.state.cue); cueBtn.classList.toggle('on', ch.state.cue); this.onState?.(); };
+      this.cueBtns ??= []; this.cueBtns[i] = cueBtn;
       this.controls.set(`ch${n}.cue`, { label: `CH${n} Cue`, button: true, apply: () => cueBtn.click() });
       const assign = h('div.assign', {}, ['A', 'thru', 'B'].map((a) => {
         const b = h('button.dbtn.small', { title: tx`Crossfader assign ${a}` }, a === 'thru' ? 'THRU' : a);
-        b.onclick = () => { engine.setAssign(i, a); assign.querySelectorAll('button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); };
+        b.onclick = () => { engine.setAssign(i, a); assign.querySelectorAll('button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); this.onState?.(); };
+        this.assignBtns ??= []; (this.assignBtns[i] ??= {})[a] = b;
         if (ch.state.assign === a) b.classList.add('on');
         return b;
       }));
       const m = meter();
       this.meters.push(m);
       // Vertical range: top = 0, so the input value is inverted (up = louder).
-      const chFader = fader({ min: 0, max: 1, value: 0.2, vertical: true, cls: 'chfader', onInput: (v) => engine.setFader(i, 1 - v) });
+      const chFader = fader({ min: 0, max: 1, value: 0.2, vertical: true, cls: 'chfader', onInput: (v) => { engine.setFader(i, 1 - v); note(`ch${n}.fader`, 1 - v); } });
       reg(`ch${n}.fader`, `CH${n} Fader`, 0, 1, (v) => { chFader.value = String(1 - v); }, (v) => engine.setFader(i, v));
       // EQ knobs, or PART ISOLATOR knobs (HI vocal, MID inst + bass, LOW drums) when ISO is on.
       const deck = engine.decks[i];
@@ -114,23 +121,37 @@ export class MixerView {
       h('div.knob-label', {}, 'COLOR FX'), cfxSel,
       h('div.fader-row', {}, this.masterMeter));
 
-    const xf = fader({ min: -1, max: 1, step: 0.001, value: 0, cls: 'xfader', reset: 0, onInput: (v) => engine.setCrossfader(v) });
+    const xf = fader({ min: -1, max: 1, step: 0.001, value: 0, cls: 'xfader', reset: 0, onInput: (v) => { engine.setCrossfader(v); note('crossfader', (v + 1) / 2); } });
     reg('crossfader', 'Crossfader', -1, 1, (v) => { xf.value = String(v); }, (v) => engine.setCrossfader(v));
     this.stripsEl = h('div.strips');
     this.el = h('section.mixer', {}, this.stripsEl, h('div.xf-row', {}, h('span', {}, 'A'), xf, h('span', {}, 'B')));
     this.setDeckCount(2);
   }
 
+  /** The mixer as it is: every control's position, crossfader assigns (A / THRU / B), headphone cues. */
+  snapshot() {
+    return { v: { ...this.values }, assign: this.engine.channels.map((c) => c.state.assign), cue: this.engine.channels.map((c) => !!c.state.cue) };
+  }
+
+  /** Put the mixer back as it was (a controller then sends what physically differs). */
+  restore(s) {
+    if (!s) return;
+    for (const [id, v] of Object.entries(s.v ?? {})) if (typeof v === 'number') this.controls.get(id)?.apply(Math.max(0, Math.min(1, v)));
+    (s.assign ?? []).forEach((a, i) => { if (this.engine.channels[i] && a !== this.engine.channels[i].state.assign) this.assignBtns?.[i]?.[a]?.click(); });
+    (s.cue ?? []).forEach((on, i) => { if (this.engine.channels[i] && !!on !== !!this.engine.channels[i].state.cue) this.cueBtns?.[i]?.click(); });
+  }
+
   /** 2 channels: 1 M 2 — 4 channels: 3 1 M 2 4 (a 4-deck controller's channel order) */
-  setDeckCount(n) {
+  setDeckCount(n, order = deckOrder(n)) {
     this.deckCount = n;
-    const s = deckOrder(n).map((i) => this.strips[i]);
+    this.shown = order;
+    const s = order.map((i) => this.strips[i]);
     this.stripsEl.replaceChildren(...s.slice(0, n / 2), this.master, ...s.slice(n / 2));
   }
 
   frame() {
     const lv = this.engine.levels();
-    for (let i = 0; i < this.deckCount; i++) this.meters[i].set(lv.channels[i]);
+    for (const i of this.shown ?? deckOrder(this.deckCount)) this.meters[i].set(lv.channels[i]);
     this.masterMeter.set(lv.master);
   }
 }

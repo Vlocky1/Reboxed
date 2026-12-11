@@ -187,7 +187,7 @@ export class MidiController {
     // fader pulled down is not shown up until it moves (after the lights, like the other software).
     if (this.access?.sysexEnabled !== false) {
       const ask = statusRequests(profile.device, plugin);
-      if (ask.length) setTimeout(() => { if (this.controllers.get(id) === driver) for (const b of ask) send(b); }, 150);
+      if (ask.length) setTimeout(() => { if (this.controllers.get(id) === driver) { driver.statusUntil = performance.now() + 3000; for (const b of ask) send(b); } }, 150);
     }
     toast(tx`${name}: controller mapping loaded (${profile.entries.length} functions)`, 4000);
     this.app.onControllerChange?.(driver);
@@ -205,6 +205,7 @@ export class MidiController {
 
   attachLaunchpad(id, send, name = 'Launchpad X') {
     const lp = new LaunchpadDriver(this.app.padSurface, send, name);
+    this.app.padSurface.startOnVisualizer?.();
     this.launchpads.set(id, lp);
     lp.frame(performance.now(), true);
     toast(tx`${name}: pad sampler ready — PADS in the top bar (Session = pads, Note = instrument, Custom = light show)`, 6000);
