@@ -1943,4 +1943,9 @@ export const FR = {
   "+ {0} more": "+ {0} de plus",
   "Failed": "Échec",
   "Try again": "Réessayer",
+  "Reading": "Lecture",
+  "Decoding": "Décodage",
+  "Analyzing": "Analyse",
+  "Preparing": "Préparation",
+  "Loading \"{0}\": it takes its time so the decks playing keep the processor": "Chargement de « {0} » : il prend son temps pour laisser le processeur aux decks qui jouent",
 };
