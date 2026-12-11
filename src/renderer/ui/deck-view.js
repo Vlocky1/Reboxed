@@ -132,7 +132,7 @@ export class DeckView {
         this.keyBox,
         h('div.deck-bpmbox', {}, h('div.deck-label', {}, 'BPM'), this.bpm, this.bpmSub),
         h('div.deck-headbtns', {}, this.masterBtn, this.syncBtn, this.keySyncBtn)),
-      h('div.deck-ovrow', {}, this.timeEl, h('div.canvas-box.ov-box', {}, this.overviewCanvas), this.remainEl),
+      h('div.deck-ovrow', {}, this.timeEl, h('div.canvas-box.ov-box', {}, this.overviewCanvas, this.loadBar()), this.remainEl),
       h('div.deck-body', {},
         h('div.deck-transport', {}, (this.jog = new JogWheel(d)).el, h('div.transport-row', {}, this.cueBtn, this.playBtn)),
         h('div.deck-center', {},
@@ -165,10 +165,35 @@ export class DeckView {
       if (ids[0]) app.loadTrack(d.index, ids[0]);
     });
 
-    d.addEventListener('change', () => this.refresh());
+    d.addEventListener('change', (e) => (e.detail === 'loading' ? this.showLoad() : this.refresh()));
     app.engine.addEventListener('master', () => this.refresh());
     this.buildPageBar();
     this.refresh();
+  }
+
+  /** Bar over the overview while a track loads on this deck (filled by showLoad). */
+  loadBar() {
+    this.loadFill = h('div.dl-fill');
+    this.loadText = h('span.dl-text');
+    this.loadEl = h('div.deck-load', { hidden: true }, this.loadFill, this.loadText);
+    return this.loadEl;
+  }
+
+  /** Progress of the load, drawn once per frame at most (the load reports far more often). */
+  showLoad() {
+    if (this.loadRaf) return;
+    this.loadRaf = requestAnimationFrame(() => {
+      this.loadRaf = 0;
+      const info = this.deck.loadInfo;
+      this.el.classList.toggle('deck-loading', !!info);
+      this.loadEl.hidden = !info;
+      if (!info) return;
+      const pct = Math.round(info.pct * 100);
+      const what = { read: tx('Reading'), decode: tx('Decoding'), analyse: tx('Analyzing'), prepare: tx('Preparing') }[info.phase] ?? '';
+      this.loadFill.style.setProperty('--p', `${pct}%`);
+      this.loadText.textContent = `${what} ${pct}%`;
+      this.loadEl.title = tx`Loading "${info.track?.title ?? ''}": it takes its time so the decks playing keep the processor`;
+    });
   }
 
   // ---- pad pages -------------------------------------------------------------------------------

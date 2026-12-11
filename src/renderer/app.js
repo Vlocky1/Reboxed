@@ -4,7 +4,8 @@ import { UiMemory } from './ui-memory.js';
 import { AudioEngine } from './audio/engine.js';
 import { Analyzer, mediaUrl, waveformArrays } from './analysis/analyzer.js';
 import { wavePreview } from '../shared/dsp/waveform.js';
-import { lowMemoryWanted } from '../shared/pcm.js';
+import { lowMemoryWanted, interleave16Steps } from '../shared/pcm.js';
+import { Pacer, setListening } from './audio/pace.js';
 import { PHRASE_LABELS, PHRASES_VERSION, phraseAt, relabelPhrase, splitPhrase, mergePhrase, moveBoundary, shiftPhrases } from '../shared/dsp/phrase.js';
 import { DeckView } from './ui/deck-view.js';
 import { MixerView, FxView, deckOrder } from './ui/mixer-view.js';
@@ -63,12 +64,7 @@ async function readStem(meta, name) {
   const skip = meta.mp3Delay ?? 0;
   const l = b.getChannelData(0); const r = b.numberOfChannels > 1 ? b.getChannelData(1) : l;
   const n = meta.frames ?? b.length - skip;
-  const out = new Int16Array(n * 2);
-  for (let i = 0, j = skip; i < n && j < b.length; i++, j++) {
-    out[2 * i] = Math.max(-32768, Math.min(32767, Math.round(l[j] * 32768)));
-    out[2 * i + 1] = Math.max(-32768, Math.min(32767, Math.round(r[j] * 32768)));
-  }
-  return out;
+  return new Pacer().run(interleave16Steps(l, r, skip, n));
 }
 
 /** An audio buffer as 16 kHz mono samples (what the speech recogniser reads). */
@@ -96,6 +92,7 @@ class App {
     this.engine = new AudioEngine();
     await this.engine.init(4); // 4 decks always exist; the layout shows 2 or 4
     this.analyzer = new Analyzer(this.engine.ctx);
+    setListening(() => this.engine.decks.some((d) => d.playing)); // slow work rests longer while people listen
     this.queue = [];
     this.analyzing = false;
     this.modeOverride = new Map(); // trackId -> 'normal' | 'dynamic' for one re-analysis
@@ -470,12 +467,25 @@ class App {
     // Load lock (Preferences ▸ Decks & Mixer): by default a playing deck cannot be replaced by mistake.
     if (deck.playing && !this.library.settings.loadOnPlaying) { toast(tx`Deck ${deckIndex + 1} is playing — pause it first, or turn on "Load while playing" (deck menu ⋯)`, 4000); return; }
     deck.loading = true;
+    const meter = this.loadMeter(deck, track);
     try {
-      let buffer = await this.analyzer.decode(track.path);
       let stored = await window.rb.getAnalysis(trackId);
-      if (!stored) stored = await this.storeAnalysis(trackId, await this.analyzer.analyzeBuffer(buffer, this.analysisOptions(track)), buffer.duration);
+      meter.plan(stored ? { read: 0.2, decode: 0.4, prepare: 0.4 } : { read: 0.15, decode: 0.25, analyse: 0.3, prepare: 0.3 });
+      meter.phase('read');
+      // once read, the bar creeps while the decoder works (it reports no progress)
+      let buffer = await this.analyzer.decode(track.path, { onRead: (f) => meter.set(f), onDecode: () => meter.phase('decode', 0) });
+      if (!stored) {
+        meter.phase('analyse', buffer.duration * 25);
+        stored = await this.storeAnalysis(trackId, await this.analyzer.analyzeBuffer(buffer, this.analysisOptions(track)), buffer.duration);
+      }
+      meter.phase('prepare');
+      const prepared = await deck.prepare(buffer, (f) => meter.set(f));
+      if (deck.playing && !this.library.settings.loadOnPlaying) { // started meanwhile: the load lock applies
+        toast(tx`Deck ${deckIndex + 1} is playing — pause it first, or turn on "Load while playing" (deck menu ⋯)`, 4000);
+        throw Object.assign(new Error('playing'), { quiet: true });
+      }
       const fresh = this.constantGridIfAsked(this.library.get(trackId));
-      deck.setLoaded(fresh, buffer, this.deckAnalysis(fresh, stored));
+      deck.setLoaded(fresh, prepared, this.deckAnalysis(fresh, stored));
       // Phrases from an older analysis (counted a bar off on many tracks) are redone in the background;
       // phrases corrected by hand are kept.
       if (stored?.phrases && !stored.phrases.edited && stored.phrases.v !== PHRASES_VERSION && (fresh.beatgrid ?? stored.beatgrid)) {
@@ -492,13 +502,49 @@ class App {
         return null;
       }).catch((err) => console.warn('stems', err));
     } catch (err) {
-      console.error(err);
-      toast(tx`Cannot load "${track.title}": ${errText(err)}`, 5000);
-      this.library.update(trackId, { missing: true });
+      if (!err.quiet) {
+        console.error(err);
+        toast(tx`Cannot load "${track.title}": ${errText(err)}`, 5000);
+        this.library.update(trackId, { missing: true });
+      }
     } finally {
+      meter.end();
       deck.loading = false;
       this.browser.renderBody();
     }
+  }
+
+  /**
+   * Progress of a deck's load, shown on that deck (deck.loadInfo, 'loading' event). Phases share the
+   * bar; reading and preparing report their real progress, decoding and analysing (no progress
+   * reported by the browser) creep toward their end at the pace they usually take.
+   */
+  loadMeter(deck, track) {
+    let weights = { read: 0.2, decode: 0.4, prepare: 0.4 };
+    let name = 'read'; let base = 0; let f = 0; let timer = null;
+    const order = () => ['read', 'decode', 'analyse', 'prepare'].filter((k) => weights[k]);
+    const show = () => {
+      const pct = Math.min(1, base + (weights[name] ?? 0) * Math.min(1, f));
+      deck.loadInfo = { track, phase: name, pct };
+      deck.emit('loading');
+    };
+    const meter = {
+      plan(w) { weights = w; show(); },
+      set(x) { f = x; show(); },
+      /** @param {string} phase @param {number} [expectMs] creep over about this long (0: from the file size) */
+      phase(phase, expectMs) {
+        clearInterval(timer); timer = null;
+        base = order().slice(0, order().indexOf(phase)).reduce((a, k) => a + weights[k], 0);
+        name = phase; f = 0; show();
+        if (expectMs === undefined) return;
+        const ms = expectMs || Math.max(400, (track.duration || 240) * 4);
+        const t0 = performance.now();
+        timer = setInterval(() => { f = 0.95 * (1 - Math.exp(-(performance.now() - t0) / ms)); show(); }, 80);
+      },
+      end() { clearInterval(timer); deck.loadInfo = null; deck.emit('loading'); },
+    };
+    show();
+    return meter;
   }
 
   /**
@@ -632,6 +678,16 @@ class App {
     this.runQueue();
   }
 
+  /**
+   * Background work waits its turn: while a deck loads it waits, and while one plays it leaves a
+   * pause between tracks, so the processor stays with the sound.
+   */
+  async quietTurn() {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    for (let k = 0; k < 600 && this.engine.decks.some((d) => d.loading); k++) await wait(100);
+    if (this.engine.decks.some((d) => d.playing)) await wait(1500);
+  }
+
   async runQueue() {
     if (this.analyzing) return;
     this.analyzing = true;
@@ -642,6 +698,7 @@ class App {
       done++;
       this.browser.setStatus(tx`Analyzing ${done}/${done + this.queue.length}: ${t?.title ?? ''}`);
       if (!t) continue;
+      await this.quietTurn();
       try {
         const r = await this.analyzer.analyzePath(t.path, this.analysisOptions(t));
         const { duration, ...result } = r;
@@ -1060,8 +1117,12 @@ class App {
 
   async loadStemsInto(deck, meta) {
     const trackId = deck.track?.id;
-    const pcm = await Promise.all(meta.stems.map((name) => readStem(meta, name)));
-    if (deck.track?.id !== trackId) return; // another track was loaded meanwhile
+    // one stem after the other: four decodes at once took every core while the track already plays
+    const pcm = [];
+    for (const name of meta.stems) {
+      pcm.push(await readStem(meta, name));
+      if (deck.track?.id !== trackId) return; // another track was loaded meanwhile
+    }
     deck.stemMeta = meta;
     const env = meta.env?.data?.map((b64) => { const s = atob(b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; });
     deck.stemEnvPps = meta.env?.pps ?? 150;
@@ -1787,7 +1848,7 @@ async function smoke(app) {
   // REBOXED_SMOKE_TIMING=soft (a busy machine): the steps that measure real time (frame rate, play
   // speed) are reported (ok: false, soft: true) but do not stop the run; the report stays not ok.
   const softTiming = (await window.rb.smokeEnv?.('REBOXED_SMOKE_TIMING')) === 'soft';
-  const TIMING = /^frame rate|^tempo fader changes the speed|^beat loop holds|^synced deck fader/;
+  const TIMING = /^frame rate|^tempo fader changes the speed|^beat loop holds|^synced deck fader|^loading beside a playing deck never holds/;
   const step = (name, ok, info = '') => {
     const soft = !ok && softTiming && TIMING.test(name);
     report.steps.push({ name, ok, info, ...(soft ? { soft: true } : {}) });
@@ -2006,7 +2067,48 @@ async function smoke(app) {
 
     const id100 = lib.all().find((t) => t.title === 'Kick 100').id;
     const d3 = app.engine.decks[2]; const d4 = app.engine.decks[3];
-    await app.loadTrack(2, id128);
+    // ---- a load beside a playing deck: its progress on its deck, the main thread never held,
+    // the replaced audio handed back to be freed off the audio thread ----
+    {
+      const dv3 = app.deckViews[2];
+      if (!d1.playing) d1.play();
+      const loadOnce = async () => {
+        const pcts = []; let shown = false; let text = '';
+        const onL = () => { if (d3.loadInfo) pcts.push(d3.loadInfo.pct); };
+        d3.addEventListener('change', onL);
+        let last = performance.now(); let maxGap = 0;
+        const probe = setInterval(() => { const n = performance.now(); maxGap = Math.max(maxGap, n - last); last = n; }, 4);
+        const p = app.loadTrack(2, id128);
+        for (let k = 0; k < 60 && !shown; k++) {
+          await new Promise((r) => requestAnimationFrame(r));
+          shown = !dv3.loadEl.hidden && /\d+%/.test(dv3.loadText.textContent);
+          if (shown) text = dv3.loadText.textContent;
+        }
+        await p;
+        clearInterval(probe); d3.removeEventListener('change', onL);
+        await new Promise((r) => requestAnimationFrame(r)); await new Promise((r) => requestAnimationFrame(r));
+        const rising = pcts.length > 2 && pcts.every((x, i) => i === 0 || x >= pcts[i - 1] - 1e-9) && pcts.at(-1) > 0.9;
+        return { shown, text, rising, n: pcts.length, hidden: dv3.loadEl.hidden && !d3.loadInfo, maxGap };
+      };
+      const first = await loadOnce();
+      const freedBefore = d3.freed ?? 0;
+      const second = await loadOnce(); // replaces the first: its audio comes back to this thread
+      for (let k = 0; k < 20 && (d3.freed ?? 0) === freedBefore; k++) await new Promise((r) => setTimeout(r, 50));
+      const freed = (d3.freed ?? 0) - freedBefore;
+      step('loading a track shows its progress on its deck and gives the replaced audio back to be freed off the audio thread',
+        d1.playing && first.shown && first.rising && first.hidden && second.shown && d3.loaded && freed >= 1,
+        `bar "${first.text}" · ${first.n} updates rising ${first.rising} · hidden after ${first.hidden} · buffers given back ${freed}`);
+      step('loading beside a playing deck never holds the main thread', Math.max(first.maxGap, second.maxGap) < 120,
+        `longest pause ${Math.round(first.maxGap)} / ${Math.round(second.maxGap)} ms`);
+      // the look of a longer load, held for the screenshot on the empty deck 4
+      const dv4 = app.deckViews[3];
+      d4.loadInfo = { track: lib.get(id128), phase: 'decode', pct: 0.46 }; d4.emit('loading');
+      await new Promise((r) => requestAnimationFrame(r)); await new Promise((r) => requestAnimationFrame(r));
+      const look = !dv4.loadEl.hidden && dv4.loadText.textContent === 'Decoding 46%' && getComputedStyle(dv4.loadFill).width !== '0px';
+      await window.rb.smokeShot('deck-load');
+      d4.loadInfo = null; d4.emit('loading');
+      step('the load bar names its phase and fills to its percentage', look, dv4.loadText.textContent || 'empty');
+    }
     d3.play(); d3.beatLoop(4);
     const slot = await app.captureLoop(2);
     const cap = app.sampler.slots[slot];
