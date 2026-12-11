@@ -1599,3 +1599,25 @@ body.anim .deck-load .dl-fill::after { content: ''; position: absolute; inset: 0
   background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.18), transparent); background-size: 60px 100%; background-repeat: no-repeat;
   animation: rb-loadsheen 1.2s linear infinite; }
 @keyframes rb-loadsheen { from { background-position: -60px 0; } to { background-position: calc(100% + 60px) 0; } }
+
+/* ---- 1.50: SPIN knob beside the platter ---- */
+.deck-transport { position: relative; }
+.spin-knob { position: absolute; top: 0; right: 2px; z-index: 2; transform: scale(0.82); transform-origin: top right; }
+.spin-knob .knob-label { font-size: 8px; }
+
+/* ---- 1.50: BPM of the track beside the beatgrid buttons ---- */
+.grid-bpm { width: 52px; height: 20px; padding: 0 4px; border-radius: 3px; border: 1px solid var(--panel-2); background: var(--panel-0, #0d0e10);
+  color: #ff5a5a; font: 700 11px system-ui; font-variant-numeric: tabular-nums; text-align: center; }
+.grid-bpm:focus { outline: 1px solid #ff3b3b; color: #fff; }
+.grid-bpm:disabled { opacity: 0.35; }
+.deck-bars { min-width: 44px; text-align: center; font: 700 12px system-ui; font-variant-numeric: tabular-nums; color: #ff6b6b; }
+.deck-bars.before { color: var(--text-dim, #888); }
+
+/* ---- 1.50: CPU / GPU / RAM gauge in the top bar ---- */
+.perf-meter { display: inline-flex; align-items: flex-end; gap: 2px; height: 18px; padding: 0 6px; cursor: default; }
+.perf-meter .pm-lbl { font: 700 8px system-ui; color: var(--text-dim, #888); align-self: center; margin-left: 2px; }
+.perf-meter .pm-bar { position: relative; width: 4px; height: 14px; border-radius: 1px; background: rgba(255,255,255,0.08); overflow: hidden; align-self: center; }
+.perf-meter .pm-bar i { position: absolute; left: 0; right: 0; bottom: 0; height: 8%; background: #2ecc71; transition: height 0.6s ease, background 0.6s; }
+.perf-meter .pm-bar[data-level="mid"] i { background: #f5a623; }
+.perf-meter .pm-bar[data-level="high"] i { background: #ff3b30; }
+.perf-meter .pm-bar[data-level="none"] i { background: rgba(255,255,255,0.15); }

@@ -12,6 +12,9 @@ const WSOLA_STEP = 8;       // correlation computed every 8th frame of the overl
 const STEM_BLOCK = 4096; // granularity of the "stems ready" map (stem frames)
 const REPORT_EVERY = 512; // frames between position reports (~86/s at 44.1 kHz)
 
+/** Seconds the play head may go before the track's start and after its end (silence there). */
+const EDGE_SEC = 30;
+
 class DeckProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -53,6 +56,10 @@ class DeckProcessor extends AudioWorkletProcessor {
     // Vinyl scratch: while the jog is touched the play head follows the jog speed.
     this.scratching = false;
     this.scratchRate = 0;
+    // Jog released while it turns: the platter keeps its speed and the motor brings it back to the
+    // play speed (or to a stop) in spinSec, like a backspin / frontspin on a turntable.
+    this.spinning = false;
+    this.spinSlope = 0;
     this.scratchTarget = 0;
     this.port.onmessage = (e) => this.onMessage(e.data);
   }
@@ -171,6 +178,8 @@ class DeckProcessor extends AudioWorkletProcessor {
   }
 
   toFrames(sec) { return sec * this.srcRate; }
+  /** Play head range: the track plus EDGE_SEC of silence either side. */
+  clampEdge(x) { const e = EDGE_SEC * this.srcRate; return Math.max(-e, Math.min(this.length - 1 + e, x)); }
 
   /**
    * Buffers let go of (old track, old stems) go back to the main thread to be freed there: freeing
@@ -253,18 +262,30 @@ class DeckProcessor extends AudioWorkletProcessor {
         this.fxMask = m.mask.slice();
         this.fxAny = this.fxMask.some(Boolean);
         break;
-      case 'scratch':
+      case 'scratch': {
+        const wasSpinning = this.spinning;
+        this.spinning = false;
         this.scratching = m.on;
-        if (m.on) { this.scratchRate = this.playing ? this.rate : 0; this.scratchTarget = 0; this.resetGrains(); }
+        if (m.on) { this.scratchRate = wasSpinning ? this.scratchRate : this.playing ? this.rate : 0; this.scratchTarget = this.scratchRate; this.resetGrains(); }
+        else if (m.spin > 0) {
+          // only a real flick spins: faster than the play speed, or backwards
+          const target = this.playing ? this.rate * this.bend : 0;
+          if (this.scratchRate > target + 0.8 || this.scratchRate < -0.8) {
+            this.spinning = true;
+            this.spinSlope = Math.abs(this.scratchRate - target) / (m.spin * sampleRate);
+          }
+        }
         this.scratchGoal = null;
         break;
+      }
       case 'scratchRate': if (this.scratchGoal == null) this.scratchTarget = m.rate; break;
       // mouse on the platter: a position to reach (frames), followed in ~20 ms
       case 'scratchGoal': this.scratchGoal = this.toFrames(m.pos); break;
       case 'play': this.playing = true; this.slipPos = this.pos; this.gain = 0; break;
       case 'pause': this.playing = false; break;
       case 'seek':
-        this.pos = Math.max(0, Math.min(this.length - 1, this.toFrames(m.pos)));
+        this.spinning = false;
+        this.pos = this.clampEdge(this.toFrames(m.pos));
         if (!this.slipActive) this.slipPos = this.pos;
         this.gain = 0;
         this.resetGrains();
@@ -326,7 +347,7 @@ class DeckProcessor extends AudioWorkletProcessor {
     for (let d = -WSOLA_SEARCH; d <= WSOLA_SEARCH; d += 16) { const sc = score(d); if (sc > bestScore) { bestScore = sc; best = d; } }
     const coarse = best;
     for (let d = coarse - 15; d <= coarse + 15; d++) { const sc = score(d); if (sc > bestScore) { bestScore = sc; best = d; } }
-    return Math.max(0, Math.min(this.length - 1, target + best));
+    return this.clampEdge(target + best);
   }
 
   beginSlip() { this.slipActive = true; this.slipPos = this.pos; }
@@ -346,7 +367,7 @@ class DeckProcessor extends AudioWorkletProcessor {
     this.sinceReport = 0;
     this.port.postMessage({
       type: 'pos', pos: this.pos / this.srcRate, slipPos: this.slipPos / this.srcRate,
-      slipActive: this.slipActive, playing: this.playing, scratching: this.scratching, t: currentTime, seq: this.seq,
+      slipActive: this.slipActive, playing: this.playing, scratching: this.scratching || this.spinning, t: currentTime, seq: this.seq,
     });
   }
 
@@ -355,7 +376,7 @@ class DeckProcessor extends AudioWorkletProcessor {
     const part = outputs[1];
     const frames = out[0].length;
     if (part) for (const c of part) c.fill(0);
-    if (!this.channels || (!this.playing && !this.scratching)) {
+    if (!this.channels || (!this.playing && !this.scratching && !this.spinning)) {
       for (const c of out) c.fill(0);
       this.sinceReport += frames;
       this.report();
@@ -366,12 +387,18 @@ class DeckProcessor extends AudioWorkletProcessor {
     const dir = this.reverse ? -1 : 1;
     let speed = this.rate * this.bend * ratio * dir;
     const pitch = 2 ** (this.keyShift / 12);
-    const stretch = (this.keyLock || this.keyShift !== 0) && !this.reverse && !this.scratching;
+    const stretch = (this.keyLock || this.keyShift !== 0) && !this.reverse && !this.scratching && !this.spinning;
     if (this.scratching) {
       // Mouse on the platter: the speed that reaches the platter's position in ~20 ms.
       if (this.scratchGoal != null) this.scratchTarget = Math.max(-24, Math.min(24, (this.scratchGoal - this.pos) / (0.02 * sampleRate) / ratio));
       // Smooth the jog speed (a few ms) so discrete jog ticks don't crackle.
       this.scratchRate += (this.scratchTarget - this.scratchRate) * 0.08;
+      speed = this.scratchRate * ratio;
+    } else if (this.spinning) {
+      const target = this.playing ? this.rate * this.bend * dir : 0;
+      const d = target - this.scratchRate;
+      const stepv = this.spinSlope * frames;
+      if (Math.abs(d) <= stepv) { this.scratchRate = target; this.spinning = false; } else this.scratchRate += Math.sign(d) * stepv;
       speed = this.scratchRate * ratio;
     }
     // Grain read speed: with master tempo the pitch ignores the tempo; without it, tempo bends pitch.
@@ -415,10 +442,11 @@ class DeckProcessor extends AudioWorkletProcessor {
       if (this.slipActive && this.playing) this.slipPos += this.rate * this.bend * ratio;
       if (this.loop && !this.scratching && dir > 0 && this.pos >= this.loop.end) this.pos -= this.loop.end - this.loop.start;
       if (this.loop && !this.scratching && dir < 0 && this.pos < this.loop.start) this.pos += this.loop.end - this.loop.start;
-      if (this.scratching) {
-        this.pos = Math.max(0, Math.min(this.length - 2, this.pos));
-      } else if (this.pos >= this.length - 1 || this.pos < 0) {
-        this.pos = Math.max(0, Math.min(this.length - 1, this.pos));
+      if (this.scratching || this.spinning) {
+        this.pos = this.clampEdge(this.pos);
+      } else if (this.pos >= this.length - 1 || this.pos < -EDGE_SEC * this.srcRate) {
+        // a track plays into the silence before its start (cued early), not past its end
+        this.pos = this.clampEdge(this.pos);
         this.playing = false;
         this.port.postMessage({ type: 'ended', seq: this.seq });
         for (let j = i + 1; j < frames; j++) { out[0][j] = 0; if (out[1]) out[1][j] = 0; }

@@ -48,6 +48,16 @@ export class PadSurface extends EventTarget {
     this.emit({ mode: m });
   }
 
+  /**
+   * A Launchpad that connects starts on the wave visualizer (SHOW mode, "Wave" background) rather
+   * than the kit's pads over its background; the kit itself is not changed. A background picked on
+   * the right column, or SAMPLER / INSTRUMENT, takes over.
+   */
+  startOnVisualizer() {
+    this.idleOverride = 'wave';
+    if (this.mode !== 'show') { for (const [cell] of this.heldNotes) this.release(cell); this.mode = 'show'; this.emit({ mode: 'show' }); }
+  }
+
   /** Key of the instrument: the kit's, or the master track's when "follow key" is on. */
   instrumentKey() {
     const ins = this.kit.instrument;
@@ -107,7 +117,7 @@ export class PadSurface extends EventTarget {
   side(y) {
     if (this.mode === 'sampler') this.pads.stopRow(y);
     else if (this.mode === 'instrument') { this.kit.instrument.sound = { synth: INSTRUMENT_IDS[y] }; this.pads.emit({ edit: true }); }
-    else if (IDLE_IDS[y]) { this.kit.lights.idle = IDLE_IDS[y]; this.pads.emit({ edit: true }); }
+    else if (IDLE_IDS[y]) { this.idleOverride = null; this.kit.lights.idle = IDLE_IDS[y]; this.pads.emit({ edit: true }); }
     this.emit({ side: y });
   }
 
@@ -154,7 +164,7 @@ export class PadSurface extends EventTarget {
     }
     const level = this.mode === 'show' || kit.lights.idle === 'spectrum' ? this.app.engine.levels?.().master ?? 0 : 0;
     const grid = this.lights.frame(t, {
-      cells, active, idle: this.mode === 'instrument' ? 'pads' : kit.lights.idle, cover: this.mode === 'show',
+      cells, active, idle: this.mode === 'instrument' ? 'pads' : (this.mode === 'show' && this.idleOverride) || kit.lights.idle, cover: this.mode === 'show',
       brightness: kit.lights.brightness, beat, level: Math.min(1, level * 1.3),
     });
     if (this.selected !== null && this.mode === 'sampler' && Math.floor(t * 3) % 2 === 0) grid[this.selected] = [127, 127, 127];
@@ -168,7 +178,8 @@ export class PadSurface extends EventTarget {
         const c = INSTRUMENTS[INSTRUMENT_IDS[y]]?.color ?? [0, 0, 0];
         return kit.instrument.sound?.synth === INSTRUMENT_IDS[y] ? c : dim(c);
       }
-      return IDLE_IDS[y] ? (kit.lights.idle === IDLE_IDS[y] ? [127, 127, 127] : [20, 20, 30]) : [0, 0, 0];
+      const idle = this.idleOverride ?? kit.lights.idle;
+      return IDLE_IDS[y] ? (idle === IDLE_IDS[y] ? [127, 127, 127] : [20, 20, 30]) : [0, 0, 0];
     });
     const arrows = [40, 40, 40];
     const top = [arrows, arrows,
