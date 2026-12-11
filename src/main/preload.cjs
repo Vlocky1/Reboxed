@@ -29,6 +29,7 @@ const api = {
   writeFile: (path, data) => ipcRenderer.invoke('fs:writeFile', path, data),
   showItem: (path) => ipcRenderer.invoke('shell:showItem', path),
   readClipboard: () => ipcRenderer.invoke('clipboard:readText'),
+  perf: () => ipcRenderer.invoke('perf:sample'),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   listAudio: (dir) => ipcRenderer.invoke('fs:listAudio', dir),
   readTagsMany: (paths) => ipcRenderer.invoke('tags:readMany', paths),

@@ -45,9 +45,15 @@ export const PAD_FX = [
 function impulse(ctx, seconds = 2.8, decay = 3) {
   const len = Math.round(ctx.sampleRate * seconds);
   const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+  const pre = Math.round(ctx.sampleRate * 0.012); // a short pre-delay keeps the attack clear
   for (let c = 0; c < 2; c++) {
     const d = buf.getChannelData(c);
-    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len) ** decay;
+    let lp = 0;
+    for (let i = pre; i < len; i++) {
+      const x = (i - pre) / (len - pre);
+      lp += ((Math.random() * 2 - 1) - lp) * (0.9 - 0.6 * x); // the tail darkens as it fades
+      d[i] = lp * Math.exp(-decay * 2.2 * x) * (1 - x);
+    }
   }
   return buf;
 }
@@ -56,6 +62,9 @@ function impulse(ctx, seconds = 2.8, decay = 3) {
 // LEVEL/DEPTH response: rises faster than linear so the knob's middle already sounds, and the
 // end of its travel is the full effect (as loud as the music or more, long feedback).
 const curve = (d) => Math.max(0, Math.min(1, d)) ** 0.7;
+
+/** One effect graph on any context (the smoke test measures each one offline). */
+export const buildFx = (ctx, id) => build(ctx, id);
 
 function build(ctx, id) {
   const input = ctx.createGain();
@@ -112,22 +121,29 @@ function build(ctx, id) {
       pre.type = 'highpass'; pre.frequency.value = 250;
       input.connect(pre); pre.connect(conv); conv.connect(output);
       nodes.push(conv, pre);
-      fx.setDepth = (d) => { output.gain.value = 2 * curve(d); };
-      fx.dryLevel = (d) => 1 - 0.45 * d; // a full reverb washes over the dry sound
+      // The wet comes in from the first quarter of the knob; at the end the dry sound is nearly gone.
+      fx.setDepth = (d) => { output.gain.value = 3.0 * Math.max(0, Math.min(1, d)) ** 0.55; };
+      fx.dryLevel = (d) => 1 - 0.8 * Math.max(0, Math.min(1, d)) ** 1.5;
       break;
     }
     case 'FLANGER': {
+      // Jet sweep over the beats: the delay glides 0.3 → 8 ms and back (one cycle = the beat
+      // length), feedback through a low cut so the comb rings without booming. LEVEL/DEPTH: from a
+      // hint of flanger to the deep jet (the dry sound stays: the notches come from the mix).
+      const lo = 0.0003; const hi = 0.008;
       const delay = ctx.createDelay(0.05);
-      delay.delayTime.value = 0.004;
-      const depth = ctx.createGain(); depth.gain.value = 0.003;
-      const fb = ctx.createGain(); fb.gain.value = 0.6;
+      delay.delayTime.value = (lo + hi) / 2;
+      const sweep = ctx.createGain(); sweep.gain.value = (hi - lo) / 2;
+      const fb = ctx.createGain(); fb.gain.value = 0.5;
+      const cut = ctx.createBiquadFilter(); cut.type = 'highpass'; cut.frequency.value = 180; cut.Q.value = 0.6;
+      const wet = ctx.createGain();
       const o = lfo('triangle');
-      o.connect(depth); depth.connect(delay.delayTime);
-      input.connect(output); input.connect(delay); delay.connect(fb); fb.connect(delay); delay.connect(output);
-      nodes.push(delay, depth, fb);
-      fx.setBeat = (s) => { o.frequency.value = 1 / s; };
-      fx.setDepth = (d) => { fb.gain.value = 0.35 + 0.6 * d; depth.gain.value = 0.001 + 0.006 * d; };
-      fx.dryLevel = () => 0;
+      o.connect(sweep); sweep.connect(delay.delayTime);
+      input.connect(delay); delay.connect(cut); cut.connect(fb); fb.connect(delay); delay.connect(wet); wet.connect(output);
+      nodes.push(delay, sweep, fb, cut, wet);
+      fx.setBeat = (s) => { o.frequency.value = 1 / Math.max(0.05, s); };
+      fx.setDepth = (d) => { const x = Math.max(0, Math.min(1, d)); fb.gain.value = 0.45 + 0.3 * x; wet.gain.value = 0.95 * x ** 0.8; };
+      fx.dryLevel = (d) => 1 - 0.3 * Math.max(0, Math.min(1, d));
       break;
     }
     case 'PHASER': {
@@ -184,8 +200,8 @@ function build(ctx, id) {
       fx.activate = () => node.port.postMessage({ mode });
       fx.deactivate = () => node.port.postMessage({ mode: 'off' });
       fx.setBeat = (s) => node.port.postMessage({ len: s });
-      fx.setDepth = (d) => { output.gain.value = 0.5 + d * 0.5; };
-      fx.dryLevel = () => 0;
+      fx.setDepth = (d) => { output.gain.value = curve(d); };
+      fx.dryLevel = (d) => 1 - Math.max(0, Math.min(1, d));
       break;
     }
     case 'PITCH': {
@@ -231,7 +247,7 @@ function build(ctx, id) {
       input.connect(comb); comb.connect(fb); fb.connect(comb); comb.connect(wet); wet.connect(output);
       const dry = ctx.createGain(); input.connect(dry); dry.connect(output);
       nodes.push(comb, fb, wet, dry);
-      fx.setDepth = (d) => { wet.gain.value = curve(d); dry.gain.value = 1 - d * 0.9; fb.gain.value = 0.6 + 0.35 * d; comb.delayTime.value = 0.004 + 0.01 * (1 - d); };
+      fx.setDepth = (d) => { wet.gain.value = 0.55 * curve(d); dry.gain.value = 1 - d * 0.9; fb.gain.value = 0.6 + 0.28 * d; comb.delayTime.value = 0.004 + 0.01 * (1 - d); };
       fx.dryLevel = () => 0;
       break;
     }
@@ -272,8 +288,8 @@ function build(ctx, id) {
       fx.activate = () => node.port.postMessage({ mode: 'roll' });
       fx.deactivate = () => node.port.postMessage({ mode: 'off' });
       fx.setBeat = (s) => node.port.postMessage({ len: s });
-      fx.setDepth = (d) => { output.gain.value = 0.6 + 0.4 * d; };
-      fx.dryLevel = () => 0.35;
+      fx.setDepth = (d) => { output.gain.value = curve(d); };
+      fx.dryLevel = (d) => 1 - 0.8 * Math.max(0, Math.min(1, d));
       break;
     }
     case 'MOBIUS SAW':
@@ -287,13 +303,13 @@ function build(ctx, id) {
         const g = ctx.createGain(); g.gain.value = 0.5;
         input.connect(d); d.connect(g); g.connect(output);
         nodes.push(d, depth, g);
-        return { o, depth, phaseDelay };
+        return { o, depth, g, phaseDelay };
       };
       const taps = [mk(0), mk(0.5)];
-      input.connect(output);
       fx.setBeat = (s) => taps.forEach((t) => { t.o.frequency.value = 1 / s; });
-      fx.setDepth = (d) => taps.forEach((t) => { t.depth.gain.value = 0.001 + 0.007 * d; });
-      fx.dryLevel = () => 0;
+      // sweep 0.5–9.5 ms at most (never through 0); LEVEL/DEPTH: how much of the endless sweep is heard
+      fx.setDepth = (d) => taps.forEach((t) => { const x = Math.max(0, Math.min(1, d)); t.depth.gain.value = 0.002 + 0.0025 * x; t.g.gain.value = 0.5 * x ** 0.8; });
+      fx.dryLevel = (d) => 1 - 0.35 * Math.max(0, Math.min(1, d));
       break;
     }
     default: input.connect(output);
