@@ -71,6 +71,7 @@ export class DeckView {
     this.samplerBank = d.index % 2;
     this.padMode = 'HOT CUE';
     this.padPage = 0; // page of 8 in the 16-value pad tables (shared with the controller)
+    this.pagesByMode = {}; // the page each pad mode was left on: coming back to a mode reopens it
     this.kbCue = 0; // KEYBOARD plays from this hot cue
     this.pads = Array.from({ length: 8 }, (_, i) => {
       const pad = h('button.pad', {}, h('span.pad-letter'), h('span.pad-time'));
@@ -208,7 +209,7 @@ export class DeckView {
     const changed = mode !== this.padMode || bank !== this.bank;
     this.padMode = mode;
     this.bank = BANKS[mode] ? bank : 0;
-    if (changed) this.padPage = 0;
+    if (changed) this.padPage = Math.max(0, Math.min(padPages(mode) - 1, this.pagesByMode[mode] ?? 0));
     if (changed) this.buildPageBar();
     this.refresh();
     if (!fromController) this.app.onPadModeChange?.(this.deck.index, mode);
@@ -217,6 +218,7 @@ export class DeckView {
   /** Page of the pad table (0 or 1); the controller's PAGE / PARAMETER buttons set it too. */
   setPadPage(page) {
     this.padPage = Math.max(0, Math.min(padPages(this.padMode) - 1, page));
+    this.pagesByMode[this.padMode] = this.padPage;
     this.refresh();
   }
 
@@ -342,6 +344,7 @@ export class DeckView {
     if (!ui) return;
     const d = this.deck;
     const pads = ui.get(`deck${d.index}.pads`);
+    if (pads?.pages && typeof pads.pages === 'object') this.pagesByMode = { ...pads.pages };
     if (pads?.mode && PAD_MODES.includes(pads.mode) && !UNAVAILABLE.has(pads.mode)) {
       this.setPadMode(pads.mode, { bank: pads.bank ?? 0, fromController: true });
       this.setPadPage(pads.page ?? 0);
@@ -357,7 +360,7 @@ export class DeckView {
   rememberUi() {
     if (!this.uiRestored || !this.app.ui) return;
     const d = this.deck;
-    this.app.ui.set(`deck${d.index}.pads`, { mode: this.padMode, bank: this.bank, page: this.padPage });
+    this.app.ui.set(`deck${d.index}.pads`, { mode: this.padMode, bank: this.bank, page: this.padPage, pages: this.pagesByMode });
     this.app.ui.set(`deck${d.index}.sizes`, { loop: d.beatLoopSize, jump: d.beatJumpSize });
   }
 

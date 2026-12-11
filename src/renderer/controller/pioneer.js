@@ -542,6 +542,7 @@ export class PioneerController {
     // Plugin "tempoInvert": faders whose value grows toward the top (Numark).
     const sign = (!!this.app.library.settings.controllerTempoInvert !== !!this.plugin.tempoInvert) ? -1 : 1;
     const pct = sign * (v01 * 2 - 1) * d.tempoRange;
+    if (!s.tempoCaught && !d.loaded) s.tempoCaught = true; // nothing playing to jump: follow the fader as it is
     if (!s.tempoCaught) {
       const prev = s.lastTempo;
       s.lastTempo = pct;
