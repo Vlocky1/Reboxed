@@ -2,8 +2,9 @@
 // master tempo, key shift, slip, reverse and beat sync. Audio runs in deck-processor.js.
 
 import { toBeatgrid } from '../../shared/beatgrid.js';
-import { finePeaks } from '../../shared/dsp/waveform.js';
-import { toCompactPcm, COMPACT_SCALE } from '../../shared/pcm.js';
+import { finePeaks, finePeaksSteps } from '../../shared/dsp/waveform.js';
+import { Pacer } from './pace.js';
+import { toCompactPcm, COMPACT_SCALE, pcmCopySteps } from '../../shared/pcm.js';
 import { transposeKey } from '../../shared/keys.js';
 
 /** Insert [a, b) into a sorted list of disjoint ranges, merging neighbours. */
@@ -106,6 +107,7 @@ export class Deck extends EventTarget {
 
   onWorklet(m) {
     // A report produced before the worklet saw our latest command (play, seek...) would undo it.
+    if (m.type === 'free') { this.freed = (this.freed ?? 0) + m.n; return; } // dropped here, freed by this thread
     if (m.seq !== undefined && m.seq < (this.seq ?? 0)) return;
     if (m.type === 'pos') {
       const wasPlaying = this.lastReport.playing;
@@ -158,16 +160,13 @@ export class Deck extends EventTarget {
    * @param {object} analysis stored analysis {beatgrid, waveform, key, loudness}
    */
   setLoaded(track, buffer, analysis) {
-    const decoded = [];
-    for (let c = 0; c < Math.min(2, buffer.numberOfChannels); c++) decoded.push(buffer.getChannelData(c));
-    this.fine = finePeaks(decoded, buffer.sampleRate); // zoomed-in waveform (real wave shape)
-    // The worklet takes its own copy over: half the size in low memory mode.
-    const compact = !!this.engine.compactPcm;
-    const channels = decoded.map((c) => (compact ? toCompactPcm(c) : c.slice()));
-    this.post({ type: 'load', channels, sampleRate: buffer.sampleRate, scale: compact ? COMPACT_SCALE : 1 }, channels.map((c) => c.buffer));
+    const p = buffer instanceof AudioBuffer ? Deck.prepareNow(buffer, !!this.engine.compactPcm) : buffer;
+    this.fine = p.fine; // zoomed-in waveform (real wave shape)
+    this.post({ type: 'load', channels: p.channels, sampleRate: p.sampleRate, scale: p.compact ? COMPACT_SCALE : 1 }, p.channels.map((c) => c.buffer));
+    this.dropStemPatches();
     this.track = track;
     this.analysis = analysis;
-    this.duration = buffer.duration;
+    this.duration = p.duration;
     this.loop = null;
     this.lastLoop = null;
     this.playing = false;
@@ -190,7 +189,33 @@ export class Deck extends EventTarget {
     this.emit('load');
   }
 
+  /**
+   * What the deck needs from a decoded track (fine waveform + its own copy of the audio: half the
+   * size in low memory mode), made a slice at a time so the decks that play keep the processor.
+   * The deck goes on playing its current track meanwhile; setLoaded() then swaps at once.
+   * @param {AudioBuffer} buffer @param {(f: number) => void} [onProgress] 0..1
+   */
+  async prepare(buffer, onProgress) {
+    const compact = !!this.engine.compactPcm;
+    const decoded = [];
+    for (let c = 0; c < Math.min(2, buffer.numberOfChannels); c++) decoded.push(buffer.getChannelData(c));
+    const pacer = new Pacer();
+    const parts = 1 + decoded.length;
+    const fine = await pacer.run(finePeaksSteps(decoded, buffer.sampleRate), (f) => onProgress?.(f / parts));
+    const channels = [];
+    for (const c of decoded) channels.push(await pacer.run(pcmCopySteps(c, compact), (f) => onProgress?.((1 + channels.length + f) / parts)));
+    return { fine, channels, compact, sampleRate: buffer.sampleRate, duration: buffer.duration };
+  }
+
+  /** prepare() in one go (tests, synthetic tracks). */
+  static prepareNow(buffer, compact) {
+    const decoded = [];
+    for (let c = 0; c < Math.min(2, buffer.numberOfChannels); c++) decoded.push(buffer.getChannelData(c));
+    return { fine: finePeaks(decoded, buffer.sampleRate), channels: decoded.map((c) => (compact ? toCompactPcm(c) : c.slice())), compact, sampleRate: buffer.sampleRate, duration: buffer.duration };
+  }
+
   unload() {
+    this.dropStemPatches();
     this.post({ type: 'unload' });
     this.track = null; this.analysis = null; this.duration = 0; this.loop = null; this.lastLoop = null; this.playing = false;
     this.stemsReady = false; this.stemsComplete = false; this.stemRanges = []; this.stemEnv = null; this.vocals = []; this.fine = null;
@@ -419,6 +444,7 @@ export class Deck extends EventTarget {
 
   /** Complete stems (cache). @param {Int16Array[]} pcm [drums, bass, other, vocals] stereo at `rate` */
   setStems(pcm, rate, vocals = [], { quality, env } = {}) {
+    this.dropStemPatches();
     this.post({ type: 'stems', stems: pcm, rate }, pcm.map((a) => a.buffer));
     this.stemsReady = true;
     this.stemsComplete = true;
@@ -435,7 +461,11 @@ export class Deck extends EventTarget {
 
   /** Start receiving stems progressively (separation running). */
   initStems(frames, rate, quality) {
-    this.post({ type: 'stemsInit', frames, rate });
+    this.dropStemPatches();
+    // The empty stems are made here and handed over: hundreds of MB allocated on the audio thread
+    // was a gap in the sound.
+    const stems = [0, 1, 2, 3].map(() => new Int16Array(frames * 2));
+    this.post({ type: 'stemsInit', frames, rate, stems }, stems.map((a) => a.buffer));
     this.stemsReady = false;
     this.stemsComplete = false;
     this.stemQuality = quality;
@@ -450,7 +480,7 @@ export class Deck extends EventTarget {
   /** One finished block: [start, start+length) frames, with its envelope points. */
   patchStems(start, pcm, env, quality) {
     const length = pcm[0].length / 2;
-    this.post({ type: 'stemsPatch', start, pcm }, pcm.map((a) => a.buffer));
+    this.queueStemPatch(start, pcm);
     this.stemQuality = quality ?? this.stemQuality;
     this.stemRanges = mergeRange(this.stemRanges ?? [], [start, start + length]);
     if (this.stemEnv && env) {
@@ -464,6 +494,37 @@ export class Deck extends EventTarget {
     if (!wasReady && this.fxParts.some(Boolean)) this.applyFxParts();
     if (!wasReady) { this.applyIso(); this.emit('stems'); }
   }
+
+  /**
+   * The worklet copies each block into its stems on the audio thread: big blocks go in pieces of
+   * at most STEM_PIECE frames, one every few ms, so a copy never takes a slice of the sound.
+   */
+  queueStemPatch(start, pcm) {
+    const len = pcm[0].length / 2;
+    this.stemPatches ??= [];
+    for (let a = 0; a < len; a += Deck.STEM_PIECE) {
+      const z = Math.min(len, a + Deck.STEM_PIECE);
+      const piece = a === 0 && z === len ? pcm : pcm.map((x) => x.slice(2 * a, 2 * z));
+      this.stemPatches.push({ start: start + a, pcm: piece });
+    }
+    if (this.stemTimer) return;
+    const send = () => {
+      const p = this.stemPatches.shift();
+      if (p) this.post({ type: 'stemsPatch', start: p.start, pcm: p.pcm }, p.pcm.map((x) => x.buffer));
+      this.stemTimer = this.stemPatches.length ? setTimeout(send, 4) : null;
+    };
+    send();
+  }
+
+  /** Pieces still waiting belong to the stems being replaced. */
+  dropStemPatches() {
+    this.stemPatches = [];
+    clearTimeout(this.stemTimer);
+    this.stemTimer = null;
+  }
+
+  /** Stem frames per piece sent to the worklet (2 s: about 1.4 MB copied). */
+  static STEM_PIECE = 88200;
 
   /** Fraction (0..1) of the track whose stems are available. */
   stemCoverage() {

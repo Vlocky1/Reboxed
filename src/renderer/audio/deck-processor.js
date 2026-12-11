@@ -172,10 +172,21 @@ class DeckProcessor extends AudioWorkletProcessor {
 
   toFrames(sec) { return sec * this.srcRate; }
 
+  /**
+   * Buffers let go of (old track, old stems) go back to the main thread to be freed there: freeing
+   * hundreds of MB is the garbage collector's work, and here it would run on the audio thread.
+   */
+  release(...bufs) {
+    const list = [];
+    for (const b of bufs.flat()) if (b?.buffer && b.buffer.byteLength) list.push(b.buffer);
+    if (list.length) this.port.postMessage({ type: 'free', n: list.length }, list);
+  }
+
   onMessage(m) {
     if (m.seq !== undefined) this.seq = m.seq;
     switch (m.type) {
       case 'load':
+        this.release(this.channels, this.stems);
         this.channels = m.channels;
         this.pcmScale = m.scale ?? 1;
         this.length = m.channels[0].length;
@@ -183,14 +194,16 @@ class DeckProcessor extends AudioWorkletProcessor {
         this.pos = 0; this.slipPos = 0; this.playing = false; this.loop = null; this.slipActive = false;
         this.stems = null; this.blend = 0;
         break;
-      case 'unload': this.channels = null; this.length = 0; this.playing = false; this.stems = null; break;
+      case 'unload': this.release(this.channels, this.stems); this.channels = null; this.length = 0; this.playing = false; this.stems = null; break;
       case 'stems': // complete stems (from the cache)
+        this.release(this.stems);
         this.stems = m.stems;
         this.stemRate = m.rate;
         this.stemReady = null; // null = everything ready
         break;
       case 'stemsInit': { // progressive separation: empty buffers + a map of ready blocks
-        this.stems = [0, 1, 2, 3].map(() => new Int16Array(m.frames * 2));
+        this.release(this.stems);
+        this.stems = m.stems ?? [0, 1, 2, 3].map(() => new Int16Array(m.frames * 2));
         this.stemRate = m.rate;
         const blocks = Math.ceil(m.frames / STEM_BLOCK);
         this.stemReady = new Uint8Array(blocks);
@@ -203,6 +216,7 @@ class DeckProcessor extends AudioWorkletProcessor {
         const { start, pcm } = m;
         const len = pcm[0].length / 2;
         for (let s = 0; s < 4; s++) this.stems[s].set(pcm[s], start * 2);
+        this.release(pcm);
         if (this.stemReady) {
           for (let b = Math.floor(start / STEM_BLOCK); b <= Math.floor((start + len - 1) / STEM_BLOCK); b++) {
             const a = Math.max(start, b * STEM_BLOCK); const z = Math.min(start + len, (b + 1) * STEM_BLOCK);
