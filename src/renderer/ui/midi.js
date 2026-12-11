@@ -55,6 +55,22 @@ export function buildTargets(app) {
   return t;
 }
 
+/**
+ * Pioneer "send me the position of every control" SysEx: F0 00 40 05 00 00 <model> 00 03 01 F7.
+ * The model code differs per controller and only the controller it names answers, so the request
+ * goes out for each known code (one model per entry, 12 bytes each). A plugin can give its own
+ * ("statusRequest": ["F0 ..."]).
+ */
+const PIONEER_MODELS = ['00 02', '00 04', '03 24', '00 0e', '00 0d', '00 14', '01 00', '00 09', '01 0b', '00 0a', '00 13', '00 17',
+  '03 05', '01 0c', '02 07', '01 0d', '03 0d', '02 00', '02 09', '03 08', '02 06', '02 0a', '02 0c', '02 0d', '04 0b', '00 34',
+  '03 0c', '04 07', '05 08', '04 05', '04 02', '04 01', '04 04', '04 06', '04 0c', '04 08', '06 08', '04 0d'];
+const hexBytes = (hex) => String(hex).trim().split(/\s+/).map((x) => parseInt(x, 16));
+export function statusRequests(device, plugin = {}) {
+  if (Array.isArray(plugin.statusRequest)) return plugin.statusRequest.map(hexBytes).filter((b) => b.every((x) => x >= 0 && x <= 255));
+  if (!/^(DDJ|XDJ|DJM)-/i.test(device ?? '')) return [];
+  return PIONEER_MODELS.map((m) => hexBytes(`F0 00 40 05 00 00 ${m} 00 03 01 F7`));
+}
+
 export class MidiController {
   constructor(app) {
     this.app = app;
@@ -167,6 +183,12 @@ export class MidiController {
     const driver = new PioneerController(this.app, profile, send, plugin);
     this.controllers.set(id, driver);
     driver.updateLeds(true);
+    // The faders and knobs as they physically are: the controller sends them all when asked, so a
+    // fader pulled down is not shown up until it moves (after the lights, like the other software).
+    if (this.access?.sysexEnabled !== false) {
+      const ask = statusRequests(profile.device, plugin);
+      if (ask.length) setTimeout(() => { if (this.controllers.get(id) === driver) for (const b of ask) send(b); }, 150);
+    }
     toast(tx`${name}: controller mapping loaded (${profile.entries.length} functions)`, 4000);
     this.app.onControllerChange?.(driver);
     return driver;

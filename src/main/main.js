@@ -54,6 +54,10 @@ const appDir = smokeDir ?? join(app.getPath('appData'), 'Reboxed');
 app.setPath('userData', appDir);
 if (process.platform === 'win32') app.setAppUserModelId('com.reboxed.app');
 
+// The decks' audio thread at real-time priority: decoding, analysis and stems then wait for it,
+// not the other way round (already the default in recent Chromium on some systems).
+app.commandLine.appendSwitch('enable-features', 'AudioWorkletRealtimeThread');
+
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
   { scheme: 'media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } },
