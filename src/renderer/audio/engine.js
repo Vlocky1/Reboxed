@@ -19,6 +19,21 @@ function lr4(ctx, type, freq) {
 export const dbToGain = (db) => (db <= -40 ? 0 : 10 ** (db / 20));
 
 /** Fader curve: 0..1 position -> gain. */
+/**
+ * COLOR knob as a filter (-1..1, 0 = off): left a low-pass down to about 120 Hz, right a high-pass up
+ * to about 5 kHz. The ends keep a thin sound (bass, or hats) rather than silence, the cutoff moves
+ * evenly in octaves across the travel, and the resonance stays moderate so nothing jumps in.
+ */
+export function colorFilter(v) {
+  const dead = 0.04;
+  const amt = Math.abs(v) > dead ? (Math.abs(v) - dead) / (1 - dead) : 0;
+  return {
+    lpf: v < -dead ? 20000 * 2 ** (-amt * Math.log2(20000 / 120)) : 22000,
+    hpf: v > dead ? 20 * 2 ** (amt * Math.log2(5000 / 20)) : 10,
+    q: amt > 0 ? 0.75 + amt * 1.35 : 0.7,
+  };
+}
+
 export function faderGain(v, curve = 'linear') {
   if (v <= 0) return 0;
   if (curve === 'exp') return v ** 3;
@@ -151,15 +166,13 @@ class ChannelStrip {
     const amt = Math.abs(v) > dead ? (Math.abs(v) - dead) / (1 - dead) : 0;
     // FILTER is also the tone shaping used by the other colour effects' wet paths.
     const filterOn = type === 'FILTER';
-    const q = filterOn && amt > 0 ? 1 + amt * 4 : 0.7;
+    const fp = colorFilter(filterOn ? v : 0);
     for (const c of [this, this.twin]) {
       if (!c) continue;
       const on = filterOn && c === this.colorChain; // with FX PART SELECT only the selected parts are filtered
-      if (on && v < -dead) c.lpf.frequency.setTargetAtTime(20000 * 2 ** (-amt * 10), t, 0.01);
-      else c.lpf.frequency.setTargetAtTime(22000, t, 0.01);
-      if (on && v > dead) c.hpf.frequency.setTargetAtTime(20 * 2 ** (amt * 9.5), t, 0.01);
-      else c.hpf.frequency.setTargetAtTime(10, t, 0.01);
-      c.lpf.Q.value = on ? q : 0.7; c.hpf.Q.value = on ? q : 0.7;
+      c.lpf.frequency.setTargetAtTime(on ? fp.lpf : 22000, t, 0.015);
+      c.hpf.frequency.setTargetAtTime(on ? fp.hpf : 10, t, 0.015);
+      c.lpf.Q.setTargetAtTime(on ? fp.q : 0.7, t, 0.015); c.hpf.Q.setTargetAtTime(on ? fp.q : 0.7, t, 0.015);
     }
     if (filterOn) { this.cfx?.set(0, 0); return; }
     this.ensureCfx(type).set(amt, Math.sign(v));

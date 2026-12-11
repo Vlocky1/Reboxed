@@ -68,10 +68,13 @@ export const COLUMNS = {
 
 /** Preview images by track waveform data, width and colour style (rows are re-created on scroll). */
 const previewCache = new Map();
+/** A cue's colour as on the decks: hot cues their own, memory cues red, loops yellow when uncoloured. */
+const cueColor = (c) => (c.kind === 'hot' ? (c.color ?? (c.end !== undefined ? '#ffd400' : '#3fdc5a')) : c.kind === 'mixin' ? '#3fdc5a' : c.kind === 'mixout' ? '#ff3fa0' : '#ff3b3b');
 
 /** Small whole-track waveform of a row (Preview column), from track.wavePreview. */
-function previewCanvas(b64, width, style) {
-  const key = `${width}|${style}|${b64}`;
+function previewCanvas(b64, width, style, cues = [], duration = 0) {
+  const marks = duration > 0 ? cues.filter((c) => c.start >= 0 && c.start <= duration) : [];
+  const key = `${width}|${style}|${marks.map((c) => `${c.kind}${c.start}${c.end ?? ''}${c.color ?? ''}`).join()}|${b64}`;
   let url = previewCache.get(key);
   if (!url) {
     const data = base64ToU8(b64);
@@ -93,6 +96,15 @@ function previewCanvas(b64, width, style) {
       }
       // Drawn from the baseline up, like the deck overview: lows full, mids and highs inside.
       [lo, mi * 0.62, hi * 0.38].forEach((v, b) => { const hh = (v / 255) * H; g.fillStyle = colours[b]; g.fillRect(x, H - hh, 1, hh); });
+    }
+    // Cues in their colours: loops as a band, points as a line (hot cues from the top, memory from the bottom).
+    for (const cue of marks) {
+      const x = Math.round((cue.start / duration) * W);
+      g.fillStyle = cueColor(cue);
+      if (cue.end !== undefined && cue.end > cue.start) {
+        g.globalAlpha = 0.45; g.fillRect(x, 0, Math.max(2 * dpr, Math.round(((cue.end - cue.start) / duration) * W)), H); g.globalAlpha = 1;
+      }
+      g.fillRect(x, cue.kind === 'hot' ? 0 : H * 0.45, Math.max(1, Math.round(dpr * 1.5)), cue.kind === 'hot' ? H : H * 0.55);
     }
     url = c.toDataURL();
     if (previewCache.size > 3000) previewCache.clear();
@@ -770,7 +782,7 @@ export class Browser {
         if (c === 'color') cell.style.background = COLOR_CSS[t.color] ?? 'transparent';
         else if (c === 'artwork') { if (t.artwork) cell.append(h('img.thumb', { src: mediaUrl(t.artwork), loading: 'lazy', alt: '' })); }
         else if (c === 'preview') {
-          if (t.wavePreview) cell.append(previewCanvas(t.wavePreview, this.colWidth('preview'), settings.waveformColor));
+          if (t.wavePreview) cell.append(previewCanvas(t.wavePreview, this.colWidth('preview'), settings.waveformColor, t.cues ?? [], t.duration ?? 0));
           else if (t.analyzed) this.app.fillPreview?.(t.id); // analysed before 1.18: made from the stored analysis
         }
         else if (c === 'stems') {
@@ -1023,6 +1035,14 @@ export class Browser {
         this.lib.settings = { ...this.lib.settings, relatedSeed: 'selected' };
         this.select('suggest');
       } },
+      ...(() => {
+        const played = lib.playedToday();
+        const mine = ids.filter((id) => played.has(id));
+        return played.size ? [
+          { label: tx`Mark as not played (${mine.length})`, disabled: !mine.length, action: () => lib.resetPlayed(mine) },
+          { label: tx`Reset all played marks (${played.size})`, action: () => lib.resetPlayed() },
+        ] : [];
+      })(),
       { label: tx('Rating'), submenu: [0, 1, 2, 3, 4, 5].map((n) => ({ label: n ? '★'.repeat(n) : tx('None'), action: () => ids.forEach((id) => lib.update(id, { rating: n })) })) },
       { label: tx('Color'), submenu: [{ label: tx('None'), action: () => ids.forEach((id) => lib.update(id, { color: '' })) },
         ...TRACK_COLORS.map((c) => ({ label: c.name, checked: first.color === c.name, action: () => ids.forEach((id) => lib.update(id, { color: c.name })) }))] },

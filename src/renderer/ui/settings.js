@@ -441,6 +441,8 @@ export async function openSettings(library, engine, apply, midi, app) {
       h('label', {}, 'Decks'), sel('deckCount', [[2, '2 decks'], [4, '4 decks']], Number),
       h('label', {}, tx('Sync mode')), sel('syncMode', [['beat', tx('BEAT SYNC (tempo + phase)')], ['bpm', tx('BPM SYNC (tempo only)')]]),
       h('label', {}, tx('Sync double/half BPM')), check('syncDoubleHalf'),
+      h('label', {}, tx('A loaded track waits on')), h('div', {}, sel('loadAt', [['bar1', tx('Bar 1.1')], ['cue', tx('Its first cue or loop')]]),
+        h('small.hint', {}, tx('Bar 1.1 is set from the beatgrid menu. A saved loop is turned on.'))),
       h('label', {}, tx('Load while playing')), h('div', {}, check('loadOnPlaying'), h('small.hint', {}, tx('Off: a playing deck is protected, pause it to load another track.'))),
       h('label', {}, tx('Default tempo range')), sel('defaultTempoRange', [[6, '±6%'], [10, '±10%'], [16, '±16%'], [100, 'WIDE']], Number),
       h('label', {}, tx('Auto gain')), check('autoGain'),

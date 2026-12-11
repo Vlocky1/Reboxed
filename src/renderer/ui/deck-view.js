@@ -1,5 +1,5 @@
 import { tx } from '../../shared/i18n.js';
-import { h, fmtTime, fader, contextMenu, promptText, toast } from './dom.js';
+import { h, fmtTime, fader, knob, contextMenu, promptText, toast } from './dom.js';
 import { Overview } from './waveform.js';
 import { TEMPO_RANGES, BEAT_LOOP_SIZES, BEAT_JUMP_SIZES } from '../audio/deck.js';
 import { PAD_FX } from '../audio/fx.js';
@@ -133,9 +133,9 @@ export class DeckView {
         this.keyBox,
         h('div.deck-bpmbox', {}, h('div.deck-label', {}, 'BPM'), this.bpm, this.bpmSub),
         h('div.deck-headbtns', {}, this.masterBtn, this.syncBtn, this.keySyncBtn)),
-      h('div.deck-ovrow', {}, this.timeEl, h('div.canvas-box.ov-box', {}, this.overviewCanvas, this.loadBar()), this.remainEl),
+      h('div.deck-ovrow', {}, this.timeEl, this.barsEl = h('div.deck-bars', { title: tx('Bar.beat from bar 1.1 (beatgrid menu: Set bar 1.1 at play head)') }), h('div.canvas-box.ov-box', {}, this.overviewCanvas, this.loadBar()), this.remainEl),
       h('div.deck-body', {},
-        h('div.deck-transport', {}, (this.jog = new JogWheel(d)).el, h('div.transport-row', {}, this.cueBtn, this.playBtn)),
+        h('div.deck-transport', {}, (this.jog = new JogWheel(d)).el, this.spinKnob(), h('div.transport-row', {}, this.cueBtn, this.playBtn)),
         h('div.deck-center', {},
           h('div.row.modes', {}, this.qBtn, this.mtBtn, this.slipBtn, this.revBtn, this.censorBtn, h('span.spacer'), this.modeBtn),
           h('div.pads', {}, this.pads),
@@ -170,6 +170,22 @@ export class DeckView {
     app.engine.addEventListener('master', () => this.refresh());
     this.buildPageBar();
     this.refresh();
+  }
+
+  /** SPIN: how long the platter keeps turning after a flick (backspin / frontspin), kept per deck. */
+  spinKnob() {
+    const d = this.deck;
+    const saved = this.app.library.settings.spins?.[d.index];
+    d.spin = typeof saved === 'number' ? saved : 0.4;
+    this.spinEl = knob({ label: 'SPIN', min: 0, max: 1, value: d.spin, reset: 0.4, size: 'sm',
+      onInput: (v) => {
+        d.setSpin(v);
+        clearTimeout(this.spinSave); // saved once the knob rests (each setting change redraws the browser)
+        this.spinSave = setTimeout(() => this.app.library.setSetting('spins', this.app.engine.decks.map((x) => x.spin ?? 0.4)), 400);
+      } });
+    this.spinEl.classList.add('spin-knob');
+    this.spinEl.title = tx('SPIN: how long the platter keeps turning when you let go of a spinning jog (backspin, frontspin). Turned fully left: it stops with your hand.');
+    return this.spinEl;
   }
 
   /** Bar over the overview while a track loads on this deck (filled by showLoad). */
@@ -618,7 +634,10 @@ export class DeckView {
   frame(style) {
     const d = this.deck;
     const pos = d.position();
-    this.timeEl.textContent = fmtTime(pos, true);
+    this.timeEl.textContent = pos < 0 ? `-${fmtTime(-pos, true)}` : fmtTime(pos, true);
+    const bb = d.loaded ? d.barBeat(pos) : null;
+    const bbText = bb ? `${bb.bar}.${bb.beat}` : '';
+    if (this.barsEl.textContent !== bbText) { this.barsEl.textContent = bbText; this.barsEl.classList.toggle('before', !!bb && bb.bar < 0); }
     this.remainEl.textContent = `-${fmtTime(Math.max(0, d.duration - pos), true)}`;
     this.overview.draw(style);
     this.jog.draw();

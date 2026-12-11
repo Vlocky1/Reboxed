@@ -32,7 +32,7 @@ import { automixPrompt, parseAutomixPlan, mixToJson, mixFromJson, mixCoverage } 
 import { DrumSwap } from './audio/groove.js';
 import { BeatFxUnit, PAD_FX, BEAT_FX } from './audio/fx.js';
 import { encodeWav } from '../shared/wav.js';
-import { toBeatgrid, shiftGrid, doubleGrid, halveGrid, setDownbeatAt, constantGridAt, constantFromBeats, tapBpm } from '../shared/beatgrid.js';
+import { toBeatgrid, shiftGrid, doubleGrid, halveGrid, setDownbeatAt, constantGridAt, constantFromBeats, tapBpm, remapPhrases } from '../shared/beatgrid.js';
 import { createCues } from '../shared/autocues.js';
 import { transposeKey } from '../shared/keys.js';
 import { RELEASE_FX } from './audio/deck.js';
@@ -141,7 +141,7 @@ class App {
     // Deck bar: [MASTER BEAT SYNC KEY SYNC] [pinned beatgrid buttons] [beatgrid menu] [deck menu].
     this.gridQuickBars = this.deckViews.map((v, i) => {
       const bar = this.gridQuickBar();
-      v.el.querySelector('.deck-headbtns').append(bar,
+      v.el.querySelector('.deck-headbtns').append(bar, this.gridBpmField(i),
         h('button.dbtn.small.icon-btn', { title: tx('Beatgrid'), onclick: (e) => this.gridMenu(e, i) }, icon('grid')),
         h('button.dbtn.small.icon-btn', { title: tx('Deck menu'), onclick: (e) => this.deckMenu(e, i) }, icon('more')));
       return bar;
@@ -243,7 +243,7 @@ class App {
           h('div.ggroup', { title: tx('Panels') }, this.fxBtn, this.mixerBtn, this.samplerBtn, this.padsBtn, this.plannerBtn),
           h('div.ggroup', { title: tx('Mixing helpers') }, this.mplBtn, this.automixBtn, this.automixStatus),
           h('div.ggroup', { title: tx('Tools') }, this.dlBtn, this.lyricsBtn, this.recBtn, this.recTime)),
-        h('div.gbar-right', {}, this.trialPill, this.updatePill, this.stemStatus, this.midiStatus, this.clock,
+        h('div.gbar-right', {}, this.trialPill, this.updatePill, this.stemStatus, this.perfMeter(), this.midiStatus, this.clock,
           h('button.lbtn.help-btn', { title: tx('Help: the wiki'), onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); contextMenu(r.left, r.bottom + 2, [{ label: tx('Wiki (online) ↗'), action: () => openWiki() }, { label: tx('Accounts to connect ↗'), action: () => openWiki('wiki-comptes') }, '-', { label: tx('Offline manual'), action: () => openManual() }]); } }, '?'),
           h('button.lbtn', { onclick: () => this.openSettings('appearance'), title: tx('Appearance: themes, colours, size') }, icon('palette')),
           h('button.lbtn', { onclick: () => this.openSettings(), title: tx('Preferences') }, icon('gear')))),
@@ -267,6 +267,7 @@ class App {
     // the choices kept from last time: each deck's pads and sizes, the list open in the browser
     this.deckViews.forEach((v) => v.restoreUi());
     this.browser.restoreUi();
+    this.restoreSession(); // mixer, decks, tracks as they were; a controller then sends what differs
 
     installKeyboard(this);
     this.installFileDrop();
@@ -300,7 +301,7 @@ class App {
       setTimeout(() => { if (followed()) this.downloads.checkFeeds().catch(() => {}); }, 8000);
       setInterval(() => { if (followed() && !this.downloads.checking) this.downloads.checkFeeds().catch(() => {}); }, 3600 * 1000);
     }
-    window.addEventListener('beforeunload', () => { this.library.saveNow(); });
+    window.addEventListener('beforeunload', () => { this.saveSession(); this.library.saveNow(); });
   }
 
   // ---- settings --------------------------------------------------------------------------------
@@ -312,6 +313,7 @@ class App {
     this.engine.autoGainOn = s.autoGain;
     this.engine.compactPcm = lowMemoryWanted(s.lowMemory, this.ramGB ?? 0);
     this.engine.syncMode = s.syncMode;
+    this.engine.loadAt = s.loadAt ?? 'bar1';
     this.engine.syncDoubleHalf = s.syncDoubleHalf;
     this.engine.decks.forEach((d) => { if (!d.loaded) d.tempoRange = s.defaultTempoRange; });
     if (s.masterDevice) {
@@ -429,21 +431,102 @@ class App {
   }
 
   get deckCount() { return this.library.settings.deckCount === 4 ? 4 : 2; }
-  visibleDecks() { return this.engine.decks.slice(0, this.deckCount); }
+  /** In the 2-deck view: the deck on each side (left 1 or 3, right 2 or 4), as the controller's DECK buttons chose. */
+  get sides() { return this.deckSides ?? [0, 1]; }
+  visibleDecks() { return this.deckOrderNow().map((i) => this.engine.decks[i]).sort((a, b) => a.index - b.index); }
+  deckOrderNow() { return this.deckCount === 4 ? deckOrder(4) : this.sides; }
 
-  /** 2-deck: [1] mixer [2]   4-deck: [3][1] mixer [2][4], like the channels of a 4-deck controller. */
-  applyLayout() {
+  /**
+   * A controller switched one side to deck 3 / 4 (or back to 1 / 2): in the 2-deck view that side
+   * shows the deck chosen, the other stays. The 4-deck view is only chosen by hand.
+   */
+  showDeckOnSide(i) {
+    if (!(i >= 0 && i <= 3)) return;
+    const s = [...this.sides];
+    if (s[i % 2] === i) return;
+    s[i % 2] = i;
+    this.deckSides = s;
+    this.ui?.set('deckSides', s);
+    if (this.deckCount === 2) this.applyLayout({ keepPlaying: true });
+  }
+
+  /** 2-deck: [1 or 3] mixer [2 or 4]   4-deck: [3][1] mixer [2][4], like the channels of a 4-deck controller. */
+  applyLayout({ keepPlaying = false } = {}) {
     const n = this.deckCount;
-    this.engine.decks.slice(n).forEach((d) => { if (d.playing) d.pause(); });
-    const order = deckOrder(n);
+    this.deckSides ??= (() => { const s = this.ui?.get('deckSides'); return Array.isArray(s) && [0, 2].includes(s[0]) && [1, 3].includes(s[1]) ? s : [0, 1]; })();
+    const order = this.deckOrderNow();
+    // going back to 2 decks by hand: the decks that leave the screen stop (a DECK button does not stop them)
+    if (!keepPlaying && n === 2) this.engine.decks.forEach((d, i) => { if (!order.includes(i) && d.playing) d.pause(); });
     const views = order.map((i) => this.deckViews[i].el);
     this.decksEl.classList.toggle('four', n === 4);
     this.wavesEl.classList.toggle('four', n === 4);
     this.decksEl.replaceChildren(...views.slice(0, n / 2), this.mixer.el, ...views.slice(n / 2));
     this.wavesEl.replaceChildren(...order.map((i) => this.waveRows[i]));
     this.layoutBtns?.forEach((b, k) => b.classList.toggle('on', k === (n === 4 ? 1 : 0)));
-    this.mixer.setDeckCount(n);
+    this.mixer.setDeckCount(n, order);
     this.browser?.renderTree();
+  }
+
+  /**
+   * CPU / GPU / RAM gauge (top bar, left of the controller): three small bars, green → orange → red,
+   * the figures in its tooltip. Read every 2 s from the main process.
+   */
+  perfMeter() {
+    const bar = (k) => h(`span.pm-bar.pm-${k}`, {}, h('i'));
+    const bars = { cpu: bar('cpu'), gpu: bar('gpu'), ram: bar('ram') };
+    const el = h('span.gstat.perf-meter', {}, h('span.pm-lbl', {}, 'C'), bars.cpu, h('span.pm-lbl', {}, 'G'), bars.gpu, h('span.pm-lbl', {}, 'R'), bars.ram);
+    const set = (b, pct) => {
+      const v = pct === null ? 0 : Math.max(0, Math.min(100, pct));
+      b.firstChild.style.height = `${Math.max(8, v)}%`;
+      b.dataset.level = pct === null ? 'none' : v >= 80 ? 'high' : v >= 50 ? 'mid' : 'low';
+    };
+    const tick = async () => {
+      if (document.hidden || !window.rb.perf) return;
+      try {
+        const p = await window.rb.perf();
+        this.lastPerf = p;
+        set(bars.cpu, p.cpu); set(bars.gpu, p.gpu); set(bars.ram, p.ramSysPct);
+        el.title = tx`CPU ${p.cpu.toFixed(0)}% (Reboxed, whole computer) · GPU ${p.gpu === null ? '—' : `${p.gpu}%`}${p.gpuAll !== null ? tx` (all apps ${p.gpuAll}%)` : ''} · RAM ${p.ramMB} MB for Reboxed, computer ${p.ramSysPct}% full`;
+      } catch { /* main process busy: next time */ }
+    };
+    tick();
+    setInterval(tick, 2000);
+    return el;
+  }
+
+  /**
+   * Reboxed opens as it was closed (unless "Remember my last choices" is off): every mixer control,
+   * the crossfader assigns, each deck's track, position, tempo, range and quantize. A controller
+   * connected afterwards sends its faders and knobs: where they differ, the hardware wins.
+   */
+  restoreSession() {
+    const s = this.ui?.get('session');
+    this.sessionReady = true;
+    const save = () => { clearTimeout(this.sessionTimer); this.sessionTimer = setTimeout(() => this.saveSession(), 1000); };
+    this.mixer.onState = save;
+    this.engine.decks.forEach((d) => d.addEventListener('change', (e) => { if (['load', 'tempo', 'mode', 'play'].includes(e.detail)) save(); }));
+    if (!s) return;
+    this.mixer.restore(s.mixer);
+    (s.decks ?? []).forEach((x, i) => {
+      const d = this.engine.decks[i];
+      if (!d || !x) return;
+      if ([6, 10, 16, 100].includes(x.range)) d.setTempoRange(x.range);
+      if (typeof x.tempo === 'number') d.setTempoPct(x.tempo);
+      if (typeof x.quantize === 'boolean') d.quantize = x.quantize;
+      if (x.track && this.library.get(x.track)) {
+        this.loadTrack(i, x.track).then(() => {
+          if (d.track?.id === x.track && typeof x.pos === 'number') { d.seek(x.pos); d.emit('cue'); }
+        });
+      }
+    });
+  }
+
+  saveSession() {
+    if (!this.sessionReady || !this.ui) return;
+    this.ui.set('session', {
+      mixer: this.mixer.snapshot(),
+      decks: this.engine.decks.map((d) => ({ track: d.track?.id ?? null, pos: d.loaded ? Math.round(d.position() * 1000) / 1000 : 0, tempo: d.tempoPct, range: d.tempoRange, quantize: d.quantize })),
+    });
   }
 
   /**
@@ -1548,6 +1631,7 @@ class App {
     const off = !ready || locked;
     return [
       { id: 'downbeat', icon: 'grid-downbeat', label: tx('Set downbeat (bar start) at play head'), disabled: off, run: set((x) => setDownbeatAt(x, d.position())) },
+      { id: 'bar1', icon: 'grid-downbeat', label: tx('Set bar 1.1 at play head'), disabled: !ready, run: () => this.setBar1(d) },
       { id: 'nudgeLeft', icon: 'grid-nudge-left', label: tx('Shift grid ← 10 ms'), disabled: off, run: set((x) => shiftGrid(x, -0.01)) },
       { id: 'nudgeRight', icon: 'grid-nudge-right', label: tx('Shift grid → 10 ms'), disabled: off, run: set((x) => shiftGrid(x, 0.01)) },
       { id: 'beatLeft', icon: 'grid-beat-left', label: tx('Shift grid ← 1 beat'), disabled: off, run: set((x) => shiftGrid(x, -d.period)) },
@@ -1650,9 +1734,83 @@ class App {
   }
 
   setTrackGrid(deck, grid) {
+    const before = deck.grid;
     const t = this.library.update(deck.track.id, { beatgrid: grid, bpm: Math.round(grid.bpm * 100) / 100 });
     deck.updateTrack(t, this.deckAnalysis(t, deck.analysis));
     deck.emit('tempo');
+    this.followPhrases(deck, before, grid);
+  }
+
+  /**
+   * The phrases after a grid edit: moved with their beats when the change is small (nudge, new
+   * downbeat, a few tenths of BPM), analysed again on the new grid when it is not (×2, ÷2, new tempo).
+   * Phrases corrected by hand are only moved.
+   */
+  async followPhrases(deck, before, grid) {
+    const id = deck.track?.id;
+    const info = deck.analysis?.phrases;
+    if (!id || !before || !info?.phrases?.length) return;
+    const moved = remapPhrases(info.phrases, before, grid);
+    const apply = async (phrases) => {
+      const stored = await window.rb.getAnalysis(id).catch(() => null);
+      if (stored) await window.rb.putAnalysis(id, { ...stored, phrases });
+      const t = this.library.get(id);
+      for (const d of this.engine.decks) if (d.track?.id === id) d.updateTrack(t, this.deckAnalysis(t, { ...d.analysis, phrases }));
+    };
+    if (moved) { await apply({ ...info, phrases: moved }); return; }
+    if (info.edited) { toast(tx('Phrases corrected by hand are kept: the tempo changed too much to move them')); return; }
+    clearTimeout(this.phraseTimer); // re-analysed once the edits stop (×2 then ÷2…)
+    this.phraseTimer = setTimeout(async () => {
+      try {
+        const t = this.library.get(id);
+        const buffer = await this.analyzer.decode(t.path);
+        await this.refreshPhrases(id, buffer, t.beatgrid);
+      } catch (err) { console.warn('phrases', err); }
+    }, 800);
+  }
+
+  /** The track's BPM beside the beatgrid buttons: type a value + Enter to set the grid's tempo. */
+  gridBpmField(i) {
+    const d = this.engine.decks[i];
+    const input = h('input.grid-bpm', { type: 'text', inputMode: 'decimal', spellcheck: false, title: tx('Track BPM (its beatgrid): type a value and press Enter. The beat at the play head stays in place.') });
+    const show = () => {
+      if (document.activeElement === input) return;
+      input.value = d.loaded && d.grid ? d.grid.bpm.toFixed(2) : '';
+      input.disabled = !d.loaded || !d.grid;
+    };
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation(); // typing digits must not trigger the keyboard shortcuts
+      if (e.key === 'Enter') { const v = parseFloat(input.value.replace(',', '.')); input.blur(); if (!this.setTrackBpm(d, v)) show(); }
+      if (e.key === 'Escape') { input.blur(); show(); }
+    });
+    input.addEventListener('focus', () => input.select());
+    input.addEventListener('blur', () => setTimeout(show));
+    d.addEventListener('change', (e) => { if (['load', 'tempo', 'cues'].includes(e.detail)) show(); });
+    show();
+    return input;
+  }
+
+  /** Bar 1.1 on the beat nearest the play head: it becomes a downbeat (red line), bars count from it. */
+  setBar1(d) {
+    if (!d.loaded || !d.grid) { toast(tx('Load an analyzed track first')); return; }
+    const t = d.bg.snap(d.position());
+    if (!d.track.gridLocked && !d.bg.isDownbeat(Math.round(d.bg.indexAt(t)))) this.setTrackGrid(d, setDownbeatAt(d.grid, t));
+    const fresh = this.library.update(d.track.id, { bar1: Math.round(t * 1000) / 1000 });
+    d.updateTrack(fresh, d.analysis);
+    d.emit('tempo');
+    toast(tx`Bar 1.1 set at ${t.toFixed(2)} s`);
+  }
+
+  /** BPM typed on the deck bar: a constant grid at that tempo, the beat at the play head kept in place. */
+  setTrackBpm(d, bpm) {
+    if (!d.loaded || !d.grid) { toast(tx('Load an analyzed track first')); return false; }
+    if (d.track.gridLocked) { toast(tx('Beatgrid is locked')); return false; }
+    if (!(bpm >= 40 && bpm <= 300)) { toast(tx('BPM between 40 and 300')); return false; }
+    const anchor = d.bg.snap(d.position());
+    const barBeat = d.bg.barPos(Math.round(d.bg.indexAt(anchor))) + 1;
+    if (d.grid.beats) this.library.update(d.track.id, { dynamicGrid: false }, { silent: true });
+    this.setTrackGrid(d, constantGridAt(bpm, anchor, barBeat));
+    return true;
   }
 
   async tapTempo(deck) {
@@ -1817,12 +1975,14 @@ class App {
       const stemMode = this.library.settings.stemWaveform;
       // The zoom is real (listening) time, like rekordbox: a faster deck shows more of its track,
       // so decks at the same BPM show beat grids of the same size, lined up when synced.
-      this.visibleDecks().forEach((d, i) => {
+      const shown = this.visibleDecks();
+      shown.forEach((d) => {
+        const i = d.index;
         drawDetail(this.waveCanvases[i], d, { style, spanSec: this.zoom * (d.rate || 1), color: DECK_COLORS[i], stemMode });
         this.waveRows[i].classList.toggle('looping', !!d.loop);
       });
       lap('waveforms');
-      this.deckViews.slice(0, this.deckCount).forEach((v) => v.frame(style));
+      shown.forEach((d) => this.deckViews[d.index].frame(style));
       lap('decks');
       this.mixer.frame();
       lap('mixer');
@@ -1866,7 +2026,7 @@ async function smoke(app) {
   // REBOXED_SMOKE_TIMING=soft (a busy machine): the steps that measure real time (frame rate, play
   // speed) are reported (ok: false, soft: true) but do not stop the run; the report stays not ok.
   const softTiming = (await window.rb.smokeEnv?.('REBOXED_SMOKE_TIMING')) === 'soft';
-  const TIMING = /^frame rate|^tempo fader changes the speed|^beat loop holds|^synced deck fader|^loading beside a playing deck never holds/;
+  const TIMING = /^every Beat FX: LEVEL|^frame rate|^tempo fader changes the speed|^beat loop holds|^synced deck fader|^loading beside a playing deck never holds/;
   const step = (name, ok, info = '') => {
     const soft = !ok && softTiming && TIMING.test(name);
     report.steps.push({ name, ok, info, ...(soft ? { soft: true } : {}) });
@@ -2095,6 +2255,84 @@ async function smoke(app) {
       const saved = lib.settings.keyLocks?.[0];
       d1.toggleKeyLock();
       step('MASTER TEMPO kept for the next launch', saved === !was && lib.settings.keyLocks?.[0] === was, `on → saved ${saved} · off → saved ${lib.settings.keyLocks?.[0]}`);
+    }
+    // ---- 1.50: played marks, before the start, bar 1.1, spin, phrases, BPM on the deck bar ----
+    {
+      const w = (ms) => new Promise((r) => setTimeout(r, ms));
+      const id = d1.track.id;
+      lib.addToHistory(id);
+      const marked = lib.playedToday().has(id);
+      lib.resetPlayed([id]);
+      const cleared = !lib.playedToday().has(id);
+      lib.addToHistory(id);
+      const again = lib.playedToday().has(id);
+      lib.resetPlayed();
+      step('played marks can be taken off (one track or all), playing it again marks it again', marked && cleared && again && !lib.playedToday().size, `marked ${marked} · cleared ${cleared} · again ${again} · all cleared ${!lib.playedToday().size}`);
+
+      // before the start: silence, the counter below bar 1
+      d1.pause(); d1.seek(-4); await w(120);
+      const before = d1.position();
+      const bbBefore = d1.barBeat();
+      d1.play(); await w(400);
+      const moving = d1.position() > before + 0.2 && d1.position() < 0;
+      const quiet = app.engine.levels().channels[0] < 0.01;
+      d1.pause(); d1.seek(d1.duration + 5); await w(120);
+      const past = d1.position() > d1.duration + 4;
+      step('the play head goes before the start and past the end (silence there), bars counted below 1.1', Math.abs(before + 4) < 0.05 && moving && quiet && past && bbBefore.bar < 0,
+        `seek -4 → ${before.toFixed(2)} (${bbBefore.bar}.${bbBefore.beat}) · plays into the track ${moving}, silent ${quiet} · past the end ${past}`);
+
+      // spin: a jog let go while it turns keeps turning, then stops (paused deck); SPIN 0: stops at once
+      const flick = async () => {
+        d1.pause(); d1.seek(5); await w(80);
+        d1.scratchStart();
+        for (let k = 0; k < 20; k++) { d1.scratchMove(30); await w(10); }
+        d1.scratchEnd();
+        await w(40); // the last report dates from the scratch
+        const p0 = d1.position(); await w(250); const p1 = d1.position(); await w(1600); const p2 = d1.position(); await w(200); const p3 = d1.position();
+        return { coast: p1 - p0, stopped: Math.abs(p3 - p2) < 0.01 };
+      };
+      d1.setSpin(0.4); const spun = await flick();
+      d1.setSpin(0); const dead = await flick();
+      d1.setSpin(0.4);
+      step('jog inertia: a flick keeps the record turning after the hand leaves, SPIN sets how long (0 = stops with the hand)', spun.coast > 0.25 && spun.stopped && dead.coast < 0.05 && dead.stopped && !!dv.spinEl,
+        `SPIN 0.4: ${spun.coast.toFixed(2)} s more in 250 ms, then stopped ${spun.stopped} · SPIN 0: ${dead.coast.toFixed(3)} s`);
+
+      // bar 1.1: where a track waits; set at the play head (deck 4, a track of the collection)
+      const dk = app.engine.decks[3]; const dvk = app.deckViews[3];
+      await app.loadTrack(3, lib.all().find((t) => t.title === 'Kick 128').id);
+      const kid = dk.track.id;
+      const bb0 = dk.barBeat(dk.cuePoint);
+      dk.seek(dk.beatTime(dk.beatIndexAt(0) + 9)); await w(80);
+      app.setBar1(dk);
+      const bbSet = dk.barBeat(dk.position() + 0.01);
+      const kept = typeof lib.get(kid).bar1 === 'number';
+      lib.update(kid, { bar1: undefined }); dk.updateTrack(lib.get(kid), dk.analysis);
+      await w(80);
+      dvk.frame?.('rgb');
+      step('a track waits on bar 1.1; bar 1.1 can be set at the play head; the deck counts bars', bb0?.bar === 1 && bb0?.beat === 1 && bbSet.bar === 1 && bbSet.beat === 1 && kept && /^-?\d+\.\d$/.test(dvk.barsEl.textContent),
+        `waits on ${bb0?.bar}.${bb0?.beat} · set → ${bbSet.bar}.${bbSet.beat} · deck shows "${dvk.barsEl.textContent}"`);
+
+      // phrases follow a grid nudge
+      const g0 = dk.grid;
+      let bi = Math.round(dk.bg.indexAt(4)); while (!dk.bg.isDownbeat(bi)) bi++;
+      const t0 = dk.bg.timeOf(bi);
+      dk.analysis = { ...dk.analysis, phrases: { v: 9, phrases: [{ start: t0, end: t0 + 16 * 60 / g0.bpm, bars: 4, label: 'INTRO', num: 1 }] } };
+      app.setTrackGrid(dk, shiftGrid(g0, 0.02));
+      for (let k = 0; k < 20 && Math.abs(dk.analysis.phrases.phrases[0].start - (t0 + 0.02)) > 0.002; k++) await w(50);
+      const phraseMoved = Math.abs(dk.analysis.phrases.phrases[0].start - (t0 + 0.02)) < 0.002;
+      // BPM typed on the deck bar
+      const field = dvk.el.querySelector('.grid-bpm');
+      let ret = 'not called'; const origBpm = app.setTrackBpm;
+      app.setTrackBpm = (...a) => (ret = origBpm.apply(app, a));
+      field.focus(); field.value = '125'; field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      app.setTrackBpm = origBpm;
+      await w(50);
+      const typed = dk.grid.bpm === 125 && field.value === '125.00';
+      const why = `${ret} disabled ${field.disabled} locked ${!!dk.track.gridLocked}`;
+      app.setTrackGrid(dk, g0);
+      step('phrases follow a grid edit; the BPM is typed on the deck bar beside the beatgrid buttons', phraseMoved && typed,
+        `phrase ${t0.toFixed(3)} → ${dk.analysis.phrases.phrases[0].start.toFixed(3)} after +20 ms · typed 125 → grid ${dk.grid.bpm} field ${field.value} (${why})`);
+      d1.seek(0);
     }
     d1.play();
     dv.setPadMode('HOT CUE');
@@ -2477,6 +2715,40 @@ async function smoke(app) {
       lib.setSetting('stemsQuality', 'auto');
     } else {
       report.steps.push({ name: 'stems (skipped: no model)', ok: true, info: '' });
+    }
+
+    // ---- every Beat FX measured offline: how much the sound changes along the LEVEL/DEPTH travel ----
+    {
+      const { buildFx, BEAT_FX: ALL } = await import('./audio/fx.js');
+      const rate = 48000; const secs = 2.5;
+      const noise = (() => { let x = 7; const a = new Float32Array(rate * secs); let lp = 0; for (let i = 0; i < a.length; i++) { x = (x * 16807) % 2147483647; lp += ((x / 2147483647) * 2 - 1 - lp) * 0.3; a[i] = lp * 0.8; } return a; })();
+      const measure = async (id, depth) => {
+        const ctx = new OfflineAudioContext(2, rate * secs, rate);
+        await ctx.audioWorklet.addModule(new URL('./audio/fx-processor.js', import.meta.url));
+        const buf = ctx.createBuffer(2, noise.length, rate); buf.copyToChannel(noise, 0); buf.copyToChannel(noise, 1);
+        const src = ctx.createBufferSource(); src.buffer = buf;
+        const fx = buildFx(ctx, id); fx.setBeat(0.5); fx.setDepth(depth);
+        const dry = ctx.createGain(); dry.gain.value = fx.dryLevel(depth);
+        src.connect(dry); dry.connect(ctx.destination); src.connect(fx.input); fx.output.connect(ctx.destination);
+        src.start();
+        const out = (await ctx.startRendering()).getChannelData(0);
+        fx.stop?.();
+        let e = 0; let ref = 0;
+        for (let i = rate * 0.5; i < rate * secs; i++) { const d = out[i] - noise[i]; e += d * d; ref += noise[i] * noise[i]; }
+        return Math.sqrt(e / ref);
+      };
+      const rows = []; const bad = [];
+      // ROLL, VINYL BRAKE, PITCH, HELIX get their settings by message, which an offline render does not wait for
+      for (const { id } of ALL.filter((x) => !['ROLL', 'REV ROLL', 'VINYL BRAKE', 'PITCH', 'HELIX'].includes(x.id))) {
+        const v = [];
+        for (const d of [0.1, 0.25, 0.5, 0.75, 1]) v.push(await measure(id, d));
+        rows.push(`${id} ${v.map((x) => x.toFixed(2)).join('/')}`);
+        const rising = v.every((x, i) => i === 0 || x >= v[i - 1] - 0.05);
+        if (!rising || v[1] < 0.2 * v[4] || v[4] < 0.45) bad.push(id);
+      }
+      app.fxTable = rows;
+      step('every Beat FX: LEVEL/DEPTH changes the sound along its whole travel (none silent early, none weak at the end)', !bad.length,
+        `${bad.length ? `off: ${bad.join(', ')} · ` : ''}${rows.join(' | ')}`);
     }
 
     // ---- DDJ-GRV6 (virtual port: exact messages from its rekordbox mapping) ----
@@ -4012,7 +4284,7 @@ async function smoke(app) {
         const firstIcon = bar.querySelector('.gq-btn')?.dataset.id;
         app.setGridQuick(['downbeat', 'double', 'half']);
         const pinned = [...bar.querySelectorAll('.gq-btn')].map((b) => b.dataset.id).join();
-        const placed = bar.previousElementSibling === app.deckViews[0].keySyncBtn && bar.nextElementSibling?.title === 'Beatgrid';
+        const placed = bar.previousElementSibling === app.deckViews[0].keySyncBtn && bar.nextElementSibling?.classList.contains('grid-bpm') && bar.nextElementSibling.nextElementSibling?.title === 'Beatgrid';
         const g0 = d1.grid ? { ...d1.grid } : null;
         bar.querySelector('[data-id="double"]').click(); await wait(50);
         const doubled = g0 && Math.abs(d1.grid.bpm - g0.bpm * 2) < 0.01;
@@ -4339,6 +4611,8 @@ async function smoke(app) {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const sent = [];
       const lp = app.midi.attachLaunchpad('virtual-lpx', (b) => sent.push([...b]), 'Launchpad X (virtual)');
+      step('a Launchpad starts on the wave visualizer', app.padSurface.mode === 'show' && app.padSurface.idleOverride === 'wave' && app.padSurface.frame(1).side.some((c) => c.join() === '127,127,127'),
+        `mode ${app.padSurface.mode} · background ${app.padSurface.idleOverride}`);
       app.setPadsEnabled(true);
       app.togglePads(true);
       const programmer = sent[0]?.join(',') === '240,0,32,41,2,12,14,1,247';
@@ -4402,6 +4676,36 @@ async function smoke(app) {
     const padA = app.deckViews[0].pads[0];
     step('ui hot cue pad', padA.classList.contains('set'), `${padA.className} cues=${d1.track.cues.length} loop=${!!d1.loop}`);
     step('ui frames', app.frames > 10, `${app.frames} frames`);
+    // ---- 1.50: deck 3 / 4 from the controller in the 2-deck view; session kept; computer gauge ----
+    {
+      lib.setSetting('deckCount', 2); app.applyLayout();
+      const w8 = (ms) => new Promise((r) => setTimeout(r, ms));
+      const seen = (i) => !!app.deckViews[i].el.isConnected && app.decksEl.contains(app.deckViews[i].el);
+      app.showDeckOnSide(2);
+      const left3 = app.deckCount === 2 && seen(2) && !seen(0) && seen(1) && app.mixer.stripsEl.querySelector('.strip.ch3') && !app.mixer.stripsEl.querySelector('.strip.ch1');
+      app.showDeckOnSide(3);
+      const both = seen(2) && seen(3) && app.deckCount === 2;
+      await w8(400); await window.rb.smokeShot('decks-3-4');
+      app.showDeckOnSide(0); app.showDeckOnSide(1);
+      step('DECK 3 / 4 from the controller: the 2-deck view shows it on its side, 4 decks only by hand', left3 && both && seen(0) && seen(1),
+        `deck 3 on the left ${!!left3} · 3 and 4 ${both} · back to 1 and 2 ${seen(0) && seen(1)}`);
+      // the session: mixer controls, crossfader assigns, decks
+      app.mixer.assignBtns[0].B.click();
+      app.mixer.controls.get('ch1.hi').apply(0.3);
+      app.saveSession();
+      const ses = app.ui.get('session');
+      const keptMixer = ses?.mixer?.assign?.[0] === 'B' && Math.abs(ses.mixer.v['ch1.hi'] - 0.3) < 1e-3 && ses.decks?.[0]?.track === d1.track?.id;
+      app.mixer.assignBtns[0].thru.click(); app.mixer.controls.get('ch1.hi').apply(0.5);
+      app.mixer.restore(ses.mixer);
+      const back = app.engine.channels[0].state.assign === 'B' && app.mixer.assignBtns[0].B.classList.contains('on');
+      app.mixer.assignBtns[0].thru.click(); app.mixer.controls.get('ch1.hi').apply(0.5);
+      step('Reboxed keeps its state for the next launch: mixer controls, A / THRU / B, decks and their tracks', keptMixer && back,
+        `saved assign ${ses?.mixer?.assign?.join()} · hi ${ses?.mixer?.v?.['ch1.hi']} · deck 1 track ${!!ses?.decks?.[0]?.track} · restored ${back}`);
+      const perf = await window.rb.perf();
+      const gauge = document.querySelector('.perf-meter');
+      step('CPU / GPU / RAM gauge left of the controller', typeof perf.cpu === 'number' && perf.ramMB > 0 && !!gauge && gauge.nextElementSibling === app.midiStatus,
+        `cpu ${perf.cpu}% · gpu ${perf.gpu ?? '—'} · ram ${perf.ramMB} MB (${perf.ramSysPct}%)`);
+    }
     await new Promise((r) => setTimeout(r, 1000));
     step('ui hot cue pad (1 s later)', padA.classList.contains('set'), `${padA.className} cues=${JSON.stringify(d1.track.cues)} playing=${d1.playing} bank=${app.deckViews[0].bank} mode=${app.deckViews[0].padMode}`);
     report.ok = !report.softFailed; // a soft timing failure still makes the run not ok

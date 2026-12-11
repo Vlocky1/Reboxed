@@ -207,3 +207,50 @@ export function toBeatgrid(g) {
   if (!g || !(g.bpm > 0)) return null;
   return g instanceof Beatgrid ? g : new Beatgrid(g);
 }
+
+// ---- bars: 1.1, counting, phrases that follow the grid ------------------------------------------
+
+const mod4 = (x) => ((x % 4) + 4) % 4;
+
+/**
+ * Beat index of bar 1.1: the downbeat nearest `bar1` (seconds, set by the DJ) or, by default, the
+ * first downbeat at or after the track's start.
+ */
+export function bar1Index(g, bar1) {
+  const bg = toBeatgrid(g);
+  if (!bg) return 0;
+  if (typeof bar1 === 'number') {
+    const i = Math.round(bg.indexAt(bar1));
+    const p = bg.barPos(i);
+    return p <= 1 ? i - p : i + (4 - p);
+  }
+  const i0 = Math.ceil(bg.indexAt(0) - 1e-6);
+  return i0 + mod4(-bg.barPos(i0));
+}
+
+/** Bar and beat at time t, counted from bar 1.1 (before it: -1.4, -1.3 …). */
+export function barBeatAt(g, t, bar1) {
+  const bg = toBeatgrid(g);
+  if (!bg) return null;
+  const k = Math.floor(bg.indexAt(t) + 1e-6) - bar1Index(bg, bar1);
+  return { bar: k >= 0 ? Math.floor(k / 4) + 1 : Math.floor(k / 4), beat: mod4(k) + 1 };
+}
+
+/**
+ * Phrases after a grid edit: each boundary keeps its beat (old grid → new grid) and lands on a
+ * downbeat of the new grid. null when the tempo changed too much (×2, ÷2, more than 4 %): the
+ * phrases are then analysed again.
+ * @param {{start: number, end: number, bars: number}[]} phrases
+ */
+export function remapPhrases(phrases, oldGrid, newGrid) {
+  const a = toBeatgrid(oldGrid); const b = toBeatgrid(newGrid);
+  if (!a || !b || !phrases?.length) return null;
+  if (Math.abs(b.bpm / a.bpm - 1) > 0.04) return null;
+  const down = (t) => { const i = Math.round(b.indexAt(t)); const p = b.barPos(i); return p <= 1 ? i - p : i + (4 - p); };
+  const at = (t) => down(b.timeOf(a.indexAt(t)));
+  const out = phrases.map((p) => {
+    const s = at(p.start); const e = Math.max(s + 4, at(p.end));
+    return { ...p, start: r3(b.timeOf(s)), end: r3(b.timeOf(e)), bars: Math.max(1, Math.round((e - s) / 4)) };
+  });
+  return out;
+}

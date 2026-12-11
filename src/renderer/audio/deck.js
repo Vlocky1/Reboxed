@@ -4,6 +4,7 @@
 import { toBeatgrid } from '../../shared/beatgrid.js';
 import { finePeaks, finePeaksSteps } from '../../shared/dsp/waveform.js';
 import { Pacer } from './pace.js';
+import { bar1Index, barBeatAt } from '../../shared/beatgrid.js';
 import { toCompactPcm, COMPACT_SCALE, pcmCopySteps } from '../../shared/pcm.js';
 import { transposeKey } from '../../shared/keys.js';
 
@@ -131,8 +132,11 @@ export class Deck extends EventTarget {
     const dir = this.reverse ? -1 : 1;
     let p = r.pos + (this.engine.ctx.currentTime - r.t) * this.rate * this.bend * dir;
     if (this.loop && dir > 0 && p >= this.loop.end) p = this.loop.start + ((p - this.loop.start) % (this.loop.end - this.loop.start));
-    return Math.max(0, Math.min(this.duration, p));
+    return Math.max(-Deck.EDGE, Math.min(this.duration + Deck.EDGE, p));
   }
+
+  /** Seconds the play head may go before the start / past the end of the track (silence). */
+  static EDGE = 30;
 
   slipPosition() {
     const r = this.lastReport;
@@ -146,9 +150,12 @@ export class Deck extends EventTarget {
   beatTime(i) { return this.bg ? this.bg.timeOf(i) : 0; }
   snap(t, unit = 1) {
     if (!this.bg || !this.quantize) return t;
-    return Math.max(0, this.bg.snap(t, unit));
+    return Math.max(-Deck.EDGE, this.bg.snap(t, unit));
   }
   floorBeat(t, unit = 1) { return this.bg ? this.bg.floor(t, unit) : t; }
+  /** Bar and beat at the play head, from bar 1.1 ({bar, beat}, or null without a grid). */
+  barBeat(t = this.position()) { return this.grid ? barBeatAt(this.bg, t, this.track?.bar1) : null; }
+
   /** Beat phase in [0,1). */
   phase(t = this.position()) { return this.bg ? this.bg.phase(t) : 0; }
 
@@ -182,9 +189,13 @@ export class Deck extends EventTarget {
     if (this.fxParts.some(Boolean)) this.applyFxParts();
     this.lastReport = { pos: 0, t: this.engine.ctx.currentTime, playing: false, slipPos: 0, slipActive: false };
     if (this.sync) this.applySync(true);
-    const firstMemory = (track.cues ?? []).filter((c) => c.kind === 'memory').sort((a, b) => a.start - b.start)[0];
-    this.cuePoint = firstMemory?.start ?? (this.bg ? Math.max(0, this.bg.timeOf(Math.ceil(this.bg.indexAt(0) - 1e-6))) : 0);
+    // Where the track waits (Preferences ▸ Decks & Mixer): bar 1.1, or its first cue / saved loop.
+    const bar1 = this.bg ? this.bg.timeOf(bar1Index(this.bg, track.bar1)) : 0;
+    const first = (track.cues ?? []).filter((c) => ['memory', 'hot'].includes(c.kind) && c.start >= 0).sort((a, b) => a.start - b.start)[0];
+    const atCue = this.engine.loadAt === 'cue' && first;
+    this.cuePoint = atCue ? first.start : bar1;
     this.seek(this.cuePoint);
+    if (atCue && first.end !== undefined && first.end > first.start) this.setLoop({ start: first.start, end: first.end }, true);
     this.engine.setAutoGain(this.index, analysis?.loudness);
     this.emit('load');
   }
@@ -254,7 +265,7 @@ export class Deck extends EventTarget {
   playPause() { if (this.playing) this.pause(); else this.play(); }
 
   seek(t) {
-    const pos = Math.max(0, Math.min(this.duration, t));
+    const pos = Math.max(-Deck.EDGE, Math.min(this.duration + Deck.EDGE, t));
     this.post({ type: 'seek', pos });
     this.lastReport = { ...this.lastReport, pos, t: this.engine.ctx.currentTime };
   }
@@ -395,7 +406,7 @@ export class Deck extends EventTarget {
    */
   scratchFollow(ticks) {
     if (!this.scratching) return;
-    this.scratchGoal = Math.max(0, Math.min(this.duration, (this.scratchGoal ?? this.position()) + ticks * Deck.JOG_SEC_PER_TICK));
+    this.scratchGoal = Math.max(-Deck.EDGE, Math.min(this.duration + Deck.EDGE, (this.scratchGoal ?? this.position()) + ticks * Deck.JOG_SEC_PER_TICK));
     this.post({ type: 'scratchGoal', pos: this.scratchGoal });
   }
 
@@ -403,9 +414,16 @@ export class Deck extends EventTarget {
     if (!this.scratching) return;
     this.scratching = false;
     clearInterval(this.scratchTimer);
-    this.post({ type: 'scratch', on: false });
+    this.post({ type: 'scratch', on: false, spin: this.spinSeconds() });
     this.lastReport = { ...this.lastReport, t: this.engine.ctx.currentTime, scratching: false };
   }
+
+  /**
+   * SPIN knob (0..1): how long a jog let go while turning keeps spinning before the motor takes it
+   * back to the play speed (backspin / frontspin). 0 = off: the record stops with the hand.
+   */
+  setSpin(v01) { this.spin = Math.max(0, Math.min(1, v01)); this.emit('spin'); }
+  spinSeconds() { const s = this.spin ?? 0.4; return s < 0.02 ? 0 : 0.15 + s * s * 3.85; }
 
   /** Jog side (rim) while playing: temporary pitch bend; while paused: fine search. */
   jogBend(ticks) {

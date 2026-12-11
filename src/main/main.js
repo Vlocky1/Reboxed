@@ -1,4 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, safeStorage, session, shell } from 'electron';
+import { perfSample } from './perf.js';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, extname, join, normalize, sep } from 'node:path';
@@ -462,6 +463,7 @@ function registerIpc(win) {
   ipcMain.handle('shell:showItem', (_e, path) => shell.showItemInFolder(path));
   // the download window's Paste button: the copied text (a link), capped
   ipcMain.handle('clipboard:readText', () => clipboard.readText().slice(0, 4000));
+  ipcMain.handle('perf:sample', () => perfSample());
   ipcMain.handle('app:version', () => app.getVersion());
   ipcMain.handle('app:ramGB', () => totalmem() / 1024 ** 3);
   // In-app updates (GitHub releases).
