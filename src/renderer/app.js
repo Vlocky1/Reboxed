@@ -2752,6 +2752,47 @@ async function smoke(app) {
       }
       document.querySelector('.dlc-x')?.click();
     }
+    // 1.48: the queue at the bottom of the download window; Paste reads the copied link and a pasted
+    // link downloads at once (the downloads themselves are stubbed: no network)
+    {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const dl = app.downloads;
+      const keep = { clipText: dl.clipText, resolveLink: dl.resolveLink, enqueue: dl.enqueue, jobs: dl.jobs };
+      const item = (id, title) => ({ id, title, url: `https://www.youtube.com/watch?v=${id}`, channel: 'Smoke', duration: 200 });
+      dl.jobs = new Map();
+      dl.clipText = async () => 'https://www.youtube.com/watch?v=smokePaste1';
+      dl.resolveLink = async () => ({ name: 'One video', items: [item('smokePaste1', 'Pasted track')] });
+      dl.enqueue = async (items) => { for (const it of items) dl.jobs.set(it.id, { item: it, state: 'downloading', pct: 40, eta: '00:05' }); dl.changed(); };
+      dl.save({ pasteDownloads: true });
+      dl.setSource('youtube', false);
+      dl.open('search');
+      await wait(250);
+      const queueEl = document.querySelector('.dlc .dlq');
+      const atBottom = !!queueEl && !!queueEl.previousElementSibling?.classList.contains('dlc-body') && ![...document.querySelectorAll('.dlc .seg-btn')].some((b) => /Queue|File/.test(b.textContent));
+      const emptyText = queueEl?.querySelector('.dlq-sum')?.textContent ?? '';
+      document.querySelector('.dlc .dlc-paste')?.click();
+      for (let k = 0; k < 40 && !dl.jobs.size; k++) await wait(50);
+      await wait(100);
+      const pasted = document.querySelector('.dlc .dlc-bar input.text')?.value;
+      const row = queueEl?.querySelector('.dlq-row.downloading');
+      const bar = queueEl?.querySelector('.dlq-bar')?.style.getPropertyValue('--p');
+      // a few more: the strip shows 3 and "+ n more", then unfolds to all
+      ['a2', 'a3', 'a4', 'a5'].forEach((id) => dl.jobs.set(id, { item: item(id, id), state: 'queued', pct: 0 }));
+      dl.changed();
+      await wait(50);
+      const folded = queueEl.querySelectorAll('.dlq-row').length;
+      const more = !!queueEl.querySelector('.dlq-more');
+      queueEl.querySelector('.dlq-head').click();
+      const unfolded = queueEl.querySelectorAll('.dlq-row').length;
+      await window.rb.smokeShot('dl-queue');
+      document.querySelector('.dlc-x')?.click();
+      Object.assign(dl, keep);
+      dl.queueOpen = false;
+      step('download window: queue at the bottom, Paste reads the link and downloads at once',
+        atBottom && /paste|colle/i.test(emptyText) && pasted === 'https://www.youtube.com/watch?v=smokePaste1' && !!row && bar === '40%'
+          && folded === 3 && more && unfolded === 5,
+        `bottom ${atBottom} · empty "${emptyText}" · pasted ${pasted} · row ${!!row} · bar ${bar} · folded ${folded}${more ? ' +more' : ''} · open ${unfolded}`);
+    }
     // RGB waveform look (brighter colours + beat grid lines).
     {
       const before = lib.settings.waveformColor;
@@ -2862,7 +2903,8 @@ async function smoke(app) {
       const bg = () => getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
       const before = bg();
       const closed = app.openSettings('appearance');
-      await wait(300);
+      for (let k = 0; k < 120 && !document.querySelector('.theme-card[data-theme="midnight"]'); k++) await wait(50);
+      await wait(100);
       const cards = document.querySelectorAll('.theme-card').length;
       document.querySelector('.theme-card[data-theme="midnight"]').click();
       await wait(200);
@@ -3160,7 +3202,7 @@ async function smoke(app) {
       dlc.readLink = realRead;
       const switched = dlc.source;
       step('download centre: four sources with logos, links of all four recognised',
-        tabs.join('|') === 'YouTube|SoundCloud|Spotify|Deezer|New releases|Queue' && logos === 4 && /SoundCloud/.test(scPlaceholder) && remembered === 'soundcloud'
+        tabs.join('|') === 'YouTube|SoundCloud|Spotify|Deezer|New releases' && logos === 4 && /SoundCloud/.test(scPlaceholder) && remembered === 'soundcloud'
           && kinds.join() === 'youtube,soundcloud,spotify,spotify,deezer,deezer,' && switched === 'deezer',
         `tabs ${tabs.join('|')} · logos ${logos} · ${scPlaceholder} · kinds ${kinds.join()} · switched ${switched}`);
       // 1.26.1: what is offered for download is compared with the collection
@@ -4031,7 +4073,7 @@ async function smoke(app) {
         const marks = app.waveRows[0].classList.contains('looping') && app.deckViews[0].el.classList.contains('looping') && app.deckViews[0].loopBtn.classList.contains('on');
         await window.rb.smokeShot('loop');
         d1.exitLoop();
-        await wait(100);
+        for (let k = 0; k < 40 && app.waveRows[0].classList.contains('looping'); k++) await wait(50);
         const left = !app.waveRows[0].classList.contains('looping') && d1.lastLoop?.beats === 2;
         step('an active loop stands out: yellow edge on the waveform, marks on the deck and its row', yellow && marks && left, `edge pixel rgb(${[...px].slice(0, 3)}) at x=${xEdge} · marks ${marks} · after exit ${left}`);
       }
@@ -4091,10 +4133,12 @@ async function smoke(app) {
         lib.setSetting('deckCount', n); app.applyLayout(); await wait(200);
         const cols = [...document.querySelectorAll('.deck-transport')].filter((c) => c.offsetParent);
         cols.forEach((c) => { c.style.height = n === 2 ? '160px' : '120px'; c.parentElement.style.alignItems = 'start'; });
-        await wait(300);
+        // the platter is resized on the next frames: waited for (a slow machine draws few frames)
+        const settle = async () => { await wait(300); for (let k = 0; k < 30 && !jogShape().every(([w, hh]) => Math.abs(w - hh) <= 1); k++) await wait(100); };
+        await settle();
         short.push(...jogShape());
         cols.forEach((c) => { c.style.height = ''; c.parentElement.style.alignItems = ''; });
-        await wait(300);
+        await settle();
         normal.push(...jogShape());
       }
       lib.setSetting('deckCount', decksBefore); app.applyLayout();
