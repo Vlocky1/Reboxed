@@ -97,6 +97,7 @@ class App {
     this.analyzing = false;
     this.modeOverride = new Map(); // trackId -> 'normal' | 'dynamic' for one re-analysis
     this.applySettingsToEngine();
+    this.keepKeyLocks();
 
     this.engine.onCuesChanged = (id, cues) => this.library.update(id, { cues });
     // History only in PERFORMANCE mode (CLASSIC: testing, preparing… nothing is written)
@@ -443,6 +444,23 @@ class App {
     this.layoutBtns?.forEach((b, k) => b.classList.toggle('on', k === (n === 4 ? 1 : 0)));
     this.mixer.setDeckCount(n);
     this.browser?.renderTree();
+  }
+
+  /**
+   * MASTER TEMPO of each deck is kept between launches (settings.keyLocks) and set back before a
+   * controller connects, so its MT light shows it from the first pass.
+   */
+  keepKeyLocks() {
+    const saved = this.library.settings.keyLocks ?? [];
+    this.engine.decks.forEach((d, i) => {
+      if (!!saved[i] !== d.keyLock) d.toggleKeyLock();
+      d.addEventListener('change', (e) => {
+        if (e.detail !== 'mode') return;
+        const now = this.engine.decks.map((x) => x.keyLock);
+        const before = this.library.settings.keyLocks ?? [];
+        if (now.some((v, k) => v !== !!before[k])) this.library.setSetting('keyLocks', now);
+      });
+    });
   }
 
   // ---- loading & analysis ----------------------------------------------------------------------
@@ -2060,6 +2078,24 @@ async function smoke(app) {
     const labels = dv.pads.map((p) => p.querySelector('.pad-letter').textContent).join(' ');
     step('pad beat jump (rekordbox table, on the grid)', Math.abs(jumped - 2) < 1e-6 && Math.abs(quarter - 0.25) < 1e-6 && labels === '-1/4 +1/4 -1/2 +1/2 -1 +1 -2 +2',
       `pad 8 → ${jumped.toFixed(4)} beats, pad 2 → ${quarter.toFixed(4)} · pads ${labels}`);
+    // Each pad mode reopens on the page it was left on (BEAT JUMP page 2, another mode, back).
+    dv.setPadPage(1);
+    const jumpPage2 = dv.pads.map((p) => p.querySelector('.pad-letter').textContent).join(' ');
+    dv.setPadMode('HOT CUE');
+    const hotPage = dv.padPage;
+    dv.setPadMode('BEAT JUMP');
+    const back = dv.padPage; const kept = app.ui?.get?.('deck0.pads')?.pages?.['BEAT JUMP'];
+    step('a pad mode reopens on the page it was left on', hotPage === 0 && back === 1 && dv.pads[0].querySelector('.pad-letter').textContent === jumpPage2.split(' ')[0] && (app.ui ? kept === 1 : true),
+      `BEAT JUMP page 2 (${jumpPage2}) → HOT CUE page ${hotPage + 1} → BEAT JUMP page ${back + 1} · remembered ${kept}`);
+    dv.setPadPage(0);
+    // MASTER TEMPO is kept for the next launch.
+    {
+      const was = d1.keyLock;
+      d1.toggleKeyLock();
+      const saved = lib.settings.keyLocks?.[0];
+      d1.toggleKeyLock();
+      step('MASTER TEMPO kept for the next launch', saved === !was && lib.settings.keyLocks?.[0] === was, `on → saved ${saved} · off → saved ${lib.settings.keyLocks?.[0]}`);
+    }
     d1.play();
     dv.setPadMode('HOT CUE');
     d1.setKeyShift(0);
@@ -2456,6 +2492,17 @@ async function smoke(app) {
       const press = (st, d1v) => tx([st, d1v, 0x7f], [st & 0x0f | 0x80, d1v, 0]);
       const hires = (st, cc, v14) => tx([st, cc, v14 >> 7], [st, cc + 0x20, v14 & 0x7f]);
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      // On connection: the lights first, then the request for every fader and knob position.
+      {
+        await wait(300);
+        const isAsk = (b) => b[0] === 0xf0 && b[1] === 0 && b[2] === 0x40 && b[3] === 5 && b.at(-3) === 3 && b.at(-2) === 1 && b.at(-1) === 0xf7;
+        const asks = sent.filter(isAsk).length;
+        const firstAsk = sent.findIndex(isAsk);
+        const { statusRequests } = await import('./ui/midi.js');
+        const others = statusRequests('Mixtrack Platinum FX').length;
+        step('controller asked for its fader and knob positions on connection (Pioneer only, after the lights)', asks >= 30 && firstAsk > 0 && others === 0,
+          `${asks} requests, first after ${firstAsk} light messages · other brand: ${others}`);
+      }
       d1.pause(); d2.pause(); d3.pause(); d4.pause();
       // Load via browser encoder + LOAD (deck 2), then play/pause deck 2 from the controller.
       app.browser.select('collection');
