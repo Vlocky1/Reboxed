@@ -1621,3 +1621,8 @@ body.anim .deck-load .dl-fill::after { content: ''; position: absolute; inset: 0
 .perf-meter .pm-bar[data-level="mid"] i { background: #f5a623; }
 .perf-meter .pm-bar[data-level="high"] i { background: #ff3b30; }
 .perf-meter .pm-bar[data-level="none"] i { background: rgba(255,255,255,0.15); }
+
+/* ---- 1.51: AI agent (MCP) in Accounts ---- */
+.agent-box { display: flex; flex-direction: column; gap: 6px; }
+.agent-box[hidden] { display: none; }
+.mcp-cmd { display: block; font: 11px Consolas, monospace; background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 7px 8px; word-break: break-all; user-select: text; }

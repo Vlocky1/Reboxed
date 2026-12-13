@@ -59,7 +59,8 @@
     ],
     "asarUnpack": [
       "node_modules/onnxruntime-node/**",
-      "node_modules/better-sqlite3-multiple-ciphers/**"
+      "node_modules/better-sqlite3-multiple-ciphers/**",
+      "src/mcp/**"
     ],
     "win": {
       "target": [

@@ -1,5 +1,6 @@
 import { errText, tx } from '../shared/i18n.js';
 import { LiveLink } from './live-link.js';
+import { AgentBridge } from './agent.js';
 import { Library } from './library.js';
 import { UiMemory } from './ui-memory.js';
 import { AudioEngine } from './audio/engine.js';
@@ -99,6 +100,7 @@ class App {
     this.modeOverride = new Map(); // trackId -> 'normal' | 'dynamic' for one re-analysis
     this.applySettingsToEngine();
     this.liveLink = new LiveLink(this);
+    this.agent = new AgentBridge(this);
     window.rb.live?.onClients((n) => this.liveLink.setListeners(n));
     window.rb.live?.enable(this.library.settings.liveLink !== false);
     this.keepKeyLocks();
@@ -1542,13 +1544,20 @@ class App {
    * AI Automix: Gemini plans the set from the list shown (order, exit and entry points, length and
    * technique of each transition), then the Automix plays it. Only names, BPM, keys and cue times are sent.
    */
+  /** Who answers AI requests: Gemini (key) or the user's own agent through the MCP server. */
+  aiName() { return this.library.settings.aiProvider === 'agent' ? tx('Your AI agent') : 'Gemini'; }
+
+  askAi(prompt, { kind = 'ask', title = 'AI request' } = {}) {
+    return this.library.settings.aiProvider === 'agent' ? this.agent.ask(prompt, { kind, title }) : window.rb.ai.ask(prompt);
+  }
+
   async startAiAutomix() {
     const rows = this.browser.rows;
     if (!rows.length) { toast(tx('The current list is empty')); return; }
     const from = Math.max(0, this.browser.anchor ?? 0);
     const tracks = rows.slice(from, from + 40).map((x) => x.track);
     const keepOrder = !!this.automix.settings.aiKeepOrder;
-    const wait = toast(tx`Gemini is planning the mix of ${tracks.length} track(s)…`, 600000);
+    const wait = toast(tx`${this.aiName()} is planning the mix of ${tracks.length} track(s)…`, 600000);
     let plan;
     try {
       // the phrases of each track (intro, verse, chorus, outro… with their bars), from its analysis;
@@ -1562,8 +1571,8 @@ class App {
         }
         analyses.push({ phrases });
       }
-      wait.textContent = tx`Gemini is planning the mix of ${tracks.length} track(s)…`;
-      const answer = await window.rb.ai.ask(automixPrompt(tracks, { keepOrder, analyses }));
+      wait.textContent = tx`${this.aiName()} is planning the mix of ${tracks.length} track(s)…`;
+      const answer = await this.askAi(automixPrompt(tracks, { keepOrder, analyses }), { kind: 'automix', title: tx`AI Automix of ${tracks.length} track(s)` });
       plan = parseAutomixPlan(answer, tracks, { keepOrder, beats: 32, analyses });
     } catch (err) {
       wait.remove();
@@ -1571,13 +1580,13 @@ class App {
       return;
     }
     wait.remove();
-    if (!plan.understood) toast(tx('Gemini\'s answer was not understood: the list is mixed with the usual Automix.'), 6000);
+    if (!plan.understood) toast(tx`The answer of ${this.aiName()} was not understood: the list is mixed with the usual Automix.`, 6000);
     const ids = plan.order.map((i) => tracks[i].id);
     const byIds = new Map([...plan.transitions].map(([k, v]) => { const [i, j] = k.split('>').map(Number); return [`${tracks[i].id}>${tracks[j].id}`, v]; }));
     await this.automix.start(ids, 0, byIds);
     if (plan.understood) this.lastAiSet = { ids, plan: byIds };
     const first = plan.transitions.get(`${plan.order[0]}>${plan.order[1]}`);
-    const note = toast(tx`AI Automix: ${ids.length} track(s) in the order Gemini chose${first?.why ? ` · first transition: ${first.why}` : ''}`, 12000);
+    const note = toast(tx`AI Automix: ${ids.length} track(s) in the order ${this.aiName()} chose${first?.why ? ` · first transition: ${first.why}` : ''}`, 12000);
     if (plan.understood) note.append(' ', h('button.dbtn.small', { onclick: () => { note.remove(); this.saveAiSet(); } }, tx('Save this set')));
   }
 
@@ -4723,7 +4732,19 @@ async function smoke(app) {
       await window.rb.live.enable(lib.settings.liveLink !== false);
       step('live link for Relighted: decks (BPM, beat, stems), mixer and controller events on 127.0.0.1', !!fr && fr.decks.length === 4 && d0?.loaded && d0.bpm > 0 && typeof d0.phase === 'number' && 'crossfader' in fr.mixer && evFrame.events[0]?.value01 === 0.5 && !('raw' in evFrame.events[0]),
         `port ${lt.port ?? lt.error} · deck 1 ${d0?.bpm} BPM beat ${d0?.beat} stems ${d0?.stems ? 'yes' : 'no'} · mixer keys ${Object.keys(fr?.mixer ?? {}).length} · event ${JSON.stringify(evFrame.events[0])}`);    }
-    await new Promise((r) => setTimeout(r, 1000));
+
+      // your own AI agent instead of Gemini: the MCP server (started like Claude Code does) reads the
+      // waiting request and answers it; Reboxed gets the answer
+      const prevProvider = lib.settings.aiProvider;
+      lib.settings.aiProvider = 'agent';
+      const asked = app.askAi('Answer JSON only: {"ok": true}', { kind: 'test', title: 'smoke' });
+      const who = app.aiName();
+      const mt = await window.rb.agent.selftest('{"ok": true}');
+      const got = await Promise.race([asked, new Promise((r) => setTimeout(() => r('timeout'), 5000))]).catch((e) => `error ${e.message}`);
+      lib.settings.aiProvider = prevProvider;
+      const mstate = (() => { try { return JSON.parse(mt.state); } catch { return null; } })();
+      step('AI agent instead of Gemini: MCP server lists its tools, reads the decks and answers a waiting request', mt.server === 'reboxed' && mt.tools.length === 11 && mstate?.decks?.length === 4 && mt.requests.includes('Answer JSON only') && got === '{"ok": true}' && who !== 'Gemini',
+        `server ${mt.server ?? mt.error} · ${mt.tools?.length} tools · decks ${mstate?.decks?.length} · answered "${got}" · ${mt.answered}`);    await new Promise((r) => setTimeout(r, 1000));
     step('ui hot cue pad (1 s later)', padA.classList.contains('set'), `${padA.className} cues=${JSON.stringify(d1.track.cues)} playing=${d1.playing} bank=${app.deckViews[0].bank} mode=${app.deckViews[0].padMode}`);
     report.ok = !report.softFailed; // a soft timing failure still makes the run not ok
     // Back to the default 2-deck layout for the --shot screenshot.

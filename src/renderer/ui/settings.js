@@ -239,8 +239,8 @@ async function librarySection(app) {
 }
 
 /** Preferences > Accounts: the optional online services, one card each. */
-async function accountsSection() {
-  return h('div', {}, await spotifySection(), await discogsSection(), await aiSection());
+async function accountsSection(library) {
+  return h('div', {}, await spotifySection(), await discogsSection(), await aiSection(library));
 }
 
 /** One online service: name, state, what it adds (one line), "?" = its wiki page (why and how), its fields. */
@@ -250,7 +250,7 @@ function accountCard(name, badge, summary, wiki, ...body) {
 const acctBadge = (on, text) => h(`span.acct-badge${on ? '.on' : ''}`, {}, text);
 
 /** Track suggestion: the optional Gemini key (stored encrypted, never shown again). */
-export async function aiSection() {
+export async function aiSection(library = null) {
   const st = await window.rb.ai.status();
   const key = h('input.text', { type: 'password', placeholder: st.hasKey ? tx`${st.keyHint} (saved — type to replace)` : tx('Gemini API key (optional)'), spellcheck: false });
   const model = h('input.text', { value: st.model, spellcheck: false, title: tx('Model name (default: gemini-flash-latest)') });
@@ -264,11 +264,23 @@ export async function aiSection() {
       status.textContent = r.hasKey ? tx('✓ Saved') : tx('No key: suggestions stay local');
     } catch (e) { status.textContent = err(e); }
   };
-  return accountCard('Gemini', acctBadge(st.hasKey, st.hasKey ? tx('SET UP') : tx('OPTIONAL')),
+  // or your own AI agent (Claude Code…) through the MCP server, instead of a key
+  const s = library?.settings ?? {};
+  const mcp = await window.rb.agent?.info().catch(() => null);
+  const provider = h('select', { onchange: (e) => { library?.setSetting('aiProvider', e.target.value); agentBox.hidden = e.target.value !== 'agent'; } },
+    h('option', { value: 'gemini', selected: s.aiProvider !== 'agent' }, tx('Gemini (API key)')),
+    h('option', { value: 'agent', selected: s.aiProvider === 'agent' }, tx('My AI agent (Claude Code, MCP)')));
+  const agentBox = h('div.agent-box', { hidden: s.aiProvider !== 'agent' },
+    h('small.hint', {}, tx('Run this once in a terminal. Your agent then answers AI Automix and ✦ suggestions, and can read your collection, decks and playlists. Reboxed must be open.')),
+    h('code.mcp-cmd', {}, mcp?.command ?? ''),
+    h('button.dbtn.small', { onclick: () => { navigator.clipboard.writeText(mcp?.command ?? ''); } }, tx('Copy the command')));
+  return accountCard('Gemini', acctBadge(st.hasKey || s.aiProvider === 'agent', st.hasKey || s.aiProvider === 'agent' ? tx('SET UP') : tx('OPTIONAL')),
     tx('Adds "✦ Ask Gemini" to Track Suggestion. Suggestions already work without it.'),
     'wiki-gemini',
     h('div.frow', {}, h('button.dbtn.small', { onclick: () => window.rb.openExternal('https://aistudio.google.com/apikey') }, tx('Get a key ↗'))),
     h('div.form-grid', {},
+      h('label', {}, tx('AI answers with')), provider,
+      h('label', {}, ''), agentBox,
       h('label', {}, tx('API key')), key,
       h('label', {}, tx('Model')), model,
       h('label', {}, ''), h('div.frow', {}, h('button.dbtn.small', { onclick: save }, tx('Save')), ' ',
@@ -461,7 +473,7 @@ export async function openSettings(library, engine, apply, midi, app) {
       h('label', {}, tx('Output channels')), sel('outputLayout', [['stereo', tx('Stereo (headphones on a 2nd device)')], ['quad', tx('4 channels: master 1/2, headphones 3/4 (DJ controller)')]]),
       h('label', {}, tx('Use controller sound card automatically')), check('controllerAudioAuto'))],
     ['library', tx('Library'), () => librarySection(app)],
-    ['accounts', tx('Accounts'), () => accountsSection()],
+    ['accounts', tx('Accounts'), () => accountsSection(library)],
     ['stems', 'Stems', () => stemsSection(library, apply, app, () => show('stems'))],
     ['downloads', tx('Downloads'), () => downloadsSection(app, library)],
     ['midi', 'MIDI', () => (midi ? midi.renderSettings() : h('p.dim', {}, tx('MIDI not initialised')))],

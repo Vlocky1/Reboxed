@@ -1,6 +1,8 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, safeStorage, session, shell } from 'electron';
 import http from 'node:http';
 import { LiveServer } from './live.js';
+import { RpcServer } from './rpc.js';
+import { spawn } from 'node:child_process';
 import { perfSample } from './perf.js';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -95,6 +97,65 @@ function serveMedia(request) {
 
 let store;
 let live = null;
+let agentDoor = null;
+const agentPending = new Map();
+let agentSeq = 0;
+
+/** A call from the AI agent, answered by the page (it holds the library and decks). */
+function callAgentPage(win, method, params) {
+  if (!win || win.isDestroyed()) return Promise.reject(new Error('Reboxed has no window'));
+  const id = ++agentSeq;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { agentPending.delete(id); reject(new Error('Reboxed did not answer in 30 s')); }, 30000);
+    agentPending.set(id, { resolve, reject, timer });
+    win.webContents.send('agent:call', { id, method, params });
+  });
+}
+
+/** The command that adds Reboxed to Claude Code. */
+function mcpInfo() {
+  const script = join(srcRoot, 'mcp', 'server.mjs').replace(`app.asar${sep}`, `app.asar.unpacked${sep}`);
+  return { exe: process.execPath, script, port: agentDoor?.port ?? null, command: `claude mcp add reboxed -s user -e ELECTRON_RUN_AS_NODE=1 -- "${process.execPath}" "${script}"` };
+}
+
+/** Smoke: start the MCP server like Claude Code does, list tools, read the state, answer the waiting request. */
+function mcpSelfTest(answer) {
+  const { exe, script } = mcpInfo();
+  return new Promise((resolve) => {
+    const p = spawn(exe, [script], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', REBOXED_DIR: appDir }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = ''; const got = new Map();
+    const finish = (r) => { clearTimeout(t); try { p.kill(); } catch { /* gone */ } resolve(r); };
+    const t = setTimeout(() => finish({ error: `timeout ${out.slice(0, 200)}` }), 20000);
+    const send = (o) => p.stdin.write(`${JSON.stringify(o)}\n`);
+    p.stdout.setEncoding('utf8');
+    p.stdout.on('data', (d) => {
+      out += d; let i;
+      while ((i = out.indexOf('\n')) >= 0) {
+        const line = out.slice(0, i); out = out.slice(i + 1);
+        let m; try { m = JSON.parse(line); } catch { continue; }
+        got.set(m.id, m);
+        if (m.id === 4) {
+          const reqs = JSON.parse(m.result?.content?.[0]?.text ?? '[]');
+          send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'answer_request', arguments: { id: reqs[0]?.id ?? 'none', answer } } });
+        }
+        if (m.id === 5) {
+          finish({
+            server: got.get(1)?.result?.serverInfo?.name,
+            tools: got.get(2)?.result?.tools?.map((x) => x.name) ?? [],
+            state: got.get(3)?.result?.content?.[0]?.text ?? '',
+            requests: got.get(4)?.result?.content?.[0]?.text ?? '',
+            answered: m.result?.content?.[0]?.text ?? '',
+          });
+        }
+      }
+    });
+    send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } } });
+    send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_state', arguments: {} } });
+    send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'get_requests', arguments: {} } });
+  });
+}
 
 /** Smoke: listen to our own live link like Relighted does; the first frame with decks. */
 function liveSelfTest() {
@@ -493,6 +554,16 @@ function registerIpc(win) {
   });
   ipcMain.on('live:frame', (_e, frame) => live?.send(frame));
   ipcMain.handle('live:selftest', () => liveSelfTest());
+  // your own AI agent (MCP) instead of Gemini: a local door for the bundled MCP server
+  ipcMain.on('agent:reply', (_e, { id, result, error }) => {
+    const p = agentPending.get(id); if (!p) return;
+    agentPending.delete(id); clearTimeout(p.timer);
+    if (error) p.reject(new Error(error)); else p.resolve(result);
+  });
+  ipcMain.handle('mcp:info', () => mcpInfo());
+  ipcMain.handle('mcp:selftest', (_e, answer) => mcpSelfTest(answer));
+  agentDoor ??= new RpcServer({ file: join(appDir, 'mcp.json'), call: (method, params) => callAgentPage(win, method, params) });
+  agentDoor.start().catch((err) => console.warn('agent door', err.message));
   ipcMain.handle('app:version', () => app.getVersion());
   ipcMain.handle('app:ramGB', () => totalmem() / 1024 ** 3);
   // In-app updates (GitHub releases).

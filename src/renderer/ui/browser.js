@@ -468,7 +468,8 @@ export class Browser {
       this.aiStatus = h('span.dim');
       this.whyEl = h('div.suggest-why');
       this.discoverEl = h('div.suggest-discover');
-      window.rb.ai?.status().then((st) => {
+      if (s.aiProvider === 'agent') { this.aiBtn.textContent = tx('✦ ASK MY AGENT'); this.aiBtn.title = tx('Your AI agent (Claude Code…) re-ranks the best matches and names tracks to discover'); }
+      else window.rb.ai?.status().then((st) => {
         if (!st?.hasKey) { this.aiBtn.disabled = true; this.aiBtn.title = tx('Optional: add a Gemini API key in Preferences > Accounts'); }
       }).catch(() => {});
       this.relatedEl.replaceChildren(h('div.filter-panel.related-panel.suggest-panel', {},
@@ -525,11 +526,12 @@ export class Browser {
     const ids = (this.lib.histories[0]?.trackIds ?? []).slice(-8);
     const recent = ids.map((id) => this.lib.get(id)).filter((t) => t && t.id !== seed.id);
     this.aiBtn.disabled = true;
-    this.aiStatus.textContent = tx('Asking Gemini…');
+    const who = this.app.aiName();
+    this.aiStatus.textContent = tx`Asking ${who}…`;
     try {
-      const text = await window.rb.ai.ask(aiPrompt(seed, candidates, recent, this.lib.settings.suggestMood ?? 'keep'));
+      const text = await this.app.askAi(aiPrompt(seed, candidates, recent, this.lib.settings.suggestMood ?? 'keep'), { kind: 'suggest', title: tx`Suggestions after "${seed.title}"` });
       this.aiResult = { seedId: seed.id, ...parseAiAnswer(text, candidates) };
-      this.aiStatus.textContent = tx`Gemini: ${this.aiResult.picks.length} picks, ${this.aiResult.discover.length} to discover`;
+      this.aiStatus.textContent = tx`${who}: ${this.aiResult.picks.length} picks, ${this.aiResult.discover.length} to discover`;
       this.renderDiscover();
       this.refreshRows();
     } catch (err) {
