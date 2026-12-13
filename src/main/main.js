@@ -54,8 +54,10 @@ const smoke = process.argv.includes('--smoke') || !!shotsDir;
 // 1.2 used %APPDATA%/rbclone: it is moved here once. The smoke test runs in a temporary folder.
 app.setName('Reboxed');
 const smokeDir = smoke ? mkdtempSync(join(tmpdir(), 'reboxed-smoke-')) : null;
-if (!smoke) migrateLegacyAppDir(app.getPath('appData'));
-const appDir = smokeDir ?? join(app.getPath('appData'), 'Reboxed');
+if (!smoke && !(!app.isPackaged && process.argv.some((a) => a.startsWith('--data-dir=')))) migrateLegacyAppDir(app.getPath('appData'));
+// --data-dir=<folder>: a throw-away app folder, only when run from the source (tests by hand)
+const devDataDir = !app.isPackaged ? process.argv.find((a) => a.startsWith('--data-dir='))?.slice(11) || null : null;
+const appDir = smokeDir ?? devDataDir ?? join(app.getPath('appData'), 'Reboxed');
 app.setPath('userData', appDir);
 if (process.platform === 'win32') app.setAppUserModelId('com.reboxed.app');
 
@@ -654,6 +656,28 @@ async function createWindow() {
   // The version shows in the title bar (the page title would replace it).
   win.setTitle(`Reboxed ${app.getVersion()}`);
   win.on('page-title-updated', (e) => e.preventDefault());
+  // REBOXED_CLOSE_TEST (source only, with --data-dir): change the mixer, close at once (test of the save on close)
+  if (devDataDir && process.env.REBOXED_CLOSE_TEST) {
+    win.webContents.once('did-finish-load', () => setTimeout(async () => {
+      await win.webContents.executeJavaScript("document.querySelectorAll('.assign')[0]?.querySelectorAll('button')[2]?.click(); true").catch(() => {});
+      setTimeout(() => win.close(), 150);
+    }, 12000));
+  }
+  // Closing: the page first writes the session (decks, tracks, mixer) and the library to disk, then
+  // the window closes. Before, the app quit while the file was still being written and the last
+  // session was lost. A page that does not answer within 6 s does not keep Reboxed open.
+  let closeReady = false;
+  let closing = false;
+  win.on('close', (e) => {
+    if (closeReady || smoke || win.webContents.isCrashed()) return;
+    e.preventDefault();
+    if (closing) return;
+    closing = true;
+    const finish = () => { closeReady = true; if (!win.isDestroyed()) win.close(); };
+    const timer = setTimeout(finish, 6000);
+    ipcMain.once('app:closeReady', () => { clearTimeout(timer); finish(); });
+    win.webContents.send('app:closing');
+  });
   registerIpc(win);
   // Full screen: F11 toggles it.
   win.webContents.on('before-input-event', (e, input) => {

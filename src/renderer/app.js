@@ -308,6 +308,7 @@ class App {
       setInterval(() => { if (followed() && !this.downloads.checking) this.downloads.checkFeeds().catch(() => {}); }, 3600 * 1000);
     }
     window.addEventListener('beforeunload', () => { this.saveSession(); this.library.saveNow(); });
+    window.rb.onClosing?.(async () => { await this.flushForClose(); window.rb.closeReady(); });
   }
 
   // ---- settings --------------------------------------------------------------------------------
@@ -509,6 +510,7 @@ class App {
   restoreSession() {
     const s = this.ui?.get('session');
     this.sessionReady = true;
+    this.sessionPending = [];
     const save = () => { clearTimeout(this.sessionTimer); this.sessionTimer = setTimeout(() => this.saveSession(), 1000); };
     this.mixer.onState = save;
     this.engine.decks.forEach((d) => d.addEventListener('change', (e) => { if (['load', 'tempo', 'mode', 'play'].includes(e.detail)) save(); }));
@@ -521,18 +523,28 @@ class App {
       if (typeof x.tempo === 'number') d.setTempoPct(x.tempo);
       if (typeof x.quantize === 'boolean') d.quantize = x.quantize;
       if (x.track && this.library.get(x.track)) {
+        // still loading: a save in the meantime keeps this track (it used to write an empty deck)
+        this.sessionPending[i] = x;
         this.loadTrack(i, x.track).then(() => {
           if (d.track?.id === x.track && typeof x.pos === 'number') { d.seek(x.pos); d.emit('cue'); }
-        });
+        }).catch((err) => console.warn('session track', err)).finally(() => { this.sessionPending[i] = null; save(); });
       }
     });
+  }
+
+  /** Before the window closes: the session as it is now, and the library written to disk. */
+  async flushForClose() {
+    try { this.saveSession(); await this.library.saveNow(); } catch (err) { console.warn('save on close', err); }
   }
 
   saveSession() {
     if (!this.sessionReady || !this.ui) return;
     this.ui.set('session', {
       mixer: this.mixer.snapshot(),
-      decks: this.engine.decks.map((d) => ({ track: d.track?.id ?? null, pos: d.loaded ? Math.round(d.position() * 1000) / 1000 : 0, tempo: d.tempoPct, range: d.tempoRange, quantize: d.quantize })),
+      decks: this.engine.decks.map((d, i) => {
+        const pending = !d.track && this.sessionPending?.[i];
+        return { track: d.track?.id ?? (pending ? pending.track : null), pos: d.loaded ? Math.round(d.position() * 1000) / 1000 : pending?.pos ?? 0, tempo: d.tempoPct, range: d.tempoRange, quantize: d.quantize };
+      }),
     });
   }
 
@@ -4713,8 +4725,12 @@ async function smoke(app) {
       app.mixer.restore(ses.mixer);
       const back = app.engine.channels[0].state.assign === 'B' && app.mixer.assignBtns[0].B.classList.contains('on');
       app.mixer.assignBtns[0].thru.click(); app.mixer.controls.get('ch1.hi').apply(0.5);
-      step('Reboxed keeps its state for the next launch: mixer controls, A / THRU / B, decks and their tracks', keptMixer && back,
-        `saved assign ${ses?.mixer?.assign?.join()} · hi ${ses?.mixer?.v?.['ch1.hi']} · deck 1 track ${!!ses?.decks?.[0]?.track} · restored ${back}`);
+      // on close: written to disk before the window goes (it used to quit while the file was being written)
+      await app.flushForClose();
+      const onDisk = (await window.rb.loadLibrary())?.settings?.ui?.session;
+      const keptOnDisk = onDisk?.decks?.[0]?.track === d1.track?.id && !!d1.track;
+      step('Reboxed keeps its state for the next launch: mixer controls, A / THRU / B, decks and their tracks (written before closing)', keptMixer && back && keptOnDisk,
+        `saved assign ${ses?.mixer?.assign?.join()} · hi ${ses?.mixer?.v?.['ch1.hi']} · deck 1 track ${!!ses?.decks?.[0]?.track} · restored ${back} · on disk ${keptOnDisk}`);
       const perf = await window.rb.perf();
       const gauge = document.querySelector('.perf-meter');
       step('CPU / GPU / RAM gauge left of the controller', typeof perf.cpu === 'number' && perf.ramMB > 0 && !!gauge && gauge.nextElementSibling === app.midiStatus,

@@ -9,6 +9,8 @@ const api = {
   setZoom: (f) => webFrame.setZoomFactor(Math.min(1.5, Math.max(0.7, Number(f) || 1))),
   loadLibrary: () => ipcRenderer.invoke('library:load'),
   saveLibrary: (data) => ipcRenderer.invoke('library:save', data),
+  onClosing: (fn) => ipcRenderer.on('app:closing', () => fn()),
+  closeReady: () => ipcRenderer.send('app:closeReady'),
   getAnalysis: (id) => ipcRenderer.invoke('analysis:get', id),
   putAnalysis: (id, data) => ipcRenderer.invoke('analysis:put', id, data),
   openFolder: () => ipcRenderer.invoke('dialog:openFolder'),
