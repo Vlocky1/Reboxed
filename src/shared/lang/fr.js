@@ -1954,6 +1954,8 @@ export const FR = {
   "BPM between 40 and 300": "BPM entre 40 et 300",
   "Bar.beat from bar 1.1 (beatgrid menu: Set bar 1.1 at play head)": "Mesure.temps depuis la mesure 1.1 (menu grille : Placer la mesure 1.1 à la tête de lecture)",
   "SPIN: how long the platter keeps turning when you let go of a spinning jog (backspin, frontspin). Turned fully left: it stops with your hand.": "SPIN : combien de temps le plateau continue de tourner quand tu lâches une jog lancée (backspin, frontspin). Tout à gauche : il s’arrête avec ta main.",
+  "Visuals (Relighted)": "Visuels (Relighted)",
+  "Sends the decks, stems and controller to Relighted on this computer only.": "Envoie les decks, les stems et la platine à Relighted, sur cet ordinateur seulement.",
   "A loaded track waits on": "Un morceau chargé attend sur",
   "Bar 1.1": "La mesure 1.1",
   "Its first cue or loop": "Son premier cue ou sa première boucle",

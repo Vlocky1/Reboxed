@@ -126,3 +126,13 @@ test('the product ids and links can come from the website (dodoProductId, dodoBe
   await bad.loadRemoteConfig('https://example.test/app-config.json');
   assert.equal(bad.product.dodoProductId, undefined);
 });
+
+test('a Reboxed + Relighted pack key opens Reboxed too', async () => {
+  const dodo = fakeDodo({ keys: { 'RBX-PACK-0005': { product: 'pdt_reboxedPack0009', limit: 3 } } });
+  const { lm } = manager(dodo, { dodoPackProductId: 'pdt_reboxedPack0009' });
+  await lm.load();
+  assert.equal((await lm.activate('RBX-PACK-0005')).mode, 'licensed');
+  const other = manager(dodo); // no pack product known (yet): refused
+  await other.lm.load();
+  await assert.rejects(other.lm.activate('RBX-PACK-0005'), /not a Reboxed licence/);
+});

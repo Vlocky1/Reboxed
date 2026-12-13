@@ -146,6 +146,7 @@ export class PioneerController {
   // ---- input --------------------------------------------------------------------------------
 
   handle(ev) {
+    this.app.liveLink?.event(ev); // visual apps (Relighted) see every move of the controller
     try { this.dispatch(ev); } catch (err) { console.error('controller', ev.name, err); }
   }
 

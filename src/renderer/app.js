@@ -1,4 +1,5 @@
 import { errText, tx } from '../shared/i18n.js';
+import { LiveLink } from './live-link.js';
 import { Library } from './library.js';
 import { UiMemory } from './ui-memory.js';
 import { AudioEngine } from './audio/engine.js';
@@ -97,6 +98,9 @@ class App {
     this.analyzing = false;
     this.modeOverride = new Map(); // trackId -> 'normal' | 'dynamic' for one re-analysis
     this.applySettingsToEngine();
+    this.liveLink = new LiveLink(this);
+    window.rb.live?.onClients((n) => this.liveLink.setListeners(n));
+    window.rb.live?.enable(this.library.settings.liveLink !== false);
     this.keepKeyLocks();
 
     this.engine.onCuesChanged = (id, cues) => this.library.update(id, { cues });
@@ -341,6 +345,7 @@ class App {
     else if (key === 'outputLayout') { try { this.engine.setOutputLayout(value); } catch (e) { toast(errText(e), 6000); } }
     else if (key === 'phonesDevice') this.engine.setPhonesDevice(value).catch((e) => toast(errText(e)));
     else if (key === 'deckCount') this.applyLayout();
+    else if (key === 'liveLink') window.rb.live?.enable(this.library.settings.liveLink !== false);
     else if (key === 'showMixPoint') this.refreshMixPoint();
     else if (['theme', 'themeAccent', 'uiScale', 'topbarLabels', 'animations'].includes(key)) applyTheme(this.library.settings);
     else this.applySettingsToEngine();
@@ -4705,7 +4710,19 @@ async function smoke(app) {
       const gauge = document.querySelector('.perf-meter');
       step('CPU / GPU / RAM gauge left of the controller', typeof perf.cpu === 'number' && perf.ramMB > 0 && !!gauge && gauge.nextElementSibling === app.midiStatus,
         `cpu ${perf.cpu}% · gpu ${perf.gpu ?? '—'} · ram ${perf.ramMB} MB (${perf.ramSysPct}%)`);
-    }
+
+      // live link for Relighted: a program on this computer receives the decks, mixer and controller
+      await window.rb.live.enable(true);
+      const lt = await window.rb.live.selftest();
+      const fr = lt.frame;
+      const d0 = fr?.decks?.[0];
+      app.liveLink.setListeners(1);
+      app.liveLink.event({ name: 'ChannelFader', deck: 0, value01: 0.5, raw: [1, 2, 3] });
+      const evFrame = app.liveLink.frame();
+      app.liveLink.setListeners(0);
+      await window.rb.live.enable(lib.settings.liveLink !== false);
+      step('live link for Relighted: decks (BPM, beat, stems), mixer and controller events on 127.0.0.1', !!fr && fr.decks.length === 4 && d0?.loaded && d0.bpm > 0 && typeof d0.phase === 'number' && 'crossfader' in fr.mixer && evFrame.events[0]?.value01 === 0.5 && !('raw' in evFrame.events[0]),
+        `port ${lt.port ?? lt.error} · deck 1 ${d0?.bpm} BPM beat ${d0?.beat} stems ${d0?.stems ? 'yes' : 'no'} · mixer keys ${Object.keys(fr?.mixer ?? {}).length} · event ${JSON.stringify(evFrame.events[0])}`);    }
     await new Promise((r) => setTimeout(r, 1000));
     step('ui hot cue pad (1 s later)', padA.classList.contains('set'), `${padA.className} cues=${JSON.stringify(d1.track.cues)} playing=${d1.playing} bank=${app.deckViews[0].bank} mode=${app.deckViews[0].padMode}`);
     report.ok = !report.softFailed; // a soft timing failure still makes the run not ok

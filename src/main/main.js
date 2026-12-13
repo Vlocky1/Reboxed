@@ -1,4 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, safeStorage, session, shell } from 'electron';
+import http from 'node:http';
+import { LiveServer } from './live.js';
 import { perfSample } from './perf.js';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -92,6 +94,25 @@ function serveMedia(request) {
 }
 
 let store;
+let live = null;
+
+/** Smoke: listen to our own live link like Relighted does; the first frame with decks. */
+function liveSelfTest() {
+  return new Promise((resolve) => {
+    if (!live?.port) { resolve({ error: 'not started' }); return; }
+    let buf = '';
+    const req = http.get({ host: '127.0.0.1', port: live.port, path: '/live' }, (res) => {
+      res.setEncoding('utf8');
+      res.on('data', (d) => {
+        buf += d;
+        const m = /data: (.*)\n\n/.exec(buf);
+        if (m) { req.destroy(); resolve({ port: live.port, frame: JSON.parse(m[1]) }); }
+      });
+    });
+    req.on('error', (e) => resolve({ error: e.message }));
+    setTimeout(() => { req.destroy(); resolve({ error: 'no frame in 3 s' }); }, 3000);
+  });
+}
 let stems;
 let downloader;
 let storage;
@@ -464,6 +485,14 @@ function registerIpc(win) {
   // the download window's Paste button: the copied text (a link), capped
   ipcMain.handle('clipboard:readText', () => clipboard.readText().slice(0, 4000));
   ipcMain.handle('perf:sample', () => perfSample());
+  // live link for visual apps (Relighted): only while turned on (Preferences), frames only while someone listens
+  ipcMain.handle('live:enable', async (_e, on) => {
+    live ??= new LiveServer({ version: app.getVersion(), onClients: (n) => { if (!win.isDestroyed()) win.webContents.send('live:clients', n); } });
+    if (on) return live.start();
+    live.stop(); return null;
+  });
+  ipcMain.on('live:frame', (_e, frame) => live?.send(frame));
+  ipcMain.handle('live:selftest', () => liveSelfTest());
   ipcMain.handle('app:version', () => app.getVersion());
   ipcMain.handle('app:ramGB', () => totalmem() / 1024 ** 3);
   // In-app updates (GitHub releases).

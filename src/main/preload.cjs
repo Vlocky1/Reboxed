@@ -29,6 +29,12 @@ const api = {
   writeFile: (path, data) => ipcRenderer.invoke('fs:writeFile', path, data),
   showItem: (path) => ipcRenderer.invoke('shell:showItem', path),
   readClipboard: () => ipcRenderer.invoke('clipboard:readText'),
+  live: {
+    enable: (on) => ipcRenderer.invoke('live:enable', !!on),
+    frame: (f) => ipcRenderer.send('live:frame', f),
+    onClients: (fn) => ipcRenderer.on('live:clients', (_e, n) => fn(n)),
+    selftest: () => ipcRenderer.invoke('live:selftest'),
+  },
   perf: () => ipcRenderer.invoke('perf:sample'),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   listAudio: (dir) => ipcRenderer.invoke('fs:listAudio', dir),
