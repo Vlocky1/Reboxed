@@ -1,10 +1,10 @@
 {
   "name": "reboxed",
   "productName": "Reboxed",
-  "version": "1.52.0",
+  "version": "1.52.1",
   "private": true,
   "type": "module",
-  "description": "DJ software for Windows: library, 4 decks, AI stems, controllers.",
+  "description": "Light, smooth DJ software for Windows, with stems made on your computer.",
   "author": "Vlocky1",
   "license": "UNLICENSED",
   "homepage": "https://github.com/Vlocky1/Reboxed#readme",

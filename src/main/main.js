@@ -693,7 +693,7 @@ async function createWindow() {
       setTimeout(() => win.close(), 150);
     }, 12000));
   }
-  // Closing: the page first writes the session (decks, tracks, mixer) and the library to disk, then
+  // Closing: the page first writes the session (mixer, deck tempo) and the library to disk, then
   // the window closes. Before, the app quit while the file was still being written and the last
   // session was lost. A page that does not answer within 6 s does not keep Reboxed open.
   let closeReady = false;

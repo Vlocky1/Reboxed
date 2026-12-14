@@ -279,7 +279,7 @@ class App {
     // the choices kept from last time: each deck's pads and sizes, the list open in the browser
     this.deckViews.forEach((v) => v.restoreUi());
     this.browser.restoreUi();
-    this.restoreSession(); // mixer, decks, tracks as they were; a controller then sends what differs
+    this.restoreSession(); // mixer and deck settings as they were (decks empty); a controller then sends what differs
 
     installKeyboard(this);
     this.installFileDrop();
@@ -544,8 +544,9 @@ class App {
 
   /**
    * Reboxed opens as it was closed (unless "Remember my last choices" is off): every mixer control,
-   * the crossfader assigns, each deck's track, position, tempo, range and quantize. A controller
-   * connected afterwards sends its faders and knobs: where they differ, the hardware wins.
+   * the crossfader assigns, each deck's tempo, range and quantize. The decks start EMPTY: a track is
+   * never loaded again on its own (the user's choice). A controller connected afterwards sends its
+   * faders and knobs: where they differ, the hardware wins.
    */
   restoreSession() {
     const s = this.ui?.get('session');
@@ -553,7 +554,7 @@ class App {
     this.sessionPending = [];
     const save = () => { clearTimeout(this.sessionTimer); this.sessionTimer = setTimeout(() => this.saveSession(), 1000); };
     this.mixer.onState = save;
-    this.engine.decks.forEach((d) => d.addEventListener('change', (e) => { if (['load', 'tempo', 'mode', 'play'].includes(e.detail)) save(); }));
+    this.engine.decks.forEach((d) => d.addEventListener('change', (e) => { if (['tempo', 'mode'].includes(e.detail)) save(); }));
     if (!s) return;
     this.mixer.restore(s.mixer);
     (s.decks ?? []).forEach((x, i) => {
@@ -562,13 +563,6 @@ class App {
       if ([6, 10, 16, 100].includes(x.range)) d.setTempoRange(x.range);
       if (typeof x.tempo === 'number') d.setTempoPct(x.tempo);
       if (typeof x.quantize === 'boolean') d.quantize = x.quantize;
-      if (x.track && this.library.get(x.track)) {
-        // still loading: a save in the meantime keeps this track (it used to write an empty deck)
-        this.sessionPending[i] = x;
-        this.loadTrack(i, x.track).then(() => {
-          if (d.track?.id === x.track && typeof x.pos === 'number') { d.seek(x.pos); d.emit('cue'); }
-        }).catch((err) => console.warn('session track', err)).finally(() => { this.sessionPending[i] = null; save(); });
-      }
     });
   }
 
@@ -581,10 +575,7 @@ class App {
     if (!this.sessionReady || !this.ui) return;
     this.ui.set('session', {
       mixer: this.mixer.snapshot(),
-      decks: this.engine.decks.map((d, i) => {
-        const pending = !d.track && this.sessionPending?.[i];
-        return { track: d.track?.id ?? (pending ? pending.track : null), pos: d.loaded ? Math.round(d.position() * 1000) / 1000 : pending?.pos ?? 0, tempo: d.tempoPct, range: d.tempoRange, quantize: d.quantize };
-      }),
+      decks: this.engine.decks.map((d) => ({ tempo: d.tempoPct, range: d.tempoRange, quantize: d.quantize })), // no track: decks start empty
     });
   }
 
@@ -4760,7 +4751,7 @@ async function smoke(app) {
       app.mixer.controls.get('ch1.hi').apply(0.3);
       app.saveSession();
       const ses = app.ui.get('session');
-      const keptMixer = ses?.mixer?.assign?.[0] === 'B' && Math.abs(ses.mixer.v['ch1.hi'] - 0.3) < 1e-3 && ses.decks?.[0]?.track === d1.track?.id;
+      const keptMixer = ses?.mixer?.assign?.[0] === 'B' && Math.abs(ses.mixer.v['ch1.hi'] - 0.3) < 1e-3 && !!d1.track && !('track' in (ses.decks?.[0] ?? {})) && typeof ses.decks?.[0]?.tempo === 'number';
       app.mixer.assignBtns[0].thru.click(); app.mixer.controls.get('ch1.hi').apply(0.5);
       app.mixer.restore(ses.mixer);
       const back = app.engine.channels[0].state.assign === 'B' && app.mixer.assignBtns[0].B.classList.contains('on');
@@ -4768,9 +4759,9 @@ async function smoke(app) {
       // on close: written to disk before the window goes (it used to quit while the file was being written)
       await app.flushForClose();
       const onDisk = (await window.rb.loadLibrary())?.settings?.ui?.session;
-      const keptOnDisk = onDisk?.decks?.[0]?.track === d1.track?.id && !!d1.track;
-      step('Reboxed keeps its state for the next launch: mixer controls, A / THRU / B, decks and their tracks (written before closing)', keptMixer && back && keptOnDisk,
-        `saved assign ${ses?.mixer?.assign?.join()} · hi ${ses?.mixer?.v?.['ch1.hi']} · deck 1 track ${!!ses?.decks?.[0]?.track} · restored ${back} · on disk ${keptOnDisk}`);
+      const keptOnDisk = !!onDisk?.mixer && !onDisk?.decks?.some((x) => x?.track);
+      step('Reboxed keeps its state for the next launch: mixer controls, A / THRU / B, deck tempo — but never reloads a track (written before closing)', keptMixer && back && keptOnDisk,
+        `saved assign ${ses?.mixer?.assign?.join()} · hi ${ses?.mixer?.v?.['ch1.hi']} · deck 1 track saved ${'track' in (ses?.decks?.[0] ?? {})} · restored ${back} · on disk no track ${keptOnDisk}`);
       const perf = await window.rb.perf();
       const gauge = document.querySelector('.perf-meter');
       step('CPU / GPU / RAM gauge left of the controller', typeof perf.cpu === 'number' && perf.ramMB > 0 && !!gauge && gauge.nextElementSibling === app.midiStatus,
