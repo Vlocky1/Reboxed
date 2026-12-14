@@ -101,8 +101,8 @@ class App {
     this.applySettingsToEngine();
     this.liveLink = new LiveLink(this);
     this.agent = new AgentBridge(this);
-    window.rb.live?.onClients((n) => this.liveLink.setListeners(n));
-    window.rb.live?.enable(this.library.settings.liveLink !== false);
+    window.rb.live?.onClients((n) => { this.liveLink.setListeners(n); this.refreshRelighted(); });
+    window.rb.live?.enable(this.relightedEnabled);
     this.keepKeyLocks();
 
     this.engine.onCuesChanged = (id, cues) => this.library.update(id, { cues });
@@ -226,6 +226,12 @@ class App {
     // PLANNER as a panel under the decks, outside the PLANNER mode (shown / hidden from the top bar)
     this.plannerBtn = gtoggle('planner', 'PLANNER', tx('Show/hide the PLANNER under the decks (the PLANNER mode shows it full screen)'), () => this.togglePlannerDock());
     this.plannerBtn.hidden = !this.plannerEnabled;
+    // RELIGHTED (extension): visuals linked to the decks; the dot says whether Relighted is listening
+    this.relightedDot = h('i.rl-dot');
+    this.relightedBtn = gtoggle('wave', 'RELIGHTED', '', () => this.openRelighted());
+    this.relightedBtn.classList.add('rl-btn');
+    this.relightedBtn.prepend(this.relightedDot);
+    this.refreshRelighted();
     this.modeSel.classList.toggle('perf', this.modeSel.value === 'performance');
     this.layoutBtns = [
       h('button.lbtn', { title: '2 decks', onclick: () => { this.library.setSetting('deckCount', 2); this.applyLayout(); } }, icon('layout2')),
@@ -246,7 +252,7 @@ class App {
           this.modeSel,
           h('div.lbtns', {}, this.layoutBtns)),
         h('div.gbar-center', {},
-          h('div.ggroup', { title: tx('Panels') }, this.fxBtn, this.mixerBtn, this.samplerBtn, this.padsBtn, this.plannerBtn),
+          h('div.ggroup', { title: tx('Panels') }, this.fxBtn, this.mixerBtn, this.samplerBtn, this.padsBtn, this.plannerBtn, this.relightedBtn),
           h('div.ggroup', { title: tx('Mixing helpers') }, this.mplBtn, this.automixBtn, this.automixStatus),
           h('div.ggroup', { title: tx('Tools') }, this.dlBtn, this.lyricsBtn, this.recBtn, this.recTime)),
         h('div.gbar-right', {}, this.trialPill, this.updatePill, this.stemStatus, this.perfMeter(), this.midiStatus, this.clock,
@@ -348,7 +354,7 @@ class App {
     else if (key === 'outputLayout') { try { this.engine.setOutputLayout(value); } catch (e) { toast(errText(e), 6000); } }
     else if (key === 'phonesDevice') this.engine.setPhonesDevice(value).catch((e) => toast(errText(e)));
     else if (key === 'deckCount') this.applyLayout();
-    else if (key === 'liveLink') window.rb.live?.enable(this.library.settings.liveLink !== false);
+    else if (key === 'liveLink') window.rb.live?.enable(this.relightedEnabled);
     else if (key === 'showMixPoint') this.refreshMixPoint();
     else if (['theme', 'themeAccent', 'uiScale', 'topbarLabels', 'animations'].includes(key)) applyTheme(this.library.settings);
     else this.applySettingsToEngine();
@@ -420,6 +426,40 @@ class App {
     this.library.setSetting('extensions', { ...(this.library.settings.extensions ?? {}), planner: !!on });
     if (!on && document.body.classList.contains('planner-on')) this.setMode(this.playMode);
     this.renderModeOptions();
+  }
+
+  /** RELIGHTED is an extension (Preferences > Mods / Plugins): the live link and its top-bar button. */
+  get relightedEnabled() {
+    const s = this.library.settings;
+    return s.extensions?.relighted ?? (s.liveLink !== false);
+  }
+
+  setRelightedEnabled(on) {
+    this.library.setSetting('extensions', { ...(this.library.settings.extensions ?? {}), relighted: !!on });
+    this.library.setSetting('liveLink', !!on);
+    window.rb.live?.enable(!!on);
+    if (!on) this.liveLink.setListeners(0);
+    this.refreshRelighted();
+  }
+
+  /** Top-bar button: hidden when the extension is off; green dot while Relighted listens. */
+  refreshRelighted() {
+    if (!this.relightedBtn) return;
+    const on = this.relightedEnabled;
+    const n = on ? this.liveLink.listeners : 0;
+    this.relightedBtn.hidden = !on;
+    this.relightedBtn.classList.toggle('linked', n > 0);
+    this.relightedBtn.title = n > 0 ? tx('Relighted is linked: it gets the decks, stems and controller. Click to bring it to the front.')
+      : tx('Relighted is not linked yet. Click to open it (it links by itself).');
+    this.onRelightedChange?.(n);
+  }
+
+  /** Open Relighted (or bring it to the front); not installed: its page. */
+  async openRelighted() {
+    const ok = await window.rb.relighted?.open().catch(() => false);
+    if (ok) { if (!this.liveLink.listeners) toast(tx('Opening Relighted: it links to Reboxed by itself'), 3000); return; }
+    toast(tx('Relighted is not installed on this computer: its page opens'), 4000);
+    window.rb.openExternal('https://reboxed.github.io/relighted.html');
   }
 
   /** FX / MIXER panels shown or hidden from the global section (saved). */
@@ -4745,9 +4785,23 @@ async function smoke(app) {
       app.liveLink.event({ name: 'ChannelFader', deck: 0, value01: 0.5, raw: [1, 2, 3] });
       const evFrame = app.liveLink.frame();
       app.liveLink.setListeners(0);
-      await window.rb.live.enable(lib.settings.liveLink !== false);
+      await window.rb.live.enable(app.relightedEnabled);
       step('live link for Relighted: decks (BPM, beat, stems), mixer and controller events on 127.0.0.1', !!fr && fr.decks.length === 4 && d0?.loaded && d0.bpm > 0 && typeof d0.phase === 'number' && 'crossfader' in fr.mixer && evFrame.events[0]?.value01 === 0.5 && !('raw' in evFrame.events[0]),
-        `port ${lt.port ?? lt.error} · deck 1 ${d0?.bpm} BPM beat ${d0?.beat} stems ${d0?.stems ? 'yes' : 'no'} · mixer keys ${Object.keys(fr?.mixer ?? {}).length} · event ${JSON.stringify(evFrame.events[0])}`);    }
+        `port ${lt.port ?? lt.error} · deck 1 ${d0?.bpm} BPM beat ${d0?.beat} stems ${d0?.stems ? 'yes' : 'no'} · mixer keys ${Object.keys(fr?.mixer ?? {}).length} · event ${JSON.stringify(evFrame.events[0])}`);
+      // RELIGHTED extension: on = button with the link state, off = no button and no live server
+      const wasRl = app.relightedEnabled;
+      app.setRelightedEnabled(true);
+      app.liveLink.setListeners(1); app.refreshRelighted();
+      const lit = !app.relightedBtn.hidden && app.relightedBtn.classList.contains('linked');
+      app.liveLink.setListeners(0); app.refreshRelighted();
+      const waiting = !app.relightedBtn.hidden && !app.relightedBtn.classList.contains('linked');
+      app.setRelightedEnabled(false);
+      const offHidden = app.relightedBtn.hidden;
+      const offPort = await new Promise((res) => { const x = new XMLHttpRequest(); x.open('GET', `http://127.0.0.1:${lt.port ?? 47820}/hello`); x.timeout = 800; x.onload = () => res(x.status); x.onerror = () => res('closed'); x.ontimeout = () => res('closed'); x.send(); });
+      const rlExe = await window.rb.relighted.find();
+      app.setRelightedEnabled(wasRl);
+      step('RELIGHTED extension: top-bar button with the link state (green when linked), off = no button and the live link closed', lit && waiting && offHidden && offPort === 'closed',
+        `linked ${lit} · waiting ${waiting} · off hidden ${offHidden} · port when off ${offPort} · Relighted found: ${rlExe ?? 'not installed'}`);    }
 
       // your own AI agent instead of Gemini: the MCP server (started like Claude Code does) reads the
       // waiting request and answers it; Reboxed gets the answer

@@ -43,6 +43,10 @@ const api = {
     onClients: (fn) => ipcRenderer.on('live:clients', (_e, n) => fn(n)),
     selftest: () => ipcRenderer.invoke('live:selftest'),
   },
+  relighted: {
+    find: () => ipcRenderer.invoke('relighted:find'),
+    open: () => ipcRenderer.invoke('relighted:open'),
+  },
   perf: () => ipcRenderer.invoke('perf:sample'),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   listAudio: (dir) => ipcRenderer.invoke('fs:listAudio', dir),
