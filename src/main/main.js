@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, safeStorage, session, shell } from 'electron';
 import http from 'node:http';
+import { readSets as readRemashedSets } from './remashed.js';
 import { LiveServer } from './live.js';
 import { RpcServer } from './rpc.js';
 import { spawn } from 'node:child_process';
@@ -161,22 +162,25 @@ function mcpSelfTest(answer) {
 
 /** Smoke: listen to our own live link like Relighted does; the first frame with decks. */
 /** Relighted's exe: the usual install folders, then the uninstall entries its installer writes. */
-async function findRelighted() {
+/** Where a sister app (Relighted, Remashed) is installed: its usual folders, then the uninstall registry. */
+const findRelighted = () => findInstalled('Relighted');
+const findRemashed = () => findInstalled('Remashed');
+async function findInstalled(appName) {
   const env = process.env;
-  const spots = [env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Programs', 'Relighted'), env.ProgramFiles && join(env.ProgramFiles, 'Relighted'), env['ProgramFiles(x86)'] && join(env['ProgramFiles(x86)'], 'Relighted')].filter(Boolean);
+  const spots = [env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Programs', appName), env.ProgramFiles && join(env.ProgramFiles, appName), env['ProgramFiles(x86)'] && join(env['ProgramFiles(x86)'], appName)].filter(Boolean);
   for (const hive of ['HKCU', 'HKLM']) {
     const out = await new Promise((res) => {
       let o = '';
-      const p = spawn('reg', ['query', `${hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall`, '/s', '/f', 'Relighted', '/d'], { windowsHide: true });
+      const p = spawn('reg', ['query', `${hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall`, '/s', '/f', appName, '/d'], { windowsHide: true });
       p.stdout.on('data', (d) => { o += d; }); p.on('error', () => res('')); p.on('close', () => res(o));
     });
     for (const block of out.split(/\r?\n(?=HKEY_)/)) {
       const loc = /InstallLocation\s+REG_\w+\s+(.+)/.exec(block)?.[1]?.trim();
-      if (loc && /DisplayName\s+REG_\w+\s+Relighted/i.test(block)) spots.push(loc.replace(/^"|"$/g, ''));
+      if (loc && new RegExp(`DisplayName\\s+REG_\\w+\\s+${appName}`, 'i').test(block)) spots.push(loc.replace(/^"|"$/g, ''));
     }
   }
   for (const dir of spots) {
-    const exe = join(dir, 'Relighted.exe');
+    const exe = join(dir, `${appName}.exe`);
     if (await stat(exe).then((x) => x.isFile(), () => false)) return exe;
   }
   return null;
@@ -586,6 +590,15 @@ function registerIpc(win) {
     spawn(exe, [], { detached: true, stdio: 'ignore' }).unref();
     return true;
   });
+  // Remashed (extension): open it, and read the sets it prepared (<database>/remashed/*.json)
+  ipcMain.handle('remashed:find', () => findRemashed());
+  ipcMain.handle('remashed:open', async () => {
+    const exe = await findRemashed();
+    if (!exe) return false;
+    spawn(exe, [], { detached: true, stdio: 'ignore' }).unref();
+    return true;
+  });
+  ipcMain.handle('remashed:sets', () => readRemashedSets(join(storage.databaseDir, 'remashed')));
   // your own AI agent (MCP) instead of Gemini: a local door for the bundled MCP server
   ipcMain.on('agent:reply', (_e, { id, result, error }) => {
     const p = agentPending.get(id); if (!p) return;

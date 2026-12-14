@@ -14,6 +14,15 @@ export const STYLES = {
   filter: 'the outgoing track is filtered out (high-pass sweep) while the incoming one opens from a low-pass',
   cut: 'instant switch on the downbeat (for drops, breaks, or tracks that do not blend)',
 };
+/**
+ * Remashed adds a mashup: during the blend the incoming track's vocals alone (its stems) sing over the
+ * outgoing track's instrumental, then the incoming track comes in whole on the downbeat. Needs stems
+ * on both decks (without them the Automix plays a fade).
+ */
+export const MASHUP_STYLES = {
+  ...STYLES,
+  mashup: 'the incoming track\'s vocals alone (acapella, from its stems) sing over the outgoing track\'s instrumental (its vocals muted) for the whole blend, then the incoming track comes in whole on the downbeat; only when the keys fit (same or neighbouring Camelot) and the incoming vocals start at the entry',
+};
 const BEATS = [4, 8, 16, 32, 64];
 const r1 = (x) => Math.round(x * 10) / 10;
 
@@ -98,7 +107,7 @@ export function trackSummary(t, i, analysis = {}) {
 }
 
 /** The request. analyses[i]: {phrases} of tracks[i]. keepOrder: play them in the list order. */
-export function automixPrompt(tracks, { keepOrder = false, analyses = [] } = {}) {
+export function automixPrompt(tracks, { keepOrder = false, analyses = [], styles = STYLES, extra = [] } = {}) {
   return [
     'You are an experienced club DJ. Plan a continuous mix of these tracks on two decks. Tempos are matched automatically and the incoming track starts exactly on a bar, in phase with the outgoing one.',
     keepOrder ? 'Keep the order of the list.' : 'Choose the order for a good flow: harmonic keys (same or neighbouring Camelot numbers, or the same number A/B), tempo steps of a few BPM, energy that builds then breathes (energy 0..1 is given).',
@@ -109,7 +118,8 @@ export function automixPrompt(tracks, { keepOrder = false, analyses = [] } = {})
     '- out: the exit id of the outgoing track; never in the middle of a chorus or a drop;',
     '- in: the entry id of the incoming track, so that its intro plays during the blend;',
     `- beats: blend length, one of ${BEATS.join(', ')}: the length of the phrase (32 normally, 16 for short intros/outros, 64 for long ones); it must fit in what remains of the outgoing music after the exit;`,
-    `- style: one of ${Object.entries(STYLES).map(([k, v]) => `"${k}" (${v})`).join(', ')}.`,
+    ...extra,
+    `- style: one of ${Object.entries(styles).map(([k, v]) => `"${k}" (${v})`).join(', ')}.`,
     'Answer with JSON only: {"order":[track indexes], "transitions":[{"from":i,"to":j,"out":"o2","in":"i1","beats":n,"style":"...","why":"a few words"}]}, one transition per pair of consecutive tracks of the order.',
     `Tracks: ${JSON.stringify(tracks.map((t, i) => trackSummary(t, i, analyses[i])))}`,
   ].join('\n');
@@ -121,7 +131,7 @@ export function automixPrompt(tracks, { keepOrder = false, analyses = [] } = {})
  * put on the nearest bar), a length that fits before the end, a known style. Returns
  * {order, transitions: Map "from>to" -> {outAt, inAt, beats, style, why}, understood}.
  */
-export function parseAutomixPlan(text, tracks, { keepOrder = false, beats = 16, analyses = [] } = {}) {
+export function parseAutomixPlan(text, tracks, { keepOrder = false, beats = 16, analyses = [], styles = STYLES, extraIn = [] } = {}) {
   let data = null;
   try { data = JSON.parse(String(text).replace(/^```(json)?|```$/gm, '').trim()); } catch { data = null; }
   const n = tracks.length;
@@ -146,9 +156,11 @@ export function parseAutomixPlan(text, tracks, { keepOrder = false, beats = 16, 
     if (outAt == null && num(g.outAt) != null) outAt = ga ? snapBar(ga, num(g.outAt)) : num(g.outAt);
     const end = musicEnd(a, analyses[ia]?.phrases ?? []);
     if (outAt != null && (outAt < da * 0.3 || outAt > end - 4 * beat)) outAt = null; // null: the Automix's own point
-    let inAt = points[ib].in.find((p) => p.id === g.in)?.at ?? null;
+    const style = Object.hasOwn(styles, g.style) ? g.style : 'fade';
+    // extraIn[i]: more entry points of track i (Remashed: where its vocals start)
+    let inAt = [...points[ib].in, ...(extraIn[ib] ?? [])].find((p) => p.id === g.in)?.at ?? null;
     if (inAt == null && num(g.inAt) != null) inAt = gb ? snapBar(gb, num(g.inAt)) : num(g.inAt);
-    if (inAt != null && (inAt < 0 || inAt > db * 0.5)) inAt = null;
+    if (inAt != null && (inAt < 0 || inAt > db * (style === 'mashup' ? 0.9 : 0.5))) inAt = null;
     // one phrase on one phrase: a 32-beat phrase of each track together (64 when asked), except for a cut
     const asked = BEATS.includes(Number(g.beats)) ? Number(g.beats) : beats;
     let len = g.style === 'cut' ? Math.min(asked, 8) : Math.max(asked, beats >= 32 ? 32 : 16);
@@ -159,7 +171,7 @@ export function parseAutomixPlan(text, tracks, { keepOrder = false, beats = 16, 
       while (outAt + len * beat > end + 0.2 && back(outAt) >= da * 0.4) outAt = back(outAt);
       while (len > 4 && outAt + len * beat > end + 0.2) len = BEATS[BEATS.indexOf(len) - 1];
     }
-    transitions.set(`${ia}>${ib}`, { outAt, inAt, beats: len, style: Object.hasOwn(STYLES, g.style) ? g.style : 'fade', why: String(g.why ?? '').slice(0, 120) });
+    transitions.set(`${ia}>${ib}`, { outAt, inAt, beats: len, style, why: String(g.why ?? '').slice(0, 120) });
   }
   return { order, transitions, understood: !!data };
 }

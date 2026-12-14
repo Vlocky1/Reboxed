@@ -103,6 +103,9 @@ class App {
     this.agent = new AgentBridge(this);
     window.rb.live?.onClients((n) => { this.liveLink.setListeners(n); this.refreshRelighted(); });
     window.rb.live?.enable(this.relightedEnabled);
+    // REMASHED: its sets come in as playlists at launch and each time Reboxed gets the focus back
+    this.syncRemashedSets();
+    window.addEventListener('focus', () => this.syncRemashedSets());
     this.keepKeyLocks();
 
     this.engine.onCuesChanged = (id, cues) => this.library.update(id, { cues });
@@ -232,6 +235,9 @@ class App {
     this.relightedBtn.classList.add('rl-btn');
     this.relightedBtn.prepend(this.relightedDot);
     this.refreshRelighted();
+    // REMASHED (extension, off by default): opens the separate app
+    this.remashedBtn = gtoggle('automix', 'REMASHED', '', () => this.openRemashed());
+    this.refreshRemashed();
     this.modeSel.classList.toggle('perf', this.modeSel.value === 'performance');
     this.layoutBtns = [
       h('button.lbtn', { title: '2 decks', onclick: () => { this.library.setSetting('deckCount', 2); this.applyLayout(); } }, icon('layout2')),
@@ -252,7 +258,7 @@ class App {
           this.modeSel,
           h('div.lbtns', {}, this.layoutBtns)),
         h('div.gbar-center', {},
-          h('div.ggroup', { title: tx('Panels') }, this.fxBtn, this.mixerBtn, this.samplerBtn, this.padsBtn, this.plannerBtn, this.relightedBtn),
+          h('div.ggroup', { title: tx('Panels') }, this.fxBtn, this.mixerBtn, this.samplerBtn, this.padsBtn, this.plannerBtn, this.relightedBtn, this.remashedBtn),
           h('div.ggroup', { title: tx('Mixing helpers') }, this.mplBtn, this.automixBtn, this.automixStatus),
           h('div.ggroup', { title: tx('Tools') }, this.dlBtn, this.lyricsBtn, this.recBtn, this.recTime)),
         h('div.gbar-right', {}, this.trialPill, this.updatePill, this.stemStatus, this.perfMeter(), this.midiStatus, this.clock,
@@ -452,6 +458,59 @@ class App {
     this.relightedBtn.title = n > 0 ? tx('Relighted is linked: it gets the decks, stems and controller. Click to bring it to the front.')
       : tx('Relighted is not linked yet. Click to open it (it links by itself).');
     this.onRelightedChange?.(n);
+  }
+
+  /** REMASHED is an extension (off by default): its top-bar button and its sets as playlists. */
+  get remashedEnabled() { return !!this.library.settings.extensions?.remashed; }
+
+  setRemashedEnabled(on) {
+    this.library.setSetting('extensions', { ...(this.library.settings.extensions ?? {}), remashed: !!on });
+    this.refreshRemashed();
+    if (on) this.syncRemashedSets();
+  }
+
+  refreshRemashed() {
+    if (!this.remashedBtn) return;
+    this.remashedBtn.hidden = !this.remashedEnabled;
+    this.remashedBtn.title = tx('Open Remashed: it prepares mashups and transitions with AI; its sets come back here as playlists (folder Remashed) that the Automix plays.');
+  }
+
+  async openRemashed() {
+    const ok = await window.rb.remashed?.open().catch(() => false);
+    if (ok) { toast(tx('Opening Remashed: its sets come back here as playlists'), 3000); return; }
+    toast(tx('Remashed is not installed on this computer'), 4000);
+  }
+
+  /**
+   * The sets prepared in Remashed (<database>/remashed/*.json) as playlists of the folder "Remashed":
+   * one playlist per set, updated when the set changes, with its transitions (Automix replays them).
+   * sets: given by the smoke; otherwise read from disk.
+   */
+  async syncRemashedSets(sets = null) {
+    if (!this.remashedEnabled || this.syncingRemashed) return 0;
+    const now = Date.now();
+    if (!sets && now - (this.remashedSyncAt ?? 0) < 2000) return 0;
+    this.remashedSyncAt = now; this.syncingRemashed = true;
+    try {
+      sets ??= await window.rb.remashed?.sets().catch(() => []) ?? [];
+      if (!sets.length) return 0;
+      const lib = this.library;
+      let folder = lib.playlists.find((n) => n.type === 'folder' && n.src === 'remashed');
+      if (!folder) { folder = lib.createNode('folder', 'Remashed'); folder.src = 'remashed'; }
+      const all = []; const walk = (ns) => ns.forEach((n) => { all.push(n); if (n.children) walk(n.children); }); walk(lib.playlists);
+      let changed = 0;
+      for (const set of sets) {
+        let node = all.find((n) => n.type === 'playlist' && n.remashed === set.id);
+        if (node && node.remashedUpdated === set.updated) continue;
+        node ??= lib.createNode('playlist', set.name, folder.id);
+        node.remashed = set.id; node.remashedUpdated = set.updated; node.name = set.name;
+        node.trackIds = set.trackIds.filter((id) => lib.get(id));
+        node.mix = { v: 1, created: set.updated, by: 'remashed', transitions: set.transitions };
+        changed++;
+      }
+      if (changed) { lib.emit('playlists'); lib.scheduleSave(); }
+      return changed;
+    } finally { this.syncingRemashed = false; }
   }
 
   /** Open Relighted (or bring it to the front); not installed: its page. */
@@ -1659,6 +1718,10 @@ class App {
     const plan = mixFromJson(node.mix);
     await this.automix.start(ids, Math.min(from, ids.length - 1), plan);
     const { kept, pairs } = mixCoverage(ids, plan);
+    if (node.mix?.by === 'remashed') {
+      toast(kept === pairs ? tx`Remashed set "${node.name}": ${pairs} transition(s) as prepared` : tx`Remashed set "${node.name}": ${kept} of ${pairs} transition(s) as prepared (the others were moved: usual Automix)`, 6000);
+      return;
+    }
     toast(kept === pairs
       ? tx`AI set "${node.name}": ${pairs} transition(s) as Gemini planned them`
       : tx`AI set "${node.name}": ${kept} of ${pairs} transition(s) as Gemini planned them (the others were moved: usual Automix)`, 6000);
@@ -2514,6 +2577,33 @@ async function smoke(app) {
       app.automix.stop(); app.engine.decks.forEach((dk) => dk.pause());
       app.library.deleteNode(node.id); app.lastAiSet = null;
       step('ai set saved as a playlist and replayed', mixOk && replay && mark, `saved ${mixOk} · replayed with its plan ${replay} · ✦ in the tree ${mark}`);
+    }
+    // REMASHED: a set prepared in Remashed comes in as a playlist of the folder Remashed (updated when the
+    // set changes); Automix on it plays its mashup, as a plain blend when a deck has no stems
+    {
+      const wasOn = app.remashedEnabled;
+      app.library.setSetting('extensions', { ...(app.library.settings.extensions ?? {}), remashed: true });
+      app.refreshRemashed();
+      const set = { id: 'smoke-set', name: 'Smoke Remashed', updated: 1, trackIds: [id128, id100, 'gone'], transitions: { [`${id128}>${id100}`]: { outAt: null, inAt: 2, beats: 4, style: 'mashup' } } };
+      const n1 = await app.syncRemashedSets([set]);
+      const n2 = await app.syncRemashedSets([set]); // unchanged: nothing to do
+      const n3 = await app.syncRemashedSets([{ ...set, updated: 2, name: 'Smoke Remashed 2' }]);
+      const folder = app.library.playlists.find((x) => x.type === 'folder' && x.src === 'remashed');
+      const pl = folder?.children.find((x) => x.remashed === 'smoke-set');
+      const imported = n1 === 1 && n2 === 0 && n3 === 1 && folder.children.length === 1 && pl?.name === 'Smoke Remashed 2' && pl.trackIds.join() === `${id128},${id100}` && pl.mix?.transitions?.[`${id128}>${id100}`]?.style === 'mashup';
+      const btn = !app.remashedBtn.hidden;
+      await app.playSavedSet(pl);
+      const a = app.engine.decks[app.automix.cur];
+      a.seek(a.duration - 5);
+      const t2 = performance.now();
+      while (app.automix.index === 0 && performance.now() - t2 < 12000) await new Promise((r) => setTimeout(r, 50));
+      const b = app.engine.decks[app.automix.cur];
+      const played = app.automix.index === 1 && b.track?.id === id100 && b.playing && b.stemGains.every((g) => g === 1);
+      app.automix.stop(); app.engine.decks.forEach((dk) => dk.pause());
+      app.library.deleteNode(folder.id);
+      app.library.setSetting('extensions', { ...(app.library.settings.extensions ?? {}), remashed: wasOn });
+      app.refreshRemashed();
+      step('remashed set comes in as a playlist and plays', imported && btn && played, `imported ${imported} (${n1}/${n2}/${n3}) · button ${btn} · mashup played (plain blend without stems) ${played}`);
     }
     // On-screen jog dragged with the mouse: two quick turns move the play head by exactly two turns (3.6 s)
     {

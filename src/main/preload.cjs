@@ -43,6 +43,11 @@ const api = {
     onClients: (fn) => ipcRenderer.on('live:clients', (_e, n) => fn(n)),
     selftest: () => ipcRenderer.invoke('live:selftest'),
   },
+  remashed: {
+    find: () => ipcRenderer.invoke('remashed:find'),
+    open: () => ipcRenderer.invoke('remashed:open'),
+    sets: () => ipcRenderer.invoke('remashed:sets'),
+  },
   relighted: {
     find: () => ipcRenderer.invoke('relighted:find'),
     open: () => ipcRenderer.invoke('relighted:open'),

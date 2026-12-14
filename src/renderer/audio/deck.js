@@ -564,6 +564,14 @@ export class Deck extends EventTarget {
     this.emit('stems');
   }
 
+  /** All four part levels at once, [drums, bass, other, vocals] 0..1 (Automix mashups). */
+  setStemGains(gains) {
+    if (!this.stemsReady) return;
+    this.stemGains = [0, 1, 2, 3].map((i) => Math.max(0, Math.min(1, Number(gains?.[i] ?? 1))));
+    this.post({ type: 'stemGains', gains: this.stemGains });
+    this.emit('stems');
+  }
+
   /** Continuous part level 0..1 (PART ISOLATOR knobs). */
   setStemLevel(index, level) {
     if (!this.stemsReady) return;

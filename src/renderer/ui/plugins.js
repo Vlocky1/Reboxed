@@ -103,7 +103,14 @@ export async function pluginsSection(app) {
       } }),
       h('span', {}, h('b', {}, 'PLANNER'), h('small.hint', {}, tx('Prepare your sets on a map of your tracks, with the energy curve of the set and a rating for each transition.')))),
     help(tx('Off: PLANNER leaves the mode list. Your plans are kept.'), null, { wiki: 'wiki-planner' }),
-    relightedRow(app));
+    relightedRow(app),
+    h('label.mod-row', {},
+      h('input', { type: 'checkbox', checked: app.remashedEnabled, onchange: (e) => {
+        app.setRemashedEnabled(e.target.checked);
+        toast(e.target.checked ? tx('REMASHED on: its button is in the top bar, its sets are in the folder Remashed') : tx('REMASHED off'), 3500);
+      } }),
+      h('span', {}, h('b', {}, 'REMASHED'), h('small.hint', {}, tx('Separate app: mashups and transitions prepared with AI (Gemini or your MCP agent), played live by the Automix.')))),
+    help(tx('Experimental. A mashup needs the stems of both tracks.'), tx('A mashup puts the vocals of one track over the instrumental of another. Remashed sets come back here as playlists (folder Remashed). Off: the button is hidden; playlists already brought in stay.')));
   // two columns side by side: Mods | Plugins, under the extensions
   return h('div', {}, extensions, h('div.mods-plugins', {},
     h('section.mp-col', {},
