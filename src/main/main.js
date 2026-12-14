@@ -1,4 +1,10 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, safeStorage, session, shell } from 'electron';
+import http from 'node:http';
+import { readSets as readRemashedSets } from './remashed.js';
+import { LiveServer } from './live.js';
+import { RpcServer } from './rpc.js';
+import { spawn } from 'node:child_process';
+import { perfSample } from './perf.js';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, extname, join, normalize, sep } from 'node:path';
@@ -49,10 +55,16 @@ const smoke = process.argv.includes('--smoke') || !!shotsDir;
 // 1.2 used %APPDATA%/rbclone: it is moved here once. The smoke test runs in a temporary folder.
 app.setName('Reboxed');
 const smokeDir = smoke ? mkdtempSync(join(tmpdir(), 'reboxed-smoke-')) : null;
-if (!smoke) migrateLegacyAppDir(app.getPath('appData'));
-const appDir = smokeDir ?? join(app.getPath('appData'), 'Reboxed');
+if (!smoke && !(!app.isPackaged && process.argv.some((a) => a.startsWith('--data-dir=')))) migrateLegacyAppDir(app.getPath('appData'));
+// --data-dir=<folder>: a throw-away app folder, only when run from the source (tests by hand)
+const devDataDir = !app.isPackaged ? process.argv.find((a) => a.startsWith('--data-dir='))?.slice(11) || null : null;
+const appDir = smokeDir ?? devDataDir ?? join(app.getPath('appData'), 'Reboxed');
 app.setPath('userData', appDir);
 if (process.platform === 'win32') app.setAppUserModelId('com.reboxed.app');
+
+// The decks' audio thread at real-time priority: decoding, analysis and stems then wait for it,
+// not the other way round (already the default in recent Chromium on some systems).
+app.commandLine.appendSwitch('enable-features', 'AudioWorkletRealtimeThread');
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
@@ -87,6 +99,109 @@ function serveMedia(request) {
 }
 
 let store;
+let live = null;
+let agentDoor = null;
+const agentPending = new Map();
+let agentSeq = 0;
+
+/** A call from the AI agent, answered by the page (it holds the library and decks). */
+function callAgentPage(win, method, params) {
+  if (!win || win.isDestroyed()) return Promise.reject(new Error('Reboxed has no window'));
+  const id = ++agentSeq;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { agentPending.delete(id); reject(new Error('Reboxed did not answer in 30 s')); }, 30000);
+    agentPending.set(id, { resolve, reject, timer });
+    win.webContents.send('agent:call', { id, method, params });
+  });
+}
+
+/** The command that adds Reboxed to Claude Code. */
+function mcpInfo() {
+  const script = join(srcRoot, 'mcp', 'server.mjs').replace(`app.asar${sep}`, `app.asar.unpacked${sep}`);
+  return { exe: process.execPath, script, port: agentDoor?.port ?? null, command: `claude mcp add reboxed -s user -e ELECTRON_RUN_AS_NODE=1 -- "${process.execPath}" "${script}"` };
+}
+
+/** Smoke: start the MCP server like Claude Code does, list tools, read the state, answer the waiting request. */
+function mcpSelfTest(answer) {
+  const { exe, script } = mcpInfo();
+  return new Promise((resolve) => {
+    const p = spawn(exe, [script], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', REBOXED_DIR: appDir }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = ''; const got = new Map();
+    const finish = (r) => { clearTimeout(t); try { p.kill(); } catch { /* gone */ } resolve(r); };
+    const t = setTimeout(() => finish({ error: `timeout ${out.slice(0, 200)}` }), 20000);
+    const send = (o) => p.stdin.write(`${JSON.stringify(o)}\n`);
+    p.stdout.setEncoding('utf8');
+    p.stdout.on('data', (d) => {
+      out += d; let i;
+      while ((i = out.indexOf('\n')) >= 0) {
+        const line = out.slice(0, i); out = out.slice(i + 1);
+        let m; try { m = JSON.parse(line); } catch { continue; }
+        got.set(m.id, m);
+        if (m.id === 4) {
+          const reqs = JSON.parse(m.result?.content?.[0]?.text ?? '[]');
+          send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'answer_request', arguments: { id: reqs[0]?.id ?? 'none', answer } } });
+        }
+        if (m.id === 5) {
+          finish({
+            server: got.get(1)?.result?.serverInfo?.name,
+            tools: got.get(2)?.result?.tools?.map((x) => x.name) ?? [],
+            state: got.get(3)?.result?.content?.[0]?.text ?? '',
+            requests: got.get(4)?.result?.content?.[0]?.text ?? '',
+            answered: m.result?.content?.[0]?.text ?? '',
+          });
+        }
+      }
+    });
+    send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'smoke', version: '1' } } });
+    send({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_state', arguments: {} } });
+    send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'get_requests', arguments: {} } });
+  });
+}
+
+/** Smoke: listen to our own live link like Relighted does; the first frame with decks. */
+/** Relighted's exe: the usual install folders, then the uninstall entries its installer writes. */
+/** Where a sister app (Relighted, Remashed) is installed: its usual folders, then the uninstall registry. */
+const findRelighted = () => findInstalled('Relighted');
+const findRemashed = () => findInstalled('Remashed');
+async function findInstalled(appName) {
+  const env = process.env;
+  const spots = [env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Programs', appName), env.ProgramFiles && join(env.ProgramFiles, appName), env['ProgramFiles(x86)'] && join(env['ProgramFiles(x86)'], appName)].filter(Boolean);
+  for (const hive of ['HKCU', 'HKLM']) {
+    const out = await new Promise((res) => {
+      let o = '';
+      const p = spawn('reg', ['query', `${hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall`, '/s', '/f', appName, '/d'], { windowsHide: true });
+      p.stdout.on('data', (d) => { o += d; }); p.on('error', () => res('')); p.on('close', () => res(o));
+    });
+    for (const block of out.split(/\r?\n(?=HKEY_)/)) {
+      const loc = /InstallLocation\s+REG_\w+\s+(.+)/.exec(block)?.[1]?.trim();
+      if (loc && new RegExp(`DisplayName\\s+REG_\\w+\\s+${appName}`, 'i').test(block)) spots.push(loc.replace(/^"|"$/g, ''));
+    }
+  }
+  for (const dir of spots) {
+    const exe = join(dir, `${appName}.exe`);
+    if (await stat(exe).then((x) => x.isFile(), () => false)) return exe;
+  }
+  return null;
+}
+
+function liveSelfTest() {
+  return new Promise((resolve) => {
+    if (!live?.port) { resolve({ error: 'not started' }); return; }
+    let buf = '';
+    const req = http.get({ host: '127.0.0.1', port: live.port, path: '/live' }, (res) => {
+      res.setEncoding('utf8');
+      res.on('data', (d) => {
+        buf += d;
+        const m = /data: (.*)\n\n/.exec(buf);
+        if (m) { req.destroy(); resolve({ port: live.port, frame: JSON.parse(m[1]) }); }
+      });
+    });
+    req.on('error', (e) => resolve({ error: e.message }));
+    setTimeout(() => { req.destroy(); resolve({ error: 'no frame in 3 s' }); }, 3000);
+  });
+}
 let stems;
 let downloader;
 let storage;
@@ -458,6 +573,42 @@ function registerIpc(win) {
   ipcMain.handle('shell:showItem', (_e, path) => shell.showItemInFolder(path));
   // the download window's Paste button: the copied text (a link), capped
   ipcMain.handle('clipboard:readText', () => clipboard.readText().slice(0, 4000));
+  ipcMain.handle('perf:sample', () => perfSample());
+  // live link for visual apps (Relighted): only while turned on (Preferences), frames only while someone listens
+  ipcMain.handle('live:enable', async (_e, on) => {
+    live ??= new LiveServer({ version: app.getVersion(), onClients: (n) => { if (!win.isDestroyed()) win.webContents.send('live:clients', n); } });
+    if (on) return live.start();
+    live.stop(); return null;
+  });
+  ipcMain.on('live:frame', (_e, frame) => live?.send(frame));
+  ipcMain.handle('live:selftest', () => liveSelfTest());
+  // Relighted (extension): where it is installed, and open it (a running Relighted comes to the front)
+  ipcMain.handle('relighted:find', () => findRelighted());
+  ipcMain.handle('relighted:open', async () => {
+    const exe = await findRelighted();
+    if (!exe) return false;
+    spawn(exe, [], { detached: true, stdio: 'ignore' }).unref();
+    return true;
+  });
+  // Remashed (extension): open it, and read the sets it prepared (<database>/remashed/*.json)
+  ipcMain.handle('remashed:find', () => findRemashed());
+  ipcMain.handle('remashed:open', async () => {
+    const exe = await findRemashed();
+    if (!exe) return false;
+    spawn(exe, [], { detached: true, stdio: 'ignore' }).unref();
+    return true;
+  });
+  ipcMain.handle('remashed:sets', () => readRemashedSets(join(storage.databaseDir, 'remashed')));
+  // your own AI agent (MCP) instead of Gemini: a local door for the bundled MCP server
+  ipcMain.on('agent:reply', (_e, { id, result, error }) => {
+    const p = agentPending.get(id); if (!p) return;
+    agentPending.delete(id); clearTimeout(p.timer);
+    if (error) p.reject(new Error(error)); else p.resolve(result);
+  });
+  ipcMain.handle('mcp:info', () => mcpInfo());
+  ipcMain.handle('mcp:selftest', (_e, answer) => mcpSelfTest(answer));
+  agentDoor ??= new RpcServer({ file: join(appDir, 'mcp.json'), call: (method, params) => callAgentPage(win, method, params) });
+  agentDoor.start().catch((err) => console.warn('agent door', err.message));
   ipcMain.handle('app:version', () => app.getVersion());
   ipcMain.handle('app:ramGB', () => totalmem() / 1024 ** 3);
   // In-app updates (GitHub releases).
@@ -548,6 +699,28 @@ async function createWindow() {
   // The version shows in the title bar (the page title would replace it).
   win.setTitle(`Reboxed ${app.getVersion()}`);
   win.on('page-title-updated', (e) => e.preventDefault());
+  // REBOXED_CLOSE_TEST (source only, with --data-dir): change the mixer, close at once (test of the save on close)
+  if (devDataDir && process.env.REBOXED_CLOSE_TEST) {
+    win.webContents.once('did-finish-load', () => setTimeout(async () => {
+      await win.webContents.executeJavaScript("document.querySelectorAll('.assign')[0]?.querySelectorAll('button')[2]?.click(); true").catch(() => {});
+      setTimeout(() => win.close(), 150);
+    }, 12000));
+  }
+  // Closing: the page first writes the session (mixer, deck tempo) and the library to disk, then
+  // the window closes. Before, the app quit while the file was still being written and the last
+  // session was lost. A page that does not answer within 6 s does not keep Reboxed open.
+  let closeReady = false;
+  let closing = false;
+  win.on('close', (e) => {
+    if (closeReady || smoke || win.webContents.isCrashed()) return;
+    e.preventDefault();
+    if (closing) return;
+    closing = true;
+    const finish = () => { closeReady = true; if (!win.isDestroyed()) win.close(); };
+    const timer = setTimeout(finish, 6000);
+    ipcMain.once('app:closeReady', () => { clearTimeout(timer); finish(); });
+    win.webContents.send('app:closing');
+  });
   registerIpc(win);
   // Full screen: F11 toggles it.
   win.webContents.on('before-input-event', (e, input) => {

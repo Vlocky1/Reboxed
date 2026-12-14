@@ -2,8 +2,10 @@
 // master tempo, key shift, slip, reverse and beat sync. Audio runs in deck-processor.js.
 
 import { toBeatgrid } from '../../shared/beatgrid.js';
-import { finePeaks } from '../../shared/dsp/waveform.js';
-import { toCompactPcm, COMPACT_SCALE } from '../../shared/pcm.js';
+import { finePeaks, finePeaksSteps } from '../../shared/dsp/waveform.js';
+import { Pacer } from './pace.js';
+import { bar1Index, barBeatAt } from '../../shared/beatgrid.js';
+import { toCompactPcm, COMPACT_SCALE, pcmCopySteps } from '../../shared/pcm.js';
 import { transposeKey } from '../../shared/keys.js';
 
 /** Insert [a, b) into a sorted list of disjoint ranges, merging neighbours. */
@@ -106,6 +108,7 @@ export class Deck extends EventTarget {
 
   onWorklet(m) {
     // A report produced before the worklet saw our latest command (play, seek...) would undo it.
+    if (m.type === 'free') { this.freed = (this.freed ?? 0) + m.n; return; } // dropped here, freed by this thread
     if (m.seq !== undefined && m.seq < (this.seq ?? 0)) return;
     if (m.type === 'pos') {
       const wasPlaying = this.lastReport.playing;
@@ -129,8 +132,11 @@ export class Deck extends EventTarget {
     const dir = this.reverse ? -1 : 1;
     let p = r.pos + (this.engine.ctx.currentTime - r.t) * this.rate * this.bend * dir;
     if (this.loop && dir > 0 && p >= this.loop.end) p = this.loop.start + ((p - this.loop.start) % (this.loop.end - this.loop.start));
-    return Math.max(0, Math.min(this.duration, p));
+    return Math.max(-Deck.EDGE, Math.min(this.duration + Deck.EDGE, p));
   }
+
+  /** Seconds the play head may go before the start / past the end of the track (silence). */
+  static EDGE = 30;
 
   slipPosition() {
     const r = this.lastReport;
@@ -144,9 +150,12 @@ export class Deck extends EventTarget {
   beatTime(i) { return this.bg ? this.bg.timeOf(i) : 0; }
   snap(t, unit = 1) {
     if (!this.bg || !this.quantize) return t;
-    return Math.max(0, this.bg.snap(t, unit));
+    return Math.max(-Deck.EDGE, this.bg.snap(t, unit));
   }
   floorBeat(t, unit = 1) { return this.bg ? this.bg.floor(t, unit) : t; }
+  /** Bar and beat at the play head, from bar 1.1 ({bar, beat}, or null without a grid). */
+  barBeat(t = this.position()) { return this.grid ? barBeatAt(this.bg, t, this.track?.bar1) : null; }
+
   /** Beat phase in [0,1). */
   phase(t = this.position()) { return this.bg ? this.bg.phase(t) : 0; }
 
@@ -158,16 +167,13 @@ export class Deck extends EventTarget {
    * @param {object} analysis stored analysis {beatgrid, waveform, key, loudness}
    */
   setLoaded(track, buffer, analysis) {
-    const decoded = [];
-    for (let c = 0; c < Math.min(2, buffer.numberOfChannels); c++) decoded.push(buffer.getChannelData(c));
-    this.fine = finePeaks(decoded, buffer.sampleRate); // zoomed-in waveform (real wave shape)
-    // The worklet takes its own copy over: half the size in low memory mode.
-    const compact = !!this.engine.compactPcm;
-    const channels = decoded.map((c) => (compact ? toCompactPcm(c) : c.slice()));
-    this.post({ type: 'load', channels, sampleRate: buffer.sampleRate, scale: compact ? COMPACT_SCALE : 1 }, channels.map((c) => c.buffer));
+    const p = buffer instanceof AudioBuffer ? Deck.prepareNow(buffer, !!this.engine.compactPcm) : buffer;
+    this.fine = p.fine; // zoomed-in waveform (real wave shape)
+    this.post({ type: 'load', channels: p.channels, sampleRate: p.sampleRate, scale: p.compact ? COMPACT_SCALE : 1 }, p.channels.map((c) => c.buffer));
+    this.dropStemPatches();
     this.track = track;
     this.analysis = analysis;
-    this.duration = buffer.duration;
+    this.duration = p.duration;
     this.loop = null;
     this.lastLoop = null;
     this.playing = false;
@@ -183,14 +189,44 @@ export class Deck extends EventTarget {
     if (this.fxParts.some(Boolean)) this.applyFxParts();
     this.lastReport = { pos: 0, t: this.engine.ctx.currentTime, playing: false, slipPos: 0, slipActive: false };
     if (this.sync) this.applySync(true);
-    const firstMemory = (track.cues ?? []).filter((c) => c.kind === 'memory').sort((a, b) => a.start - b.start)[0];
-    this.cuePoint = firstMemory?.start ?? (this.bg ? Math.max(0, this.bg.timeOf(Math.ceil(this.bg.indexAt(0) - 1e-6))) : 0);
+    // Where the track waits (Preferences ▸ Decks & Mixer): bar 1.1, or its first cue / saved loop.
+    const bar1 = this.bg ? this.bg.timeOf(bar1Index(this.bg, track.bar1)) : 0;
+    const first = (track.cues ?? []).filter((c) => ['memory', 'hot'].includes(c.kind) && c.start >= 0).sort((a, b) => a.start - b.start)[0];
+    const atCue = this.engine.loadAt === 'cue' && first;
+    this.cuePoint = atCue ? first.start : bar1;
     this.seek(this.cuePoint);
+    if (atCue && first.end !== undefined && first.end > first.start) this.setLoop({ start: first.start, end: first.end }, true);
     this.engine.setAutoGain(this.index, analysis?.loudness);
     this.emit('load');
   }
 
+  /**
+   * What the deck needs from a decoded track (fine waveform + its own copy of the audio: half the
+   * size in low memory mode), made a slice at a time so the decks that play keep the processor.
+   * The deck goes on playing its current track meanwhile; setLoaded() then swaps at once.
+   * @param {AudioBuffer} buffer @param {(f: number) => void} [onProgress] 0..1
+   */
+  async prepare(buffer, onProgress) {
+    const compact = !!this.engine.compactPcm;
+    const decoded = [];
+    for (let c = 0; c < Math.min(2, buffer.numberOfChannels); c++) decoded.push(buffer.getChannelData(c));
+    const pacer = new Pacer();
+    const parts = 1 + decoded.length;
+    const fine = await pacer.run(finePeaksSteps(decoded, buffer.sampleRate), (f) => onProgress?.(f / parts));
+    const channels = [];
+    for (const c of decoded) channels.push(await pacer.run(pcmCopySteps(c, compact), (f) => onProgress?.((1 + channels.length + f) / parts)));
+    return { fine, channels, compact, sampleRate: buffer.sampleRate, duration: buffer.duration };
+  }
+
+  /** prepare() in one go (tests, synthetic tracks). */
+  static prepareNow(buffer, compact) {
+    const decoded = [];
+    for (let c = 0; c < Math.min(2, buffer.numberOfChannels); c++) decoded.push(buffer.getChannelData(c));
+    return { fine: finePeaks(decoded, buffer.sampleRate), channels: decoded.map((c) => (compact ? toCompactPcm(c) : c.slice())), compact, sampleRate: buffer.sampleRate, duration: buffer.duration };
+  }
+
   unload() {
+    this.dropStemPatches();
     this.post({ type: 'unload' });
     this.track = null; this.analysis = null; this.duration = 0; this.loop = null; this.lastLoop = null; this.playing = false;
     this.stemsReady = false; this.stemsComplete = false; this.stemRanges = []; this.stemEnv = null; this.vocals = []; this.fine = null;
@@ -229,7 +265,7 @@ export class Deck extends EventTarget {
   playPause() { if (this.playing) this.pause(); else this.play(); }
 
   seek(t) {
-    const pos = Math.max(0, Math.min(this.duration, t));
+    const pos = Math.max(-Deck.EDGE, Math.min(this.duration + Deck.EDGE, t));
     this.post({ type: 'seek', pos });
     this.lastReport = { ...this.lastReport, pos, t: this.engine.ctx.currentTime };
   }
@@ -370,7 +406,7 @@ export class Deck extends EventTarget {
    */
   scratchFollow(ticks) {
     if (!this.scratching) return;
-    this.scratchGoal = Math.max(0, Math.min(this.duration, (this.scratchGoal ?? this.position()) + ticks * Deck.JOG_SEC_PER_TICK));
+    this.scratchGoal = Math.max(-Deck.EDGE, Math.min(this.duration + Deck.EDGE, (this.scratchGoal ?? this.position()) + ticks * Deck.JOG_SEC_PER_TICK));
     this.post({ type: 'scratchGoal', pos: this.scratchGoal });
   }
 
@@ -378,9 +414,16 @@ export class Deck extends EventTarget {
     if (!this.scratching) return;
     this.scratching = false;
     clearInterval(this.scratchTimer);
-    this.post({ type: 'scratch', on: false });
+    this.post({ type: 'scratch', on: false, spin: this.spinSeconds() });
     this.lastReport = { ...this.lastReport, t: this.engine.ctx.currentTime, scratching: false };
   }
+
+  /**
+   * SPIN knob (0..1): how long a jog let go while turning keeps spinning before the motor takes it
+   * back to the play speed (backspin / frontspin). 0 = off: the record stops with the hand.
+   */
+  setSpin(v01) { this.spin = Math.max(0, Math.min(1, v01)); this.emit('spin'); }
+  spinSeconds() { const s = this.spin ?? 0.4; return s < 0.02 ? 0 : 0.15 + s * s * 3.85; }
 
   /** Jog side (rim) while playing: temporary pitch bend; while paused: fine search. */
   jogBend(ticks) {
@@ -419,6 +462,7 @@ export class Deck extends EventTarget {
 
   /** Complete stems (cache). @param {Int16Array[]} pcm [drums, bass, other, vocals] stereo at `rate` */
   setStems(pcm, rate, vocals = [], { quality, env } = {}) {
+    this.dropStemPatches();
     this.post({ type: 'stems', stems: pcm, rate }, pcm.map((a) => a.buffer));
     this.stemsReady = true;
     this.stemsComplete = true;
@@ -435,7 +479,11 @@ export class Deck extends EventTarget {
 
   /** Start receiving stems progressively (separation running). */
   initStems(frames, rate, quality) {
-    this.post({ type: 'stemsInit', frames, rate });
+    this.dropStemPatches();
+    // The empty stems are made here and handed over: hundreds of MB allocated on the audio thread
+    // was a gap in the sound.
+    const stems = [0, 1, 2, 3].map(() => new Int16Array(frames * 2));
+    this.post({ type: 'stemsInit', frames, rate, stems }, stems.map((a) => a.buffer));
     this.stemsReady = false;
     this.stemsComplete = false;
     this.stemQuality = quality;
@@ -450,7 +498,7 @@ export class Deck extends EventTarget {
   /** One finished block: [start, start+length) frames, with its envelope points. */
   patchStems(start, pcm, env, quality) {
     const length = pcm[0].length / 2;
-    this.post({ type: 'stemsPatch', start, pcm }, pcm.map((a) => a.buffer));
+    this.queueStemPatch(start, pcm);
     this.stemQuality = quality ?? this.stemQuality;
     this.stemRanges = mergeRange(this.stemRanges ?? [], [start, start + length]);
     if (this.stemEnv && env) {
@@ -464,6 +512,37 @@ export class Deck extends EventTarget {
     if (!wasReady && this.fxParts.some(Boolean)) this.applyFxParts();
     if (!wasReady) { this.applyIso(); this.emit('stems'); }
   }
+
+  /**
+   * The worklet copies each block into its stems on the audio thread: big blocks go in pieces of
+   * at most STEM_PIECE frames, one every few ms, so a copy never takes a slice of the sound.
+   */
+  queueStemPatch(start, pcm) {
+    const len = pcm[0].length / 2;
+    this.stemPatches ??= [];
+    for (let a = 0; a < len; a += Deck.STEM_PIECE) {
+      const z = Math.min(len, a + Deck.STEM_PIECE);
+      const piece = a === 0 && z === len ? pcm : pcm.map((x) => x.slice(2 * a, 2 * z));
+      this.stemPatches.push({ start: start + a, pcm: piece });
+    }
+    if (this.stemTimer) return;
+    const send = () => {
+      const p = this.stemPatches.shift();
+      if (p) this.post({ type: 'stemsPatch', start: p.start, pcm: p.pcm }, p.pcm.map((x) => x.buffer));
+      this.stemTimer = this.stemPatches.length ? setTimeout(send, 4) : null;
+    };
+    send();
+  }
+
+  /** Pieces still waiting belong to the stems being replaced. */
+  dropStemPatches() {
+    this.stemPatches = [];
+    clearTimeout(this.stemTimer);
+    this.stemTimer = null;
+  }
+
+  /** Stem frames per piece sent to the worklet (2 s: about 1.4 MB copied). */
+  static STEM_PIECE = 88200;
 
   /** Fraction (0..1) of the track whose stems are available. */
   stemCoverage() {
@@ -481,6 +560,14 @@ export class Deck extends EventTarget {
   setStemOn(index, on) {
     if (!this.stemsReady) return;
     this.stemGains = this.stemGains.map((g, i) => (i === index ? (on ? 1 : 0) : g));
+    this.post({ type: 'stemGains', gains: this.stemGains });
+    this.emit('stems');
+  }
+
+  /** All four part levels at once, [drums, bass, other, vocals] 0..1 (Automix mashups). */
+  setStemGains(gains) {
+    if (!this.stemsReady) return;
+    this.stemGains = [0, 1, 2, 3].map((i) => Math.max(0, Math.min(1, Number(gains?.[i] ?? 1))));
     this.post({ type: 'stemGains', gains: this.stemGains });
     this.emit('stems');
   }

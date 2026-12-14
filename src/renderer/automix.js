@@ -1,7 +1,8 @@
 // Automix: plays a list back to back on decks 1 and 2. The next track is preloaded, synced to
 // the outgoing one and started `mixBeats` before the end, then the crossfader fades across
 // over the same number of beats. With an AI plan (shared/automix-ai.js), each transition has its
-// own exit / entry points, length and technique (blend, bass swap, filter, cut).
+// own exit / entry points, length and technique (blend, bass swap, filter, cut, and Remashed's mashup:
+// the incoming track's vocals alone over the outgoing instrumental, from the stems of both decks).
 
 const PRELOAD_SEC = 45;
 
@@ -44,7 +45,7 @@ export class Automix extends EventTarget {
   }
 
   stop() {
-    if (this.mixing) this.resetChannels();
+    if (this.mixing) { this.resetChannels(); this.resetStems(); }
     this.active = false;
     this.mixing = null;
     this.plan = null;
@@ -58,6 +59,11 @@ export class Automix extends EventTarget {
 
   /** A mixer control of a deck's channel (EQ low, COLOR), knob included; v01: 0.5 = neutral. */
   setControl(deck, name, v01) { this.app.mixer?.controls.get(`ch${deck + 1}.${name}`)?.apply(v01); }
+
+  /** Both decks' parts back to full after a mashup. */
+  resetStems() {
+    for (const d of this.decks.slice(0, 2)) if (d.stemsReady && d.stemGains?.some((g) => g !== 1)) d.setStemGains([1, 1, 1, 1]);
+  }
 
   resetChannels() {
     for (const i of [0, 1]) { this.setControl(i, 'low', 0.5); this.setControl(i, 'color', 0.5); }
@@ -110,6 +116,7 @@ export class Automix extends EventTarget {
     const ease = (t) => { t = clamp(t); return t * t * (3 - 2 * t); }; // smoothstep: no audible corner
     const lerp = (x, y, t) => x + (y - x) * clamp(t);
     if (style === 'cut') { this.setCrossfader(-a); return; } // on the downbeat the transition starts on
+    if (style === 'mashup') { this.setCrossfader(lerp(a, 0, ease(k / 0.06))); return; } // both full: the parts do the mix
     if (style === 'bass_swap') {
       // the incoming track rises without bass, the basses change hands on the middle downbeat
       // (over one beat), then the outgoing track leaves
@@ -144,6 +151,7 @@ export class Automix extends EventTarget {
         from.pause();
         if (from.sync) from.toggleSync();
         this.resetChannels();
+        if (this.mixing.style === 'mashup') this.resetStems(); // the incoming track whole on the downbeat
         this.setCrossfader(otherIdx === 0 ? -1 : 1);
         this.cur = otherIdx;
         this.index = this.mixing.nextIndex;
@@ -174,7 +182,14 @@ export class Automix extends EventTarget {
       // the frame came a few ms after the exit point: the incoming track starts as far after its entry
       const late = Math.max(0, pos - this.mixOutPoint(from));
       to.seek(this.mixInPoint(to, plan) + late * (from.currentBpm / (to.originalBpm || from.currentBpm || 1)));
-      const style = plan?.style ?? 'fade';
+      let style = plan?.style ?? 'fade';
+      // mashup: the outgoing track without its vocals, the incoming one as an acapella in the same key
+      if (style === 'mashup') {
+        if (from.stemsReady && to.stemsReady) {
+          from.setStemGains([1, 1, 1, 0]); to.setStemGains([0, 0, 0, 1]);
+          if (!to.keySync) to.toggleKeySync();
+        } else style = 'fade'; // no stems on a deck: a plain blend
+      }
       if (style === 'bass_swap') this.setControl(otherIdx, 'low', 0);
       if (style === 'filter') this.setControl(otherIdx, 'color', 0.1);
       to.play();

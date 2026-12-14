@@ -13,6 +13,8 @@ export const PRODUCT = {
   // Free "Reboxed Beta" product (0 €) whose keys register the testers.
   betaUrl: 'https://checkout.dodopayments.com/buy/pdt_0NsUxzJBBnEqtA4jnmpwP?quantity=1',
   dodoBetaProductId: 'pdt_0NsUxzJBBnEqtA4jnmpwP',
+  // Reboxed + Relighted pack (9 €): one key opens both apps.
+  dodoPackProductId: 'pdt_0Nu0hvfxq9Ms3jNnfZdtl',
   // Does the beta ask for that key? Off when the website cannot be reached; its app-config.json
   // (betaKeyRequired) turns it on.
   betaKeyRequired: false,

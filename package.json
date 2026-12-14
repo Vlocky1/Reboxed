@@ -1,12 +1,12 @@
 {
   "name": "reboxed",
   "productName": "Reboxed",
-  "version": "1.48.0",
+  "version": "1.53.0",
   "private": true,
   "type": "module",
-  "description": "DJ software for Windows: library, 4 decks, AI stems, controllers.",
+  "description": "Light, smooth DJ software for Windows, with stems made on your computer.",
   "author": "Vlocky1",
-  "license": "MIT",
+  "license": "UNLICENSED",
   "homepage": "https://github.com/Vlocky1/Reboxed#readme",
   "repository": {
     "type": "git",
@@ -59,7 +59,8 @@
     ],
     "asarUnpack": [
       "node_modules/onnxruntime-node/**",
-      "node_modules/better-sqlite3-multiple-ciphers/**"
+      "node_modules/better-sqlite3-multiple-ciphers/**",
+      "src/mcp/**"
     ],
     "win": {
       "target": [

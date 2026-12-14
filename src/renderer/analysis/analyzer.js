@@ -29,10 +29,19 @@ export class Analyzer {
     };
   }
 
-  async decode(path) {
-    const res = await fetch(mediaUrl(path));
-    if (!res.ok) throw new Error(`Cannot read ${path} (${res.status})`);
-    return this.decodeCtx.decodeAudioData(await res.arrayBuffer());
+  /**
+   * Read and decode a file. Decodes run one at a time: each one fills a processor core, and two
+   * decks loaded together (or stems with a track) left too little for the sound.
+   * @param {string} path @param {{onRead?: (f: number) => void, onDecode?: () => void}} [o] onRead: share of the file read (0..1)
+   */
+  async decode(path, { onRead, onDecode } = {}) {
+    const bytes = await readFile(path, onRead);
+    onDecode?.();
+    const turn = this.decoding ?? Promise.resolve();
+    let done;
+    this.decoding = new Promise((r) => { done = r; });
+    await turn;
+    try { return await this.decodeCtx.decodeAudioData(bytes); } finally { done(); }
   }
 
   /**
@@ -97,6 +106,35 @@ export class Analyzer {
     buffer = null;
     return { ...await this.analyzeSignals(signals, opts), duration };
   }
+}
+
+/** A file's bytes, read in chunks so the share read can be shown. */
+async function readFile(path, onRead) {
+  const res = await fetch(mediaUrl(path));
+  if (!res.ok) throw new Error(`Cannot read ${path} (${res.status})`);
+  const total = Number(res.headers.get('content-length')) || 0;
+  if (!onRead || !total || !res.body) return res.arrayBuffer();
+  const out = new Uint8Array(total);
+  const reader = res.body.getReader();
+  let at = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (at + value.length > out.length) return concatTail(out.subarray(0, at), value, reader); // longer than announced
+    out.set(value, at);
+    at += value.length;
+    onRead(at / total);
+  }
+  return at === total ? out.buffer : out.slice(0, at).buffer;
+}
+
+async function concatTail(head, value, reader) {
+  const parts = [head, value];
+  for (;;) { const { done, value: v } = await reader.read(); if (done) break; parts.push(v); }
+  const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out.buffer;
 }
 
 async function render(buffer, rate, channels, wire) {

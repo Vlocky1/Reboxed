@@ -99,7 +99,7 @@ const STEPS = [
     build: (app) => musicStep(app) },
   { id: 'accounts', icon: 'link', name: tx('Your accounts'), sub: 'Spotify, Discogs, Gemini', title: tx('Link your accounts'),
     lead: tx('Reboxed works without any account. Each one you link adds something; they all stay in Preferences ▸ Accounts.'),
-    build: async () => h('div', {}, await spotifySection(), await discogsSection(), await aiSection()) },
+    build: async (app) => h('div', {}, await spotifySection(), await discogsSection(), await aiSection(app.library)) },
   { id: 'stems', icon: 'wave', name: 'Stems', sub: tx('Separation models'), title: tx('Stems: vocals, drums and bass apart'),
     lead: tx('Download at least one model to use the STEMS buttons.'),
     build: (app) => stemsSection(app.library, (k, v) => app.applySetting(k, v), app).then((el) => h('div', {},

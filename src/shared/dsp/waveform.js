@@ -45,6 +45,19 @@ export const FINE_BLOCK = 16; // samples per point of the fine (zoomed-in) wavef
  * @returns {{pps: number, min: Int8Array, max: Int8Array}}
  */
 export function finePeaks(channels, sampleRate, block = FINE_BLOCK) {
+  return runSteps(finePeaksSteps(channels, sampleRate, block));
+}
+
+/** A generator run to the end in one go: its return value. */
+export function runSteps(it) {
+  for (;;) { const s = it.next(); if (s.done) return s.value; }
+}
+
+/**
+ * finePeaks() in steps: yields its progress (0..1) every `step` points, returns the same result.
+ * A track loading while another plays is prepared a slice at a time (see renderer/audio/pace.js).
+ */
+export function* finePeaksSteps(channels, sampleRate, block = FINE_BLOCK, step = 8192) {
   const [l, r = channels[0]] = channels;
   const n = Math.ceil(l.length / block);
   const lo = new Float32Array(n);
@@ -56,6 +69,7 @@ export function finePeaks(channels, sampleRate, block = FINE_BLOCK) {
       if (v < mn) mn = v; else if (v > mx) mx = v;
     }
     lo[p] = mn; hi[p] = mx;
+    if (p % step === step - 1) yield p / n;
   }
   // Reference level from a subsample of the peaks (sorting all of them is slow on long tracks).
   const stride = Math.max(1, Math.floor(n / 50000));

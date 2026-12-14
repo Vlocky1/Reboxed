@@ -98,6 +98,16 @@ function paintWave(g, deck, wf, opts, t0, secPerPx, w, h, dpr) {
   const cy = h / 2;
   const hh = h / 2 - 2 * dpr;
   const showStems = stemsShown(deck, opts);
+  // Before the start and past the end (the play head can go there): a flat line, the edge marked.
+  const xs = (0 - t0) / secPerPx; const xe = (deck.duration - t0) / secPerPx;
+  if (xs > 0 || xe < w) {
+    g.fillStyle = 'rgba(255,255,255,0.28)';
+    if (xs > 0) g.fillRect(0, Math.round(cy), Math.min(w, xs), Math.max(1, dpr));
+    if (xe < w) g.fillRect(Math.max(0, xe), Math.round(cy), w - Math.max(0, xe), Math.max(1, dpr));
+    g.fillStyle = 'rgba(255,255,255,0.5)';
+    if (xs > 0 && xs < w) g.fillRect(Math.round(xs) - dpr, 0, Math.max(1, dpr), h);
+    if (xe > 0 && xe < w) g.fillRect(Math.round(xe), 0, Math.max(1, dpr), h);
+  }
   if (wf) {
     const step = Math.max(1, Math.round(dpr));
     if (showStems) g.globalAlpha = 0.22;
@@ -438,9 +448,20 @@ export class Overview {
       g.beginPath(); g.moveTo(mid - m, 0); g.lineTo(mid + m, 0); g.lineTo(mid, m); g.fill();
       g.beginPath(); g.moveTo(mid - m, h); g.lineTo(mid + m, h); g.lineTo(mid, h - m); g.fill();
     }
+    // Cues in their colours: a full-height line with a flag (hot cues on top, memory cues below);
+    // a saved loop also has its band above, and its end marked.
     for (const c of deck.track.cues ?? []) {
-      g.fillStyle = c.kind === 'hot' ? (c.color ?? '#3fdc5a') : c.kind === 'mixin' ? '#3fdc5a' : c.kind === 'mixout' ? '#ff3fa0' : '#ff3b3b';
-      g.fillRect(px(c.start), c.kind === 'hot' ? 0 : h - 5 * dpr, dpr * 2, 5 * dpr);
+      const col = c.kind === 'hot' ? (c.color ?? (c.end !== undefined ? '#ffd400' : '#3fdc5a')) : c.kind === 'mixin' ? '#3fdc5a' : c.kind === 'mixout' ? '#ff3fa0' : '#ff3b3b';
+      const x = px(c.start); const f = 5 * dpr;
+      g.fillStyle = col;
+      g.globalAlpha = 0.85;
+      g.fillRect(x, 0, Math.max(1, dpr * 1.5), h);
+      if (c.end !== undefined) g.fillRect(px(c.end), 0, Math.max(1, dpr), h);
+      g.globalAlpha = 1;
+      g.beginPath();
+      if (c.kind === 'hot') { g.moveTo(x, 0); g.lineTo(x + f, 0); g.lineTo(x, f); }
+      else { g.moveTo(x, h); g.lineTo(x + f, h); g.lineTo(x, h - f); }
+      g.fill();
     }
     g.fillStyle = '#fff';
     g.fillRect(px(pos) - dpr / 2, 0, dpr, h);

@@ -1,5 +1,5 @@
 import { tx } from '../../shared/i18n.js';
-import { h, fmtTime, fader, contextMenu, promptText, toast } from './dom.js';
+import { h, fmtTime, fader, knob, contextMenu, promptText, toast } from './dom.js';
 import { Overview } from './waveform.js';
 import { TEMPO_RANGES, BEAT_LOOP_SIZES, BEAT_JUMP_SIZES } from '../audio/deck.js';
 import { PAD_FX } from '../audio/fx.js';
@@ -71,6 +71,7 @@ export class DeckView {
     this.samplerBank = d.index % 2;
     this.padMode = 'HOT CUE';
     this.padPage = 0; // page of 8 in the 16-value pad tables (shared with the controller)
+    this.pagesByMode = {}; // the page each pad mode was left on: coming back to a mode reopens it
     this.kbCue = 0; // KEYBOARD plays from this hot cue
     this.pads = Array.from({ length: 8 }, (_, i) => {
       const pad = h('button.pad', {}, h('span.pad-letter'), h('span.pad-time'));
@@ -132,9 +133,9 @@ export class DeckView {
         this.keyBox,
         h('div.deck-bpmbox', {}, h('div.deck-label', {}, 'BPM'), this.bpm, this.bpmSub),
         h('div.deck-headbtns', {}, this.masterBtn, this.syncBtn, this.keySyncBtn)),
-      h('div.deck-ovrow', {}, this.timeEl, h('div.canvas-box.ov-box', {}, this.overviewCanvas), this.remainEl),
+      h('div.deck-ovrow', {}, this.timeEl, this.barsEl = h('div.deck-bars', { title: tx('Bar.beat from bar 1.1 (beatgrid menu: Set bar 1.1 at play head)') }), h('div.canvas-box.ov-box', {}, this.overviewCanvas, this.loadBar()), this.remainEl),
       h('div.deck-body', {},
-        h('div.deck-transport', {}, (this.jog = new JogWheel(d)).el, h('div.transport-row', {}, this.cueBtn, this.playBtn)),
+        h('div.deck-transport', {}, (this.jog = new JogWheel(d)).el, this.spinKnob(), h('div.transport-row', {}, this.cueBtn, this.playBtn)),
         h('div.deck-center', {},
           h('div.row.modes', {}, this.qBtn, this.mtBtn, this.slipBtn, this.revBtn, this.censorBtn, h('span.spacer'), this.modeBtn),
           h('div.pads', {}, this.pads),
@@ -165,10 +166,51 @@ export class DeckView {
       if (ids[0]) app.loadTrack(d.index, ids[0]);
     });
 
-    d.addEventListener('change', () => this.refresh());
+    d.addEventListener('change', (e) => (e.detail === 'loading' ? this.showLoad() : this.refresh()));
     app.engine.addEventListener('master', () => this.refresh());
     this.buildPageBar();
     this.refresh();
+  }
+
+  /** SPIN: how long the platter keeps turning after a flick (backspin / frontspin), kept per deck. */
+  spinKnob() {
+    const d = this.deck;
+    const saved = this.app.library.settings.spins?.[d.index];
+    d.spin = typeof saved === 'number' ? saved : 0.4;
+    this.spinEl = knob({ label: 'SPIN', min: 0, max: 1, value: d.spin, reset: 0.4, size: 'sm',
+      onInput: (v) => {
+        d.setSpin(v);
+        clearTimeout(this.spinSave); // saved once the knob rests (each setting change redraws the browser)
+        this.spinSave = setTimeout(() => this.app.library.setSetting('spins', this.app.engine.decks.map((x) => x.spin ?? 0.4)), 400);
+      } });
+    this.spinEl.classList.add('spin-knob');
+    this.spinEl.title = tx('SPIN: how long the platter keeps turning when you let go of a spinning jog (backspin, frontspin). Turned fully left: it stops with your hand.');
+    return this.spinEl;
+  }
+
+  /** Bar over the overview while a track loads on this deck (filled by showLoad). */
+  loadBar() {
+    this.loadFill = h('div.dl-fill');
+    this.loadText = h('span.dl-text');
+    this.loadEl = h('div.deck-load', { hidden: true }, this.loadFill, this.loadText);
+    return this.loadEl;
+  }
+
+  /** Progress of the load, drawn once per frame at most (the load reports far more often). */
+  showLoad() {
+    if (this.loadRaf) return;
+    this.loadRaf = requestAnimationFrame(() => {
+      this.loadRaf = 0;
+      const info = this.deck.loadInfo;
+      this.el.classList.toggle('deck-loading', !!info);
+      this.loadEl.hidden = !info;
+      if (!info) return;
+      const pct = Math.round(info.pct * 100);
+      const what = { read: tx('Reading'), decode: tx('Decoding'), analyse: tx('Analyzing'), prepare: tx('Preparing') }[info.phase] ?? '';
+      this.loadFill.style.setProperty('--p', `${pct}%`);
+      this.loadText.textContent = `${what} ${pct}%`;
+      this.loadEl.title = tx`Loading "${info.track?.title ?? ''}": it takes its time so the decks playing keep the processor`;
+    });
   }
 
   // ---- pad pages -------------------------------------------------------------------------------
@@ -183,7 +225,7 @@ export class DeckView {
     const changed = mode !== this.padMode || bank !== this.bank;
     this.padMode = mode;
     this.bank = BANKS[mode] ? bank : 0;
-    if (changed) this.padPage = 0;
+    if (changed) this.padPage = Math.max(0, Math.min(padPages(mode) - 1, this.pagesByMode[mode] ?? 0));
     if (changed) this.buildPageBar();
     this.refresh();
     if (!fromController) this.app.onPadModeChange?.(this.deck.index, mode);
@@ -192,6 +234,7 @@ export class DeckView {
   /** Page of the pad table (0 or 1); the controller's PAGE / PARAMETER buttons set it too. */
   setPadPage(page) {
     this.padPage = Math.max(0, Math.min(padPages(this.padMode) - 1, page));
+    this.pagesByMode[this.padMode] = this.padPage;
     this.refresh();
   }
 
@@ -317,6 +360,7 @@ export class DeckView {
     if (!ui) return;
     const d = this.deck;
     const pads = ui.get(`deck${d.index}.pads`);
+    if (pads?.pages && typeof pads.pages === 'object') this.pagesByMode = { ...pads.pages };
     if (pads?.mode && PAD_MODES.includes(pads.mode) && !UNAVAILABLE.has(pads.mode)) {
       this.setPadMode(pads.mode, { bank: pads.bank ?? 0, fromController: true });
       this.setPadPage(pads.page ?? 0);
@@ -332,7 +376,7 @@ export class DeckView {
   rememberUi() {
     if (!this.uiRestored || !this.app.ui) return;
     const d = this.deck;
-    this.app.ui.set(`deck${d.index}.pads`, { mode: this.padMode, bank: this.bank, page: this.padPage });
+    this.app.ui.set(`deck${d.index}.pads`, { mode: this.padMode, bank: this.bank, page: this.padPage, pages: this.pagesByMode });
     this.app.ui.set(`deck${d.index}.sizes`, { loop: d.beatLoopSize, jump: d.beatJumpSize });
   }
 
@@ -590,7 +634,10 @@ export class DeckView {
   frame(style) {
     const d = this.deck;
     const pos = d.position();
-    this.timeEl.textContent = fmtTime(pos, true);
+    this.timeEl.textContent = pos < 0 ? `-${fmtTime(-pos, true)}` : fmtTime(pos, true);
+    const bb = d.loaded ? d.barBeat(pos) : null;
+    const bbText = bb ? `${bb.bar}.${bb.beat}` : '';
+    if (this.barsEl.textContent !== bbText) { this.barsEl.textContent = bbText; this.barsEl.classList.toggle('before', !!bb && bb.bar < 0); }
     this.remainEl.textContent = `-${fmtTime(Math.max(0, d.duration - pos), true)}`;
     this.overview.draw(style);
     this.jog.draw();

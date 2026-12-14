@@ -61,6 +61,7 @@ export class LicenseManager {
       if (typeof cfg.betaEndsAt === 'string' && /^20(2[6-8])-\d\d-\d\d$/.test(cfg.betaEndsAt) && !Number.isNaN(new Date(`${cfg.betaEndsAt}T00:00:00`).getTime())) patch.betaEndsAt = cfg.betaEndsAt;
       // the Dodo products: the lifetime licence, and the free beta key (its keys stop when the beta ends)
       if (typeof cfg.dodoProductId === 'string' && DODO_PRODUCT.test(cfg.dodoProductId.trim())) patch.dodoProductId = cfg.dodoProductId.trim();
+      if (typeof cfg.dodoPackProductId === 'string' && DODO_PRODUCT.test(cfg.dodoPackProductId.trim())) patch.dodoPackProductId = cfg.dodoPackProductId.trim();
       if (typeof cfg.dodoBetaProductId === 'string' && DODO_PRODUCT.test(cfg.dodoBetaProductId.trim())) patch.dodoBetaProductId = cfg.dodoBetaProductId.trim();
       this.product = { ...this.product, ...patch };
     } catch { /* offline: the built-in settings */ }
@@ -107,7 +108,9 @@ export class LicenseManager {
       const product = body.product?.product_id;
       const free = () => this.dodoCall('deactivate', { license_key: key, license_key_instance_id: body.id }).catch(() => {});
       const beta = product != null && product === this.product.dodoBetaProductId;
-      if (!beta && (product == null || product !== this.product.dodoProductId)) { await free(); throw new Error('This key is not a Reboxed licence'); }
+      // the Reboxed + Relighted pack: one key opens both apps
+      const paid = [this.product.dodoProductId, this.product.dodoPackProductId].filter(Boolean);
+      if (!beta && (product == null || !paid.includes(product))) { await free(); throw new Error('This key is not a Reboxed licence'); }
       const end = betaEnd(this.product);
       if (beta && end && this.now() >= end) { await free(); throw new Error('The open beta is over: this beta key no longer works. Get the lifetime licence.'); }
       return { instanceId: body.id, customer: body.customer?.name || body.customer?.email || null, beta };
