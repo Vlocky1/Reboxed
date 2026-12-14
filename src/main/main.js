@@ -160,6 +160,28 @@ function mcpSelfTest(answer) {
 }
 
 /** Smoke: listen to our own live link like Relighted does; the first frame with decks. */
+/** Relighted's exe: the usual install folders, then the uninstall entries its installer writes. */
+async function findRelighted() {
+  const env = process.env;
+  const spots = [env.LOCALAPPDATA && join(env.LOCALAPPDATA, 'Programs', 'Relighted'), env.ProgramFiles && join(env.ProgramFiles, 'Relighted'), env['ProgramFiles(x86)'] && join(env['ProgramFiles(x86)'], 'Relighted')].filter(Boolean);
+  for (const hive of ['HKCU', 'HKLM']) {
+    const out = await new Promise((res) => {
+      let o = '';
+      const p = spawn('reg', ['query', `${hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall`, '/s', '/f', 'Relighted', '/d'], { windowsHide: true });
+      p.stdout.on('data', (d) => { o += d; }); p.on('error', () => res('')); p.on('close', () => res(o));
+    });
+    for (const block of out.split(/\r?\n(?=HKEY_)/)) {
+      const loc = /InstallLocation\s+REG_\w+\s+(.+)/.exec(block)?.[1]?.trim();
+      if (loc && /DisplayName\s+REG_\w+\s+Relighted/i.test(block)) spots.push(loc.replace(/^"|"$/g, ''));
+    }
+  }
+  for (const dir of spots) {
+    const exe = join(dir, 'Relighted.exe');
+    if (await stat(exe).then((x) => x.isFile(), () => false)) return exe;
+  }
+  return null;
+}
+
 function liveSelfTest() {
   return new Promise((resolve) => {
     if (!live?.port) { resolve({ error: 'not started' }); return; }
@@ -556,6 +578,14 @@ function registerIpc(win) {
   });
   ipcMain.on('live:frame', (_e, frame) => live?.send(frame));
   ipcMain.handle('live:selftest', () => liveSelfTest());
+  // Relighted (extension): where it is installed, and open it (a running Relighted comes to the front)
+  ipcMain.handle('relighted:find', () => findRelighted());
+  ipcMain.handle('relighted:open', async () => {
+    const exe = await findRelighted();
+    if (!exe) return false;
+    spawn(exe, [], { detached: true, stdio: 'ignore' }).unref();
+    return true;
+  });
   // your own AI agent (MCP) instead of Gemini: a local door for the bundled MCP server
   ipcMain.on('agent:reply', (_e, { id, result, error }) => {
     const p = agentPending.get(id); if (!p) return;

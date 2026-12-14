@@ -102,7 +102,8 @@ export async function pluginsSection(app) {
         toast(e.target.checked ? tx('PLANNER on: choose it in the mode list of the top bar (next to LIBRARY)') : tx('PLANNER off'), 3500);
       } }),
       h('span', {}, h('b', {}, 'PLANNER'), h('small.hint', {}, tx('Prepare your sets on a map of your tracks, with the energy curve of the set and a rating for each transition.')))),
-    help(tx('Off: PLANNER leaves the mode list. Your plans are kept.'), null, { wiki: 'wiki-planner' }));
+    help(tx('Off: PLANNER leaves the mode list. Your plans are kept.'), null, { wiki: 'wiki-planner' }),
+    relightedRow(app));
   // two columns side by side: Mods | Plugins, under the extensions
   return h('div', {}, extensions, h('div.mods-plugins', {},
     h('section.mp-col', {},
@@ -120,4 +121,28 @@ export async function pluginsSection(app) {
         h('button.dbtn.small', { onclick: () => window.rb.plugins.openFolder() }, tx('Open the plugins folder')),
         h('button.dbtn.small', { onclick: changed }, tx('Reload'))),
       list)));
+}
+
+/** RELIGHTED in the extensions: on / off, whether Relighted is linked, open or get it. */
+function relightedRow(app) {
+  const state = h('small.rl-state');
+  const openBtn = h('button', { onclick: () => app.openRelighted() }, tx('Open Relighted'));
+  const paint = (n = app.liveLink.listeners) => {
+    const on = app.relightedEnabled;
+    state.className = `rl-state ${on && n > 0 ? 'ok' : ''}`;
+    state.textContent = !on ? tx('Off: Reboxed sends nothing.') : n > 0 ? tx('● Linked: Relighted gets the decks, stems and controller.') : tx('○ Waiting for Relighted (open it: it links by itself).');
+    openBtn.hidden = !on;
+  };
+  app.onRelightedChange = (n) => { if (state.isConnected) paint(n); };
+  window.rb.relighted?.find().then((exe) => { if (!exe) openBtn.textContent = tx('Get Relighted'); }).catch(() => {});
+  const box = h('input', { type: 'checkbox', checked: app.relightedEnabled, onchange: (e) => {
+    app.setRelightedEnabled(e.target.checked);
+    toast(e.target.checked ? tx('RELIGHTED on: its button is in the top bar') : tx('RELIGHTED off'), 2500);
+    paint();
+  } });
+  paint();
+  return h('div', {},
+    h('label.mod-row', {}, box,
+      h('span', {}, h('b', {}, 'RELIGHTED'), h('small.hint', {}, tx('Visuals that move with your set: Relighted gets the decks, stems and controller from Reboxed, on this computer only.')))),
+    h('div.rl-row', {}, state, openBtn));
 }

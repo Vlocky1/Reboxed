@@ -1626,3 +1626,11 @@ body.anim .deck-load .dl-fill::after { content: ''; position: absolute; inset: 0
 .agent-box { display: flex; flex-direction: column; gap: 6px; }
 .agent-box[hidden] { display: none; }
 .mcp-cmd { display: block; font: 11px Consolas, monospace; background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 7px 8px; word-break: break-all; user-select: text; }
+
+/* RELIGHTED extension: the link state */
+.gbtn.rl-btn .rl-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint, #555); flex: none; }
+.gbtn.rl-btn.linked { color: #fff; }
+.gbtn.rl-btn.linked .rl-dot { background: #3ecf6e; box-shadow: 0 0 6px #3ecf6e; }
+.rl-row { display: flex; align-items: center; gap: 10px; margin: 2px 0 10px 26px; }
+.rl-state { color: var(--text-3, #888); }
+.rl-state.ok { color: #3ecf6e; }
