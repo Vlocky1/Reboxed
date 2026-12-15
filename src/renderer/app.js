@@ -278,7 +278,7 @@ class App {
     // tests and screenshots run without motion (a step switches it on to check it)
     if (/[?&](smoke|shots)/.test(location.search)) document.documentElement.dataset.animForce = 'off';
     applyTheme(this.library.settings);
-    if (animMode(this.library.settings) === 'full') playIntro();
+    if (animMode(this.library.settings) === 'full' && this.library.settings.intro !== false) playIntro();
     this.applyPanels();
     this.applyLayout();
     this.restoreSampler();
@@ -306,9 +306,9 @@ class App {
         else openSetup(this);
       }
     });
-    // New releases from followed channels, quietly, a few seconds after start.
+    // A newer Reboxed: checked right at launch, its update window opens at once (Later keeps this version).
     if (!new URLSearchParams(location.search).has('smoke') && !new URLSearchParams(location.search).has('shots') && this.library.settings.checkUpdates !== false) {
-      setTimeout(() => checkForUpdates(this, { silent: true }).then((info) => { if (info?.newer) toast(tx`Reboxed ${info.latest} is available: click the update button in the top bar`, 7000); }), 5000);
+      checkForUpdates(this, { silent: true }).then((info) => { if (info?.newer && !document.querySelector('.update-dialog')) openUpdateDialog(this, info); });
     }
     if (!new URLSearchParams(location.search).has('smoke') && !new URLSearchParams(location.search).has('shots')) {
       setTimeout(() => this.downloads.recoverLost().catch((err) => console.warn('recover downloads', err)), 4000);
@@ -478,7 +478,8 @@ class App {
   async openRemashed() {
     const ok = await window.rb.remashed?.open().catch(() => false);
     if (ok) { toast(tx('Opening Remashed: its sets come back here as playlists'), 3000); return; }
-    toast(tx('Remashed is not installed on this computer'), 4000);
+    toast(tx('Remashed is not installed on this computer: its download page opens'), 5000);
+    window.rb.openExternal('https://github.com/Reboxed/remashed/releases/latest');
   }
 
   /**
@@ -3508,7 +3509,7 @@ async function smoke(app) {
       await wait(250);
       const introOn = !!el && document.body.contains(el) && getComputedStyle(el.querySelector('.intro-logo')).animationName === 'rb-logo';
       await window.rb.smokeShot('intro');
-      await wait(2500);
+      await wait(3300); // the intro lasts 1.75 s, the interface then slides in for 1.3 s
       await window.rb.smokeShot('anim-full');
       const introGone = !document.querySelector('.intro') && !document.body.classList.contains('intro-reveal');
       contextMenu(40, 40, [{ label: 'A' }, { label: 'B' }]);

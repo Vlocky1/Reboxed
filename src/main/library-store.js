@@ -44,7 +44,7 @@ export class LibraryStore {
   }
 
   async putAnalysis(id, data) {
-    await mkdir(this.analysisDir, { recursive: true });
+    // queued at once (the folder is made inside the queued write): the last call is the one kept
     await this.writeAtomic(this.analysisPath(id), JSON.stringify(data));
   }
 
@@ -72,7 +72,7 @@ export class LibraryStore {
   }
 
   async writeNow(file, text) {
-    await mkdir(this.dir, { recursive: true });
+    await mkdir(dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}-${++tmpSeq}.tmp`;
     try {
       await writeFile(tmp, text);
