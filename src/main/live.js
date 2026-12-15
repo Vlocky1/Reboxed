@@ -1,8 +1,10 @@
 // Live link for visual apps (Relighted): the decks (beat, bar, BPM, level, stems), the mixer and
 // every controller event, ~30 times a second, as a Server-Sent Events stream on 127.0.0.1
 // (first free port of 47820–47829). Only programs on this computer can listen; web pages are
-// refused (they send an Origin header). Frames are only built while someone listens.
+// refused (they send an Origin header, or a Host that is not this computer when a site's name was made
+// to point at 127.0.0.1). Frames are only built while someone listens.
 import http from 'node:http';
+import { localHost } from './rpc.js';
 
 export const LIVE_PORTS = Array.from({ length: 10 }, (_, i) => 47820 + i);
 
@@ -37,7 +39,7 @@ export class LiveServer {
   }
 
   handle(req, res) {
-    if (req.headers.origin) { res.writeHead(403); res.end(); return; }
+    if (req.headers.origin || !localHost(req.headers.host, this.port)) { res.writeHead(403); res.end(); return; }
     if (req.method !== 'GET') { res.writeHead(405); res.end(); return; }
     if (req.url === '/hello') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ app: 'Reboxed', version: this.version, live: 1 })); return; }
     if (req.url !== '/live') { res.writeHead(404); res.end(); return; }
