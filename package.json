@@ -1,7 +1,7 @@
 {
   "name": "reboxed",
   "productName": "Reboxed",
-  "version": "1.52.1",
+  "version": "1.52.2",
   "private": true,
   "type": "module",
   "description": "Light, smooth DJ software for Windows, with stems made on your computer.",
@@ -36,7 +36,7 @@
     "onnxruntime-node": "^1.30.0"
   },
   "devDependencies": {
-    "electron": "^44.8.0",
+    "electron": "^44.12.2",
     "electron-builder": "^26.15.3"
   },
   "build": {
@@ -86,6 +86,15 @@
       "artifactName": "Reboxed-Setup-${version}.exe",
       "deleteAppDataOnUninstall": false,
       "runAfterFinish": true
+    },
+    "electronFuses": {
+      "runAsNode": true,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "grantFileProtocolExtraPrivileges": false
     }
   }
 }

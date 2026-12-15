@@ -1,8 +1,10 @@
-import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { rebasePaths } from '../shared/portable-paths.js';
 
 const LIBRARY_VERSION = 1;
+let tmpSeq = 0;
+const writing = new Map(); // file -> its last write
 
 /** JSON persistence in the database folder: library.json plus one analysis file per track. */
 export class LibraryStore {
@@ -60,10 +62,24 @@ export class LibraryStore {
     return join(this.analysisDir, `${String(id).replace(/[^\w-]/g, '_')}.json`);
   }
 
-  async writeAtomic(file, text) {
+  /** Writes of the same file run one after the other (at once, they lost each other's temporary file). */
+  writeAtomic(file, text) {
+    const next = (writing.get(file) ?? Promise.resolve()).catch(() => {}).then(() => this.writeNow(file, text));
+    writing.set(file, next);
+    const done = () => { if (writing.get(file) === next) writing.delete(file); };
+    next.then(done, done);
+    return next;
+  }
+
+  async writeNow(file, text) {
     await mkdir(this.dir, { recursive: true });
-    const tmp = `${file}.tmp`;
-    await writeFile(tmp, text);
-    await rename(tmp, file);
+    const tmp = `${file}.${process.pid}-${++tmpSeq}.tmp`;
+    try {
+      await writeFile(tmp, text);
+      await rename(tmp, file);
+    } catch (err) {
+      await rm(tmp, { force: true }).catch(() => {});
+      throw err;
+    }
   }
 }
