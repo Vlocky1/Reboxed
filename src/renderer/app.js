@@ -17,8 +17,8 @@ import { installKeyboard } from './ui/keyboard.js';
 import { openSettings } from './ui/settings.js';
 import { MidiController } from './ui/midi.js';
 import { PluginRegistry } from './controller/plugins.js';
-import { applyTheme, animMode } from './themes.js';
-import { playIntro } from './ui/intro.js';
+import { applyTheme } from './themes.js';
+import { playIntro, introWanted, rememberIntro } from './ui/intro.js';
 import { editSample } from './ui/sample-editor.js';
 import { openDrumSwapEditor } from './ui/drum-swap-editor.js';
 import { checkForUpdates, openUpdateDialog } from './ui/updates.js';
@@ -89,6 +89,8 @@ const DECK_COLORS = ['#ffffff', '#ffffff', '#ffffff', '#ffffff']; // play head: 
 
 class App {
   async init() {
+    // the launch intro covers the loading (its own setting, whatever the Animations choice)
+    if (!/[?&](smoke|shots)/.test(location.search) && introWanted()) playIntro({ ready: new Promise((r) => { this.introReady = r; }) });
     this.library = await Library.load();
     this.ramGB = await window.rb.ramGB();
     this.engine = new AudioEngine();
@@ -274,11 +276,14 @@ class App {
       this.planner.el);
     if (s.showPads && this.padsEnabled) this.togglePads(true);
     if (this.plannerEnabled && this.ui.get('plannerDock', false)) this.togglePlannerDock(true);
-    document.body.replaceChildren(root);
+    // keep the launch intro (moving it would restart its animation)
+    for (const c of [...document.body.children]) if (!c.classList.contains('intro')) c.remove();
+    document.body.prepend(root);
     // tests and screenshots run without motion (a step switches it on to check it)
     if (/[?&](smoke|shots)/.test(location.search)) document.documentElement.dataset.animForce = 'off';
     applyTheme(this.library.settings);
-    if (animMode(this.library.settings) === 'full' && this.library.settings.intro !== false) playIntro();
+    rememberIntro(this.library.settings.intro !== false);
+    if (this.library.settings.intro === false) document.querySelector('.intro')?.end();
     this.applyPanels();
     this.applyLayout();
     this.restoreSampler();
@@ -4912,6 +4917,7 @@ async function smoke(app) {
 const app = new App();
 window.rbApp = app;
 app.init().then(() => {
+  app.introReady?.();
   if (new URLSearchParams(location.search).has('smoke')) smoke(app);
   if (new URLSearchParams(location.search).has('shots')) import('./demo-shots.js').then((m) => m.runShots(app));
 }).catch((err) => {

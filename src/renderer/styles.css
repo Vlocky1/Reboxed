@@ -1495,6 +1495,8 @@ body.anim-full .transport.play.on::after { content: ''; position: absolute; inse
 @keyframes rb-word { from { opacity: 0; transform: translateY(12px); letter-spacing: .4em; filter: blur(6px); } }
 @keyframes rb-bar { from { transform: scaleX(0); } }
 @keyframes rb-intro-out { to { opacity: 0; transform: scale(1.06); } }
+.intro.wait .intro-bar i { animation: rb-intro-wait 1.1s ease-in-out infinite alternate; }
+@keyframes rb-intro-wait { from { opacity: .35; } to { opacity: 1; } }
 @keyframes rb-drop { from { opacity: 0; transform: translateY(-100%); } }
 body.intro-reveal .gbar { animation: rb-drop .55s var(--ease-out) both; }
 body.intro-reveal :is(.waves, .fxpanel) { animation: rb-fade .6s ease-out .1s both; }
