@@ -706,6 +706,14 @@ async function createWindow() {
       setTimeout(() => win.close(), 150);
     }, 12000));
   }
+  // REBOXED_BOOT_SHOTS (source only, with --data-dir): pictures of the first seconds (launch intro check)
+  if (devDataDir && process.env.REBOXED_BOOT_SHOTS) {
+    win.webContents.once('did-start-loading', () => {
+      for (const ms of [400, 1000, 1600, 2400, 4000]) {
+        setTimeout(async () => writeFile(join(devDataDir, `boot-${ms}.png`), (await win.webContents.capturePage()).toPNG()).catch(() => {}), ms);
+      }
+    });
+  }
   // Closing: the page first writes the session (mixer, deck tempo) and the library to disk, then
   // the window closes. Before, the app quit while the file was still being written and the last
   // session was lost. A page that does not answer within 6 s does not keep Reboxed open.
