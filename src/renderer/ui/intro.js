@@ -1,5 +1,5 @@
-// The launch intro: the logo lights up, then the interface slides into place (about 1.5 s, a click skips it).
-// Only with Preferences > Appearance > Animations = Full.
+// The launch intro: the logo draws itself, then the interface slides into place (about 1.8 s, a click skips it).
+// Only with Preferences > Appearance > Animations = Full and Launch animation on.
 import { h } from './dom.js';
 
 export function playIntro() {
@@ -8,7 +8,7 @@ export function playIntro() {
     h('div.intro-glow'),
     h('div.intro-stage', {},
       h('div.intro-ring'), h('div.intro-ring.r2'),
-      h('img.intro-logo', { src: 'assets/logo.svg', alt: '' })),
+      h('img.intro-logo', { src: 'assets/logo-anim.svg', alt: '' })),
     h('div.intro-word', {}, 're', h('b', {}, 'box'), 'ed'),
     h('div.intro-bar', {}, h('i')));
   const timers = [];
@@ -21,6 +21,6 @@ export function playIntro() {
   };
   el.addEventListener('pointerdown', end, { once: true });
   document.body.append(el);
-  timers.push(setTimeout(end, 1150));
+  timers.push(setTimeout(end, 1750));
   return el;
 }
