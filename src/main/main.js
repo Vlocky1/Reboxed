@@ -462,7 +462,7 @@ function registerIpc(win) {
   // Only known sites open in the browser: YouTube results, and Reboxed's own pages (GitHub, website, Instagram).
   ipcMain.handle('shell:openExternal', (_e, url) => {
     const allowed = /^https:\/\/(www\.|music\.)?youtube\.com\/|^https:\/\/youtu\.be\//.test(url)
-      || /^https:\/\/github\.com\/(Vlocky1\/Reboxed|Reboxed\/downloads)(\/|$)/.test(url)
+      || /^https:\/\/github\.com\/(Vlocky1\/Reboxed|Reboxed\/downloads|Reboxed\/remashed|Reboxed\/relighted)(\/|$)/.test(url)
       || /^https:\/\/(vlocky1|reboxed)\.github\.io\//.test(url)
       // Shop (licence, beta key) and donations.
       // Dodo Payments: checkout links and the customer portal (keys, receipts)

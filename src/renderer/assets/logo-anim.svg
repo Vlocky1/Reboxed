@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><style>
+.rb-ring{transform-origin:256px 256px;transform:rotate(-24deg);animation:rbr 1.05s cubic-bezier(.2,.8,.2,1) both}
+@keyframes rbr{0%{stroke-dasharray:0 772.8;transform:rotate(-260deg)}100%{stroke-dasharray:682.8 90;transform:rotate(-24deg)}}
+.rb-dot{transform-origin:343px 169px;animation:rbd .45s cubic-bezier(.34,1.56,.64,1) .85s both}
+@keyframes rbd{0%{transform:scale(0)}100%{transform:scale(1)}}
+.rb-box{transform-origin:256px 256px;animation:rbb .7s cubic-bezier(.34,1.56,.64,1) .4s both}
+@keyframes rbb{0%{transform:scale(0) rotate(-90deg)}100%{transform:none}}
+.rb-glow{animation:rbg 1s ease-out .9s both}
+@keyframes rbg{0%{opacity:0}35%{opacity:1}100%{opacity:0}}</style><defs><linearGradient id="rbbg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1c1c20"/><stop offset="1" stop-color="#09090b"/></linearGradient><linearGradient id="rbac" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3d8dff"/><stop offset="1" stop-color="#1473eb"/></linearGradient><radialGradient id="rbgl"><stop offset="0" stop-color="#3d8dff" stop-opacity=".55"/><stop offset="1" stop-color="#3d8dff" stop-opacity="0"/></radialGradient></defs><rect width="512" height="512" rx="112" fill="url(#rbbg)"/><circle class="rb-glow" cx="256" cy="256" r="200" fill="url(#rbgl)" opacity="0"/><circle class="rb-ring" cx="256" cy="256" r="123" fill="none" stroke="#fff" stroke-width="54" stroke-linecap="round" stroke-dasharray="682.8 90"/><circle class="rb-dot" cx="343" cy="169" r="17" fill="url(#rbac)"/><rect class="rb-box" x="208" y="208" width="96" height="96" rx="16" fill="url(#rbac)"/></svg>
