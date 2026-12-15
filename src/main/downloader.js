@@ -47,6 +47,28 @@ export function platformOf(url) {
 /** Search prefixes understood by yt-dlp. */
 export const SEARCH = { youtube: 'ytsearch', soundcloud: 'scsearch' };
 
+/**
+ * What yt-dlp may be given to read: an http(s) address or one of its searches. Anything else (above
+ * all a text starting with "-", which yt-dlp would take as an option) is refused.
+ */
+export function ytTarget(target) {
+  const t = String(target ?? '').trim();
+  if (/^https?:\/\/[^\s]+$/i.test(t) || /^(ytsearch|scsearch)\d*:/i.test(t)) return t;
+  throw new Error('Not a YouTube or SoundCloud link');
+}
+
+/** yt-dlp arguments for one download: every option first, then "--", then the link alone. */
+export function downloadArgs(url, format, out, base = []) {
+  return [
+    '--no-playlist', '--windows-filenames', '--no-mtime', '--trim-filenames', '150',
+    ...(FORMATS[format] ?? FORMATS.mp3), ...METADATA, ...base,
+    '-o', out, '--newline', '--progress', '--progress-template', PROGRESS,
+    '--print', 'before_dl:[rbname] %(filename)s',
+    '--print', 'after_move:[rbfile] %(filepath)s',
+    '--', ytTarget(url),
+  ];
+}
+
 /** yt-dlp entry -> what the UI shows. SoundCloud ids get an "sc:" prefix (they are numbers). */
 /**
  * A readable name from a SoundCloud address while the real one is unknown:
@@ -161,7 +183,7 @@ export class Downloader {
 
   async json(target, extra = []) {
     const { exe, args } = await this.base();
-    const r = await this.exec(exe, [target, '--flat-playlist', '-J', ...args, ...extra]);
+    const r = await this.exec(exe, ['--flat-playlist', '-J', ...args, ...extra, '--', ytTarget(target)]);
     if (r.code !== 0) throw new Error(lastError(r.err) || `yt-dlp exited with ${r.code}`);
     return JSON.parse(r.out);
   }
@@ -210,7 +232,8 @@ export class Downloader {
     const worker = async () => {
       while (batches.length) {
         const batch = batches.shift();
-        const r = await this.exec(exe, ['-j', '--skip-download', '--no-playlist', '--ignore-errors', ...args, ...batch.map((it) => it.url)]).catch(() => null);
+        const urls = batch.map((it) => { try { return ytTarget(it.url); } catch { return null; } }).filter(Boolean);
+        const r = urls.length ? await this.exec(exe, ['-j', '--skip-download', '--no-playlist', '--ignore-errors', ...args, '--', ...urls]).catch(() => null) : null;
         for (const line of (r?.out ?? '').split(/\r?\n/)) {
           if (!line.trim()) continue;
           try { const it = toItem(JSON.parse(line)); if (it) read.set(it.id, it); } catch { /* a broken line: that track keeps its guessed name */ }
@@ -287,13 +310,7 @@ export class Downloader {
         else if (line.startsWith('[rbname] ')) expected = line.slice(9).trim();
       };
       progress({ state: 'starting', pct: 0 });
-      const child = spawn(exe, [
-        item.url, '--no-playlist', '--windows-filenames', '--no-mtime', '--trim-filenames', '150',
-        ...(FORMATS[opts.format] ?? FORMATS.mp3), ...METADATA, ...args,
-        '-o', out, '--newline', '--progress', '--progress-template', PROGRESS,
-        '--print', 'before_dl:[rbname] %(filename)s',
-        '--print', 'after_move:[rbfile] %(filepath)s',
-      ], { windowsHide: true, env: UTF8_ENV });
+      const child = spawn(exe, downloadArgs(item.url, opts.format, out, args), { windowsHide: true, env: UTF8_ENV });
       this.running.set(key, child);
       const result = await new Promise((res, rej) => {
         let err = ''; let buf = '';
