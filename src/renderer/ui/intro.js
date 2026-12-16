@@ -1,4 +1,6 @@
-// The launch intro: shown as soon as Reboxed starts (in place of "Loading…"). The logo draws itself, the intro
+// The launch intro: shown as soon as Reboxed starts (in place of "Loading…"). The logo draws itself (an animated
+// WebP: Chromium plays it off the main thread, so it stays smooth while Reboxed loads; everything else in the intro
+// only moves with transform / opacity, also off the main thread). The intro
 // stays until the app is ready (at least 1.75 s), then the interface slides into place. A click skips it.
 // Only Preferences > Appearance > Launch animation turns it off; the choice is also kept in localStorage
 // so it is known before the library loads.
@@ -14,7 +16,7 @@ export function playIntro({ ready = Promise.resolve(), minMs = 1750 } = {}) {
     h('div.intro-glow'),
     h('div.intro-stage', {},
       h('div.intro-ring'), h('div.intro-ring.r2'),
-      h('img.intro-logo', { src: 'assets/logo-anim.svg', alt: '' })),
+      h('img.intro-logo', { src: 'assets/logo-anim.webp', alt: '' })),
     h('div.intro-word', {}, 're', h('b', {}, 'box'), 'ed'),
     h('div.intro-bar', {}, h('i')));
   const timers = [];
@@ -22,6 +24,7 @@ export function playIntro({ ready = Promise.resolve(), minMs = 1750 } = {}) {
   const end = () => {
     if (done) return;
     done = true;
+    if (window.__intro) window.__intro.end = Math.round(performance.now());
     timers.forEach(clearTimeout);
     el.classList.add('out');
     document.body.classList.add('intro-reveal');
@@ -29,10 +32,15 @@ export function playIntro({ ready = Promise.resolve(), minMs = 1750 } = {}) {
     setTimeout(() => document.body.classList.remove('intro-reveal'), 1300);
   };
   el.end = end;
+  // frame gaps while the intro shows (read by the REBOXED_BOOT_SHOTS check)
+  const stats = (window.__intro = { frames: 0, maxGap: 0, over50: 0, start: Math.round(performance.now()) });
+  let last = performance.now();
+  const tick = (t) => { const g = t - last; last = t; stats.frames++; stats.maxGap = Math.max(stats.maxGap, Math.round(g)); if (g > 50) { stats.over50++; (stats.gaps ||= []).push([Math.round(t - g), Math.round(g)]); } if (!done) requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
   el.addEventListener('pointerdown', end, { once: true });
   document.body.append(el);
   const min = new Promise((r) => timers.push(setTimeout(r, minMs)));
-  timers.push(setTimeout(() => el.classList.add('wait'), minMs)); // still loading: the bar breathes
+  timers.push(setTimeout(() => el.classList.add('wait'), minMs + 400)); // still loading: the bar breathes
   Promise.all([min, Promise.resolve(ready).catch(() => {})]).then(end);
   return el;
 }

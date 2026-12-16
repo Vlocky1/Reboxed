@@ -709,9 +709,10 @@ async function createWindow() {
   // REBOXED_BOOT_SHOTS (source only, with --data-dir): pictures of the first seconds (launch intro check)
   if (devDataDir && process.env.REBOXED_BOOT_SHOTS) {
     win.webContents.once('did-start-loading', () => {
-      for (const ms of [400, 1000, 1600, 2400, 4000]) {
+      if (process.env.REBOXED_BOOT_SHOTS !== 'stats') for (const ms of [400, 1000, 1600, 2400, 4000]) {
         setTimeout(async () => writeFile(join(devDataDir, `boot-${ms}.png`), (await win.webContents.capturePage()).toPNG()).catch(() => {}), ms);
       }
+      win.webContents.once('did-finish-load', () => setTimeout(async () => writeFile(join(devDataDir, 'boot-intro.json'), JSON.stringify(await win.webContents.executeJavaScript('({ intro: window.__intro ?? null,  nav: Math.round(performance.timing.domContentLoadedEventEnd - performance.timing.navigationStart) })'))).catch(() => {}), 5000));
     });
   }
   // Closing: the page first writes the session (mixer, deck tempo) and the library to disk, then

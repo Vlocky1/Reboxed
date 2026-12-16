@@ -1482,17 +1482,17 @@ body.anim-full .transport.play.on::after { content: ''; position: absolute; inse
 .intro.out { animation: rb-intro-out .45s var(--ease-out) forwards; pointer-events: none; }
 .intro-glow { position: absolute; width: 640px; height: 640px; border-radius: 50%; background: radial-gradient(circle, color-mix(in srgb, var(--accent) 35%, transparent) 0%, transparent 65%); animation: rb-glow 1.2s var(--ease-out) both; }
 .intro-stage { position: relative; width: 150px; height: 150px; display: grid; place-items: center; }
-.intro-logo { width: 132px; height: 132px; filter: drop-shadow(0 10px 40px color-mix(in srgb, var(--accent) 60%, transparent)); animation: rb-logo .35s var(--ease-out) both; }
+.intro-logo { width: 132px; height: 132px; animation: rb-logo .35s var(--ease-out) both; }
 .intro-ring { position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--accent-2); animation: rb-ring 1.1s var(--ease-out) .15s both; }
 .intro-ring.r2 { animation-delay: .35s; border-color: color-mix(in srgb, var(--accent-2) 60%, transparent); }
-.intro-word { position: relative; font: 800 34px/1 "Segoe UI", sans-serif; letter-spacing: .02em; color: #fff; animation: rb-word .7s var(--ease-out) .7s both; }
+.intro-word { position: relative; font: 800 34px/1 "Segoe UI", sans-serif; letter-spacing: .02em; color: #fff; animation: rb-word .5s var(--ease-out) .45s both; }
 .intro-word b { color: var(--accent-2); }
 .intro-bar { position: relative; width: 160px; height: 2px; border-radius: 2px; background: rgba(255,255,255,.08); overflow: hidden; animation: rb-fade .3s .3s both; }
 .intro-bar i { position: absolute; inset: 0; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transform-origin: left; animation: rb-bar .85s var(--ease-out) .3s both; }
 @keyframes rb-glow { from { opacity: 0; transform: scale(.4); } }
 @keyframes rb-logo { 0% { opacity: 0; transform: scale(.9); } 100% { opacity: 1; transform: none; } }
 @keyframes rb-ring { 0% { opacity: .9; transform: scale(.7); } 100% { opacity: 0; transform: scale(2.2); } }
-@keyframes rb-word { from { opacity: 0; transform: translateY(12px); letter-spacing: .4em; filter: blur(6px); } }
+@keyframes rb-word { from { opacity: 0; transform: translateY(12px) scale(1.12); } }
 @keyframes rb-bar { from { transform: scaleX(0); } }
 @keyframes rb-intro-out { to { opacity: 0; transform: scale(1.06); } }
 .intro.wait .intro-bar i { animation: rb-intro-wait 1.1s ease-in-out infinite alternate; }
