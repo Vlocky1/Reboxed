@@ -83,7 +83,8 @@ function previewCanvas(b64, width, style, cues = [], duration = 0) {
     const W = Math.max(8, Math.round((width - 8) * dpr)); const H = Math.round(18 * dpr);
     const c = document.createElement('canvas');
     c.width = W; c.height = H;
-    const g = c.getContext('2d');
+    // drawn on the CPU: toDataURL() of a GPU canvas waits for the GPU (~45 ms a row at launch)
+    const g = c.getContext('2d', { willReadFrequently: true });
     const colours = style === 'blue' ? ['#1f4fd8', '#3a8cff', '#c8e4ff'] : ['#1d5bff', '#f2971f', '#ffffff'];
     for (let x = 0; x < W; x++) {
       const i = Math.min(cols - 1, Math.floor((x / W) * cols)) * 3;

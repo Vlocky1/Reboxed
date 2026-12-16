@@ -3512,7 +3512,8 @@ async function smoke(app) {
       const fullCls = document.body.classList.contains('anim') && document.body.classList.contains('anim-full');
       const el = intro();
       await wait(250);
-      const introOn = !!el && document.body.contains(el) && getComputedStyle(el.querySelector('.intro-logo')).animationName === 'rb-logo';
+      const logo = el?.querySelector('.intro-logo');
+      const introOn = !!el && document.body.contains(el) && getComputedStyle(logo).animationName === 'rb-logo' && logo.complete && logo.naturalWidth > 0;
       await window.rb.smokeShot('intro');
       await wait(3300); // the intro lasts 1.75 s, the interface then slides in for 1.3 s
       await window.rb.smokeShot('anim-full');
@@ -4917,7 +4918,8 @@ async function smoke(app) {
 const app = new App();
 window.rbApp = app;
 app.init().then(() => {
-  app.introReady?.();
+  // the intro fades once the interface has been laid out and painted (the fade then stays smooth)
+  requestAnimationFrame(() => requestAnimationFrame(() => app.introReady?.()));
   if (new URLSearchParams(location.search).has('smoke')) smoke(app);
   if (new URLSearchParams(location.search).has('shots')) import('./demo-shots.js').then((m) => m.runShots(app));
 }).catch((err) => {
