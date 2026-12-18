@@ -1311,7 +1311,7 @@ export const FR = {
   'Make this deck the tempo master': 'Faire de ce deck le maître du tempo',
   'Beat sync: tempo (and beats) follow the master deck': 'Beat sync : le tempo (et les temps) suivent le deck master',
   'Key sync: shift the key to match the master deck (or its relative key)': 'Key sync : décaler la tonalité pour coller au deck master (ou à sa relative)',
-  'Master Tempo (key lock)': 'Master Tempo (tonalité verrouillée)',
+  'Master Tempo: the key stays the same when the tempo changes': 'Master Tempo : la tonalité ne bouge pas quand le tempo change',
   'Slip mode': 'Mode Slip',
   'Reverse': 'Lecture inversée',
   'Pad bank': 'Banque de pads',

@@ -250,6 +250,11 @@ canvas.overview { display: block; cursor: pointer; }
 .deck-tempo-col { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 50px; }
 .deck-tempo { font-size: 10px; font-weight: 700; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .dbtn.range { min-width: 46px; }
+/* MASTER TEMPO, top of the tempo column (MT in the 4-deck view) */
+.dbtn.mt { width: 46px; min-width: 0; height: 30px; padding: 0; font-size: 8.5px; line-height: 1.1; letter-spacing: .03em; }
+.dbtn.mt .mt-short, .decks.four .dbtn.mt .mt-long { display: none; }
+.decks.four .dbtn.mt { width: 36px; height: 22px; font-size: 10px; }
+.decks.four .dbtn.mt .mt-short { display: inline; }
 
 .row.stems { gap: 3px; }
 .dbtn.stem { min-width: 50px; }

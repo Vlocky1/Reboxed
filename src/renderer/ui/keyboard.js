@@ -12,6 +12,7 @@ export const DECK_ACTIONS = [
   { id: 'play', label: tx('Play / Pause'), run: (d) => d.playPause() },
   { id: 'cue', label: tx('Cue (hold to preview)'), hold: true, run: (d) => d.cueDown(), release: (d) => d.cueUp() },
   { id: 'sync', label: tx('Beat sync'), run: (d) => d.toggleSync() },
+  { id: 'keyLock', label: 'Master Tempo', run: (d) => d.toggleKeyLock() },
   { id: 'bendDown', label: 'Pitch bend −', hold: true, repeat: true, run: (d) => d.nudge(-1), release: (d) => d.nudge(0) },
   { id: 'bendUp', label: 'Pitch bend +', hold: true, repeat: true, run: (d) => d.nudge(1), release: (d) => d.nudge(0) },
   { id: 'loopIn', label: tx('Loop in'), run: (d) => d.loopIn() },
@@ -38,9 +39,9 @@ export const GLOBAL_ACTIONS = [
 export const QWERTY_KEYMAP = (() => {
   const m = { search: 'Ctrl+KeyF', layout: 'Space' };
   const decks = [
-    { play: 'KeyZ', cue: 'KeyA', sync: 'KeyQ', bendDown: 'KeyW', bendUp: 'KeyE', loopIn: 'KeyD', loopOut: 'KeyF', reloop: 'KeyG', loopHalf: 'Shift+KeyD', loopDouble: 'Shift+KeyG',
+    { play: 'KeyZ', cue: 'KeyA', sync: 'KeyQ', keyLock: 'Shift+KeyQ', bendDown: 'KeyW', bendUp: 'KeyE', loopIn: 'KeyD', loopOut: 'KeyF', reloop: 'KeyG', loopHalf: 'Shift+KeyD', loopDouble: 'Shift+KeyG',
       slipRev: 'KeyS', memSet: 'Shift+KeyT', memDel: 'Shift+KeyR', load: 'Shift+ArrowLeft', digits: [1, 2, 3, 4, 5] },
-    { play: 'KeyN', cue: 'KeyH', sync: 'KeyY', bendDown: 'KeyU', bendUp: 'KeyI', loopIn: 'KeyK', loopOut: 'KeyL', reloop: 'Semicolon', loopHalf: 'Shift+KeyK', loopDouble: 'Shift+Semicolon',
+    { play: 'KeyN', cue: 'KeyH', sync: 'KeyY', keyLock: 'Shift+KeyY', bendDown: 'KeyU', bendUp: 'KeyI', loopIn: 'KeyK', loopOut: 'KeyL', reloop: 'Semicolon', loopHalf: 'Shift+KeyK', loopDouble: 'Shift+Semicolon',
       slipRev: 'KeyJ', memSet: 'Shift+KeyP', memDel: 'Shift+KeyO', load: 'Shift+ArrowRight', digits: [6, 7, 8, 9, 0] },
   ];
   decks.forEach(({ digits, ...keys }, i) => {

@@ -61,7 +61,9 @@ export class DeckView {
     this.syncBtn = btn('BEAT SYNC', 'sync', () => d.toggleSync(), tx('Beat sync: tempo (and beats) follow the master deck'));
     this.keySyncBtn = btn('KEY SYNC', 'keysync', () => d.toggleKeySync(), tx('Key sync: shift the key to match the master deck (or its relative key)'));
     this.qBtn = btn('Q', 'q', () => d.toggleQuantize(), 'Quantize');
-    this.mtBtn = btn('MT', 'mt', () => d.toggleKeyLock(), tx('Master Tempo (key lock)'));
+    // MASTER TEMPO beside the tempo fader, like a CDJ: many controllers (DDJ-FLX4…) have no button for it.
+    this.mtBtn = h('button.dbtn.mt', { onclick: () => d.toggleKeyLock(), title: tx('Master Tempo: the key stays the same when the tempo changes') },
+      h('span.mt-long', {}, 'MASTER', h('br'), 'TEMPO'), h('span.mt-short', {}, 'MT'));
     this.slipBtn = btn('SLIP', 'slip', () => d.toggleSlip(), tx('Slip mode'));
     this.revBtn = btn('REV', 'rev', () => d.setReverse(!d.reverse), tx('Reverse'));
 
@@ -137,7 +139,7 @@ export class DeckView {
       h('div.deck-body', {},
         h('div.deck-transport', {}, (this.jog = new JogWheel(d)).el, this.spinKnob(), h('div.transport-row', {}, this.cueBtn, this.playBtn)),
         h('div.deck-center', {},
-          h('div.row.modes', {}, this.qBtn, this.mtBtn, this.slipBtn, this.revBtn, this.censorBtn, h('span.spacer'), this.modeBtn),
+          h('div.row.modes', {}, this.qBtn, this.slipBtn, this.revBtn, this.censorBtn, h('span.spacer'), this.modeBtn),
           h('div.pads', {}, this.pads),
           this.pageBar,
           this.stemRow,
@@ -155,7 +157,7 @@ export class DeckView {
               btn('◀', 'small', () => d.beatJump(-d.beatJumpSize), tx('Beat jump back')),
               h('button.dbtn.jump-label', { title: tx('Beat jump size (click to change)'), onclick: () => { d.beatJumpSize = BEAT_JUMP_SIZES[(BEAT_JUMP_SIZES.indexOf(d.beatJumpSize) + 1) % BEAT_JUMP_SIZES.length]; this.refresh(); } }, 'JUMP ', this.jumpSize),
               btn('▶', 'small', () => d.beatJump(d.beatJumpSize), tx('Beat jump forward'))))),
-        h('div.deck-tempo-col', {}, this.rangeBtn, this.tempoEl, this.tempoFader, btn('RESET', 'small', () => { d.setTempoPct(0); }, tx('Tempo reset')))));
+        h('div.deck-tempo-col', {}, this.mtBtn, this.rangeBtn, this.tempoEl, this.tempoFader, btn('RESET', 'small', () => { d.setTempoPct(0); }, tx('Tempo reset')))));
 
     // Drop tracks onto the deck
     this.el.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('application/x-rb-tracks')) { e.preventDefault(); this.el.classList.add('drop'); } });
