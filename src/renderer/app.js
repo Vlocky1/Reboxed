@@ -2266,7 +2266,17 @@ async function smoke(app) {
         && view.querySelector('.loop-size .val').textContent.trim() !== '', `1 → ${big.beats} → ${d1.loop.beats} beats (${len.toFixed(2)}), next size ${d1.beatLoopSize}`);
     }
     d1.exitLoop();
-    d1.toggleKeyLock(); d1.setTempoPct(6);
+    // MASTER TEMPO button beside the tempo fader (controllers like the DDJ-FLX4 have none).
+    {
+      const mt = app.deckViews[0].el.querySelector('.deck-tempo-col .dbtn.mt');
+      const was = d1.keyLock;
+      mt?.click();
+      const lit = mt?.classList.contains('on');
+      step('MASTER TEMPO button beside the tempo fader', !!mt && d1.keyLock === !was && lit === d1.keyLock && mt.offsetWidth > 30 && !app.deckViews[0].el.querySelector('.row.modes .dbtn.mt'),
+        `found ${!!mt} · keyLock ${was} → ${d1.keyLock} · lit ${lit} · ${mt?.offsetWidth}px`);
+      if (!d1.keyLock) d1.toggleKeyLock();
+    }
+    d1.setTempoPct(6);
     await new Promise((r) => setTimeout(r, 300));
     step('master tempo running', d1.playing, '');
     d1.hotCuePress(0);
