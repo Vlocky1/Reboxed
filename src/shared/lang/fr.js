@@ -1,6 +1,14 @@
 // French texts of the interface: English text (as in the code, {0} {1}… = values) -> French.
 // Keep the placeholders and the spaces around a text. Some entries are messages of the main process (errors).
 export const FR = {
+  'These tracks have no stems': 'Ces morceaux n\'ont pas de stems',
+  'Delete the stems': 'Supprimer les stems',
+  'Delete the stems of "{0}"? You can separate them again later.': 'Supprimer les stems de « {0} » ? Tu pourras les refaire plus tard.',
+  'Delete the stems of {0} tracks? You can separate them again later.': 'Supprimer les stems de {0} morceaux ? Tu pourras les refaire plus tard.',
+  'Could not delete the stems of {0}: {1}': 'Impossible de supprimer les stems de {0} : {1}',
+  'Stems deleted ({0} track(s))': 'Stems supprimés ({0} morceau(x))',
+  'Delete stems': 'Supprimer les stems',
+  'Deletes the stem files of these tracks. You can separate them again later.': 'Supprime les fichiers stems de ces morceaux. Tu pourras les refaire plus tard.',
   'MIDI controller: click to open the Modder (choose what the pad mode keys open)': 'Contrôleur MIDI : clique pour ouvrir le Modder (choisir ce qu\'ouvrent les touches de mode des pads)',
   'Connect a controller, or pick one above to prepare it.': 'Branche un contrôleur, ou choisis-en un ci-dessus pour le préparer.',
   'Click, then choose the mode it opens': 'Clique, puis choisis le mode qu\'elle ouvre',

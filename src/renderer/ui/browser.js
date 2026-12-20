@@ -1072,6 +1072,8 @@ export class Browser {
       { label: tx('Analyze'), action: () => this.app.analyzeTracks(ids) },
       { label: tx('Create cues from phrases'), action: () => ids.forEach((id) => this.app.createCuesFor(id)) },
       { label: tx('Separate stems'), action: () => ids.forEach((id) => this.app.separateStems(id)) },
+      { label: tx('Delete stems'), disabled: !ids.some((id) => lib.get(id)?.stems || this.app.stemJobs?.has(id)), action: () => this.app.deleteStems(ids),
+        hint: tx('Deletes the stem files of these tracks. You can separate them again later.') },
       { label: tx('Show suggestions'), action: () => {
         this.relatedSelected = first;
         this.lib.settings = { ...this.lib.settings, relatedSeed: 'selected' };

@@ -41,7 +41,7 @@ import { createCues } from '../shared/autocues.js';
 import { transposeKey } from '../shared/keys.js';
 import { RELEASE_FX } from './audio/deck.js';
 import { STEM_ENGINES, ENGINE_NAMES, pickEngine } from '../shared/stem-engines.js';
-import { h, toast, fmtTime, contextMenu, closeMenu, modal, openWiki, promptText } from './ui/dom.js';
+import { h, toast, fmtTime, contextMenu, closeMenu, modal, openWiki, promptText, confirmDialog } from './ui/dom.js';
 import { icon } from './ui/icons.js';
 import { exportRekordboxXml, importRekordboxXml } from '../shared/rekordbox-xml.js';
 import { openRekordboxImport } from './ui/rekordbox-import.js';
@@ -1474,6 +1474,31 @@ class App {
     this.stemOrder = this.stemOrder.filter((x) => x !== trackId);
     if (job.state === 'queued') { this.stemJobs.delete(trackId); this.onStemsChange(true); job.finish(null); } else { job.cancelled = true; window.rb.stems.cancel(trackId); }
     this.onStemsChange();
+  }
+
+  /**
+   * Delete the stems of tracks (their files, wherever they are); a separation running or waiting for
+   * them stops first. A deck already playing one keeps its stems until the track is loaded again.
+   */
+  async deleteStems(ids, { ask = true } = {}) {
+    const list = ids.map((id) => this.library.get(id)).filter((t) => t && (t.stems || this.stemJobs.has(t.id)));
+    if (!list.length) { toast(tx('These tracks have no stems')); return 0; }
+    if (ask && !(await confirmDialog(tx('Delete the stems'), list.length === 1
+      ? tx`Delete the stems of "${list[0].title ?? ''}"? You can separate them again later.`
+      : tx`Delete the stems of ${list.length} tracks? You can separate them again later.`))) return 0;
+    let done = 0;
+    for (const t of list) {
+      const job = this.stemJobs.get(t.id);
+      if (job) { this.removeStemJob(t.id); await job.promise?.catch(() => null); }
+      try {
+        await window.rb.stems.remove(t.id, t.path);
+        this.library.update(t.id, { stems: null });
+        done++;
+      } catch (err) { toast(tx`Could not delete the stems of ${t.title ?? ''}: ${err.message ?? err}`, 5000); }
+    }
+    this.onStemsChange(true);
+    if (done) toast(tx`Stems deleted (${done} track(s))`, 2500);
+    return done;
   }
 
   /** New order of the waiting jobs (track ids); the ones already handed to the engine keep theirs. */
@@ -4354,6 +4379,18 @@ async function smoke(app) {
       document.querySelector('.settings-close')?.click(); await closed;
       const flx2 = app.plugins.all.find((p) => p.id === 'pioneer-ddj-flx2');
       step('Preferences open on General; DDJ-FLX2 has the stems mod', /general/i.test(String(tab)) && flx2?.mods?.[0]?.id === 'stems' && !app.plugins.problem(flx2), `tab ${tab} · FLX2 mods ${flx2?.mods?.map((m) => m.id)}`);
+    }
+    // 1.58.1: delete a track's stems (track menu)
+    {
+      const t = lib.all().find((x) => x.stems && !app.engine.decks.some((d) => d.track?.id === x.id));
+      if (t) {
+        const before = await window.rb.stems.meta(t.id, t.path).catch(() => null);
+        const n = await app.deleteStems([t.id], { ask: false });
+        const after = await window.rb.stems.meta(t.id, t.path).catch(() => null);
+        const menuHas = typeof app.deleteStems === 'function';
+        step('stems deleted from the track menu: files gone, the track has no stems', !!before && n === 1 && !after && !lib.get(t.id).stems && menuHas,
+          `before ${before?.quality} · deleted ${n} · after ${after?.quality ?? 'none'} · field ${lib.get(t.id).stems ?? 'none'}`);
+      } else step('stems deleted from the track menu: files gone, the track has no stems', true, 'no track with stems at this point (skipped)');
     }
     // ---- 1.18: Stems list, Preview column, played tracks, phrases by hand, transfer, setup, second output ----
     {
