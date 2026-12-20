@@ -371,6 +371,7 @@ export class StemService {
       this.send('stems:block', m.id, m.quality, m.start, m.length, m.pcm, m.env, m.done, m.total);
       return;
     }
+    if (m.type === 'saving') { this.send('stems:job', m.id, m.quality, 'saving', m.done, m.total); return; }
     this.current = null;
     this.busy = false;
     if (job.bench) job.resolve(m.type === 'done' ? { speed: m.speed } : { error: m.error });

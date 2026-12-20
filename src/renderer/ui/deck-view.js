@@ -460,10 +460,10 @@ export class DeckView {
     b.classList.toggle('done', !job && d.stemsComplete);
     if (job) {
       const pct = job.total > 1 ? Math.round((job.done / job.total) * 100) : 0;
-      b.textContent = job.state === 'queued' ? `${job.quality.toUpperCase()} …` : `${job.quality.toUpperCase()} ${pct}%`;
+      b.textContent = job.state === 'queued' ? `${job.quality.toUpperCase()} …` : job.saving ? `💾 ${pct}%` : `${job.quality.toUpperCase()} ${pct}%`;
       b.style.setProperty('--p', `${pct}%`);
       b.disabled = true;
-      b.title = job.state === 'queued' ? tx('Waiting for the stem engine') : tx`Separating stems (${job.quality.toUpperCase()}) — usable where the bar below the overview is filled`;
+      b.title = job.state === 'queued' ? tx('Waiting for the stem engine') : job.saving ? tx('Stems ready to use: writing the files so they are there next time') : tx`Separating stems (${job.quality.toUpperCase()}) — usable where the bar below the overview is filled`;
     } else if (d.stemsComplete) {
       b.textContent = (d.stemQuality ?? 'hq').toUpperCase();
       b.disabled = d.stemQuality === 'hq';

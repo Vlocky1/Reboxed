@@ -15,19 +15,28 @@ import { Worker } from 'node:worker_threads';
 
 const require = createRequire(import.meta.url);
 
-/** Encode one stem to an MP3 file in a worker thread (here if the thread cannot start). */
-async function encodeStem(pcm, kbps, path) {
-  try {
-    await new Promise((resolve, reject) => {
-      const w = new Worker(new URL('./mp3-worker.js', import.meta.url), { workerData: { pcm: pcm.buffer, rate: STEM_RATE, kbps, path } });
-      w.once('message', resolve);
-      w.once('error', reject);
-      w.once('exit', (code) => { if (code) reject(new Error(`MP3 encoder exited (${code})`)); });
-    });
-  } catch {
-    await writeFile(path, encodeMp3(pcm, STEM_RATE, kbps));
-  }
+/**
+ * One stem to an MP3 file in a worker thread (here if the thread fails). pcm: Int16Array on shared
+ * memory. ready(frames): that much is final, it can be encoded already; finish(path): all of it.
+ */
+function stemEncoder(pcm, kbps, onProgress = () => {}) {
+  const w = new Worker(new URL('./mp3-worker.js', import.meta.url), { workerData: { pcm: pcm.buffer, rate: STEM_RATE, kbps } });
+  const done = new Promise((resolve, reject) => {
+    w.on('message', (m) => { if (m.done) resolve(); else onProgress(m.at); });
+    w.once('error', reject);
+    w.once('exit', (code) => reject(new Error(`MP3 encoder exited (${code})`)));
+  });
+  done.catch(() => {}); // looked at in finish()
+  return {
+    ready(to) { w.postMessage({ to }); },
+    async finish(path) {
+      w.postMessage({ end: path });
+      try { await done; } catch { await writeFile(path, await encodeMp3(pcm, STEM_RATE, kbps)); } finally { w.terminate(); }
+    },
+    cancel() { w.terminate(); },
+  };
 }
+const sharedPcm = (samples) => new Int16Array(new SharedArrayBuffer(samples * 2));
 // The NVIDIA engine's process loads its own onnxruntime (with CUDA), installed in the app folder.
 const ort = require(process.env.REBOXED_ORT || 'onnxruntime-node');
 const sessions = new Map();
@@ -78,8 +87,10 @@ async function convert(m) {
   await Promise.all(wavs.map(async (wav, s) => {
     const buf = await readFile(wav);
     freed += buf.byteLength;
-    const pcm = new Int16Array(buf.buffer.slice(buf.byteOffset + 44, buf.byteOffset + buf.byteLength - ((buf.byteLength - 44) % 2)));
-    await encodeStem(pcm, m.kbps, join(m.dir, `${meta.stems[s]}.mp3`));
+    const bytes = (buf.byteLength - 44) & ~1;
+    const pcm = sharedPcm(bytes / 2);
+    new Uint8Array(pcm.buffer).set(buf.subarray(44, 44 + bytes));
+    await stemEncoder(pcm, m.kbps).finish(join(m.dir, `${meta.stems[s]}.mp3`));
   }));
   await writeFile(join(m.dir, m.metaFile), JSON.stringify({ ...meta, format: 'mp3', kbps: m.kbps, mp3Delay: MP3_DELAY }));
   for (const wav of wavs) await rm(wav, { force: true });
@@ -105,11 +116,23 @@ process.parentPort.on('message', async (e) => {
   const { id, quality, left, right } = m;
   const n = left.length;
   const post = (msg, transfer) => process.parentPort.postMessage({ id, quality, ...msg }, transfer);
+  let encoders = [];
   try {
     // Full-length PCM kept here for the cache file; blocks are copied into it as they finish.
-    const pcm = STEM_NAMES.map(() => new Int16Array(n * 2));
+    const pcm = STEM_NAMES.map(() => sharedPcm(n * 2));
     const env = STEM_NAMES.map(() => new Uint8Array(Math.ceil((n / STEM_RATE) * ENV_PPS) + 1));
     let done = 0;
+    // MP3 (default, ~5x smaller; the 4 stems are encoded in parallel) or standard 16-bit WAV files.
+    // Both are usable in any DAW / DJ software. With a GPU the processor is free: the MP3 files are
+    // encoded while the separation goes on, as far as the track is finished from its start.
+    const format = m.format === 'wav' ? 'wav' : 'mp3';
+    const coded = STEM_NAMES.map(() => 0);
+    let saving = false;
+    const told = () => { if (saving) post({ type: 'saving', done: coded.reduce((a, b) => a + b, 0) / coded.length, total: n }); };
+    const startEncoders = () => { encoders = pcm.map((p, s) => stemEncoder(p, m.kbps ?? 256, (at) => { coded[s] = at; told(); })); };
+    if (format === 'mp3' && m.ep !== 'cpu') startEncoders();
+    const islands = new Map(); // finished blocks: start -> end
+    let solid = 0;
     const onBlock = (start, length, stems) => {
       const blocks = stems.map((st) => stemToPcm16(st));
       blocks.forEach((b, s) => pcm[s].set(b, start * 2));
@@ -119,6 +142,12 @@ process.parentPort.on('message', async (e) => {
         return ev;
       });
       done += length;
+      if (encoders.length) {
+        islands.set(start, start + length);
+        const before = solid;
+        while (islands.has(solid)) { const end = islands.get(solid); islands.delete(solid); solid = end; }
+        if (solid > before) encoders.forEach((e) => e.ready(solid));
+      }
       post({ type: 'block', start, length, pcm: blocks, env: envs, done, total: n }, blocks.map((b) => b.buffer).concat(envs.map((v) => v.data.buffer)));
     };
     if (quality === 'fast') {
@@ -133,15 +162,14 @@ process.parentPort.on('message', async (e) => {
     const tmp = `${m.outDir}.part`;
     await rm(tmp, { recursive: true, force: true });
     await mkdir(tmp, { recursive: true });
-    // MP3 (default, ~5x smaller; the 4 stems are encoded in parallel) or standard 16-bit WAV files.
-    // Both are usable in any DAW / DJ software.
-    const format = m.format === 'wav' ? 'wav' : 'mp3';
     if (format === 'wav') {
       for (let s = 0; s < STEM_NAMES.length; s++) {
         await writeFile(join(tmp, `${STEM_NAMES[s]}.wav`), Buffer.concat([Buffer.from(wavHeader(pcm[s].byteLength, STEM_RATE, 2)), Buffer.from(pcm[s].buffer)]));
       }
     } else {
-      await Promise.all(STEM_NAMES.map((name, s) => encodeStem(pcm[s], m.kbps ?? 256, join(tmp, `${name}.mp3`))));
+      if (!encoders.length) startEncoders();
+      saving = true; told();
+      await Promise.all(STEM_NAMES.map((name, s) => encoders[s].finish(join(tmp, `${name}.mp3`))));
     }
     const vocalsIdx = STEM_NAMES.indexOf('vocals');
     const vocalsF = [new Float32Array(n), new Float32Array(n)];
@@ -157,6 +185,7 @@ process.parentPort.on('message', async (e) => {
     await rename(tmp, m.outDir);
     post({ type: 'done', meta });
   } catch (err) {
+    encoders.forEach((e) => e.cancel());
     post({ type: 'error', error: String(err?.message ?? err) });
   }
 });

@@ -1137,6 +1137,8 @@ export const FR = {
   'Related to: {0}{1}': 'Liés à : {0}{1}',
   'Track BPM {0}': 'BPM du titre {0}',
   'Waiting for the stem engine': 'En attente du moteur de stems',
+  'Saving': 'Enregistrement',
+  'Stems ready to use: writing the files so they are there next time': 'Stems utilisables : enregistrement des fichiers pour la prochaine fois',
   'Separating stems ({0}) — usable where the bar below the overview is filled': 'Séparation des stems ({0}) — utilisables là où la barre sous l\'aperçu est remplie',
   'Stems: high quality (HT-Demucs)': 'Stems : haute qualité (HT-Demucs)',
   'Stems: fast (Spleeter). Click to upgrade to high quality (HT-Demucs)': 'Stems : rapides (Spleeter). Clic pour passer en haute qualité (HT-Demucs)',

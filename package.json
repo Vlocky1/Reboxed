@@ -1,7 +1,7 @@
 {
   "name": "reboxed",
   "productName": "Reboxed",
-  "version": "1.56.0",
+  "version": "1.56.1",
   "private": true,
   "type": "module",
   "description": "Light, smooth DJ software for Windows, with stems made on your computer.",
@@ -30,10 +30,10 @@
     "node": ">=20"
   },
   "dependencies": {
-    "@breezystack/lamejs": "^1.2.7",
     "better-sqlite3-multiple-ciphers": "^13.2.0",
     "music-metadata": "^12.2.1",
-    "onnxruntime-node": "^1.30.0"
+    "onnxruntime-node": "^1.30.0",
+    "wasm-media-encoders": "0.7.0"
   },
   "devDependencies": {
     "electron": "^44.12.2",

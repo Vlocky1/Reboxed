@@ -1297,9 +1297,11 @@ class App {
     /** trackId -> {quality, state: 'queued'|'running', done, total, started} */
     this.stemJobs = new Map();
     const decksFor = (id) => this.engine.decks.filter((d) => d.track?.id === id);
-    window.rb.stems.on('stems:job', (id, quality, phase) => {
+    window.rb.stems.on('stems:job', (id, quality, phase, done, total) => {
       const job = this.stemJobs.get(id);
       if (job && phase === 'start') { job.state = 'running'; job.started = performance.now(); }
+      // every block is there (and playable): the stem files are being written
+      if (job && phase === 'saving') Object.assign(job, { state: 'running', saving: true, done, total });
       this.onStemsChange();
     });
     // Progressive results: each finished block goes straight into the decks holding the track.
@@ -1497,9 +1499,9 @@ class App {
     if (!jobs.length) return;
     const [id, j] = running ?? jobs[0];
     const pct = j.total > 1 ? Math.round((j.done / j.total) * 100) : 0;
-    const eta = j.started && j.done > 0 ? ((performance.now() - j.started) / j.done) * (j.total - j.done) / 1000 : null;
+    const eta = j.started && j.done > 0 && !j.saving ? ((performance.now() - j.started) / j.done) * (j.total - j.done) / 1000 : null;
     this.stemStatus.querySelector('.ss-text').textContent =
-      `${j.quality.toUpperCase()} ${running ? `${pct}%` : 'queued'} · ${this.library.get(id)?.title ?? ''}${eta && eta > 1 ? ` · ${Math.ceil(eta)} s` : ''}${jobs.length > 1 ? ` · +${jobs.length - 1}` : ''}`;
+      `${j.quality.toUpperCase()} ${j.saving ? `${tx('Saving')} ` : ''}${running ? `${pct}%` : 'queued'} · ${this.library.get(id)?.title ?? ''}${eta && eta > 1 ? ` · ${Math.ceil(eta)} s` : ''}${jobs.length > 1 ? ` · +${jobs.length - 1}` : ''}`;
     this.stemStatus.style.setProperty('--p', `${pct}%`);
   }
 
@@ -2795,6 +2797,8 @@ async function smoke(app) {
       for (let i = 0; i < 50 && !d3.loaded; i++) await new Promise((r) => setTimeout(r, 100));
       d3.seek(12);
       const t0 = performance.now();
+      const saved = [];
+      const offSaving = window.rb.stems.on('stems:job', (_id, _q, phase, done, total) => { if (phase === 'saving') saved.push(done / total); });
       const job = app.separateStems(id128, { deck: d3 });
       // Progressive: the first block lands at the play head well before the whole track is done.
       let firstAt = null;
@@ -2806,6 +2810,8 @@ async function smoke(app) {
       const firstRanges = JSON.stringify(d3.stemRanges.map(([a, b]) => [+(a / 44100).toFixed(1), +(b / 44100).toFixed(1)])) + ` pos=${d3.position().toFixed(2)} dur=${d3.duration?.toFixed(1)}`;
       const partial = d3.stemCoverage();
       const meta = await job;
+      offSaving();
+      step('stem files: saving has its own progress', saved.length > 2 && saved.at(-1) > 0.999 && saved.every((v, i) => !i || v >= saved[i - 1]), saved.map((v) => v.toFixed(2)).join(' '));
       step('stem separation (progressive)', firstAt !== null && atHead && meta?.stems?.length === 4 && meta.frames > 44100 * 23,
         `${q}: first block after ${firstAt?.toFixed(0)} ms (coverage ${(partial * 100).toFixed(0)}%), playhead covered=${atHead}, total ${(performance.now() - t0).toFixed(0)} ms on ${meta?.ep} ${firstRanges}`);
       for (let i = 0; i < 50 && !d3.stemsComplete; i++) await new Promise((r) => setTimeout(r, 100));
