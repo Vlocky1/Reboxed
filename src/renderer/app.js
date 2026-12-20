@@ -16,6 +16,7 @@ import { drawDetail } from './ui/waveform.js';
 import { installKeyboard } from './ui/keyboard.js';
 import { openSettings } from './ui/settings.js';
 import { openStemQueue } from './ui/stem-queue.js';
+import { Modder } from './ui/modder.js';
 import { MidiController } from './ui/midi.js';
 import { PluginRegistry } from './controller/plugins.js';
 import { applyTheme } from './themes.js';
@@ -40,7 +41,7 @@ import { createCues } from '../shared/autocues.js';
 import { transposeKey } from '../shared/keys.js';
 import { RELEASE_FX } from './audio/deck.js';
 import { STEM_ENGINES, ENGINE_NAMES, pickEngine } from '../shared/stem-engines.js';
-import { h, toast, fmtTime, contextMenu, closeMenu, modal, openWiki, promptText } from './ui/dom.js';
+import { h, toast, fmtTime, contextMenu, closeMenu, modal, openWiki, promptText, confirmDialog } from './ui/dom.js';
 import { icon } from './ui/icons.js';
 import { exportRekordboxXml, importRekordboxXml } from '../shared/rekordbox-xml.js';
 import { openRekordboxImport } from './ui/rekordbox-import.js';
@@ -251,7 +252,7 @@ class App {
       h('button.lbtn', { title: '4 decks', onclick: () => { this.library.setSetting('deckCount', 4); this.applyLayout(); } }, icon('layout4')),
       h('button.lbtn', { title: tx('Full browser (Space)'), onclick: () => this.toggleLayout() }, icon('browser')),
     ];
-    this.midiStatus = h('span.gstat.midi', { title: tx('MIDI controller') }, icon('midi'), h('span', {}, '—'));
+    this.midiStatus = h('span.gstat.midi.clickable', { title: tx('MIDI controller: click to open the Modder (choose what the pad mode keys open)'), onclick: () => this.modder.toggle() }, icon('midi'), h('span', {}, '—'));
     this.stemStatus = h('button.stem-status', { hidden: true, title: tx('Stem separation: click for the queue (sort, reorder, remove)'), onclick: () => openStemQueue(this) }, h('span.ss-dot'), h('span.ss-label', {}, 'STEMS'), h('span.ss-text'));
     this.clock = h('span.gstat.clock');
     this.fxPanel = h('section.fxpanel', {}, this.fxView.el);
@@ -301,6 +302,7 @@ class App {
     this.installFileDrop();
     this.installStems();
     this.plugins = new PluginRegistry(this.library);
+    this.modder = new Modder(this);
     this.midi = new MidiController(this);
     this.plugins.refresh().then(() => this.midi.init());
     this.library.addEventListener('change', (e) => this.onLibraryChange(e.detail));
@@ -1472,6 +1474,31 @@ class App {
     this.stemOrder = this.stemOrder.filter((x) => x !== trackId);
     if (job.state === 'queued') { this.stemJobs.delete(trackId); this.onStemsChange(true); job.finish(null); } else { job.cancelled = true; window.rb.stems.cancel(trackId); }
     this.onStemsChange();
+  }
+
+  /**
+   * Delete the stems of tracks (their files, wherever they are); a separation running or waiting for
+   * them stops first. A deck already playing one keeps its stems until the track is loaded again.
+   */
+  async deleteStems(ids, { ask = true } = {}) {
+    const list = ids.map((id) => this.library.get(id)).filter((t) => t && (t.stems || this.stemJobs.has(t.id)));
+    if (!list.length) { toast(tx('These tracks have no stems')); return 0; }
+    if (ask && !(await confirmDialog(tx('Delete the stems'), list.length === 1
+      ? tx`Delete the stems of "${list[0].title ?? ''}"? You can separate them again later.`
+      : tx`Delete the stems of ${list.length} tracks? You can separate them again later.`))) return 0;
+    let done = 0;
+    for (const t of list) {
+      const job = this.stemJobs.get(t.id);
+      if (job) { this.removeStemJob(t.id); await job.promise?.catch(() => null); }
+      try {
+        await window.rb.stems.remove(t.id, t.path);
+        this.library.update(t.id, { stems: null });
+        done++;
+      } catch (err) { toast(tx`Could not delete the stems of ${t.title ?? ''}: ${err.message ?? err}`, 5000); }
+    }
+    this.onStemsChange(true);
+    if (done) toast(tx`Stems deleted (${done} track(s))`, 2500);
+    return done;
   }
 
   /** New order of the waiting jobs (track ids); the ones already handed to the engine keep theirs. */
@@ -4256,6 +4283,58 @@ async function smoke(app) {
         `default ${fs.startMode}, smoke window full screen=${fs.now}, after change ${full.startMode}`);
     }
 
+    // 1.58.0: Modder (pad mode keys bound to the modes of your choice) + DDJ-FLX2 SHIFT + top-row pad
+    {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const p2 = app.plugins.forPort('DDJ-FLX2');
+      const sent = [];
+      const flx2 = app.midi.attachDriver('virtual-flx2', await app.plugins.mapping(p2), (b) => sent.push(b), 'DDJ-FLX2 (virtual)', p2);
+      const savedBinds = app.library.settings.modeBinds;
+      const rx = (...m) => m.forEach((x) => flx2.receive(x));
+      // SHIFT (90 3F) + pad 3 of the hot cue layer (98 02): LOOP; then the pads set loops
+      rx([0x90, 0x3f, 0x7f], [0x98, 0x02, 0x7f], [0x98, 0x02, 0], [0x90, 0x3f, 0]);
+      const viaShift = flx2.decks[0].mode;
+      // SHIFT + BEAT SYNC (90 2A) then pad 1: HOT CUE
+      rx([0x90, 0x3f, 0x7f], [0x90, 0x2a, 0x7f], [0x90, 0x2a, 0], [0x90, 0x3f, 0]);
+      const choosing = !!flx2.decks[0].modeSelect;
+      rx([0x97, 0x60, 0x7f], [0x97, 0x60, 0]);
+      const viaSelect = flx2.decks[0].mode;
+      // the Modder: shows this controller, LOOP key -> BEAT JUMP, pads follow
+      app.modder.show('pioneer-ddj-flx2');
+      for (let k = 0; k < 40 && !document.querySelector('.modder .md-key'); k++) await wait(25);
+      const keys = [...document.querySelectorAll('.modder .md-deck:first-child .md-key')].map((b) => b.textContent);
+      rx([0x90, 0x3f, 0x7f], [0x98, 0x02, 0x7f], [0x98, 0x02, 0], [0x90, 0x3f, 0]); // pressing the key picks it
+      await wait(50);
+      const picked = document.querySelector('.modder .md-key.picked')?.textContent;
+      [...document.querySelectorAll('.modder .md-mode')].find((b) => b.textContent.startsWith('BEAT JUMP'))?.click();
+      await wait(50);
+      const bound = flx2.keyMode('BeatLoop');
+      const deckMode = flx2.decks[0].mode;
+      sent.length = 0;
+      flx2.updateLeds(true);
+      const blinkLeds = sent.filter((b) => b[0] === 0x97).length;
+      await window.rb.smokeShot('modder');
+      const pos = d1.position();
+      rx([0x97, 0x61, 0x7f], [0x97, 0x61, 0]); // pad 2 of the loop layer: BEAT JUMP
+      await wait(30);
+      const jumped = Math.abs(d1.position() - pos) > 0.05;
+      document.querySelector('.modder .md-foot .dbtn')?.click(); // back to the defaults
+      await wait(30);
+      const reset = flx2.keyMode('BeatLoop');
+      // a controller with mode buttons (not connected: prepared from its mapping)
+      await app.modder.show('pioneer-ddj-grv6');
+      for (let k = 0; k < 40 && document.querySelectorAll('.modder .md-deck:first-child .md-keycol').length < 4; k++) await wait(25);
+      const cols = document.querySelectorAll('.modder .md-deck:first-child .md-keycol').length;
+      await wait(150);
+      await window.rb.smokeShot('modder-buttons');
+      app.modder.close();
+      app.midi.controllers.delete('virtual-flx2');
+      app.library.setSetting('modeBinds', savedBinds);
+      step('Modder + DDJ-FLX2 pad modes: SHIFT + top-row pad, SHIFT + BEAT SYNC then a pad, a key bound to another mode',
+        viaShift === 'BEAT LOOP' && choosing && viaSelect === 'HOT CUE' && keys.length === 4 && /LOOP/.test(picked ?? '') && bound === 'BEAT JUMP' && deckMode === 'BEAT JUMP' && blinkLeds > 0 && reset === 'BEAT LOOP' && cols === 4,
+        `shift ${viaShift} · select ${choosing}/${viaSelect} · keys ${keys.join(', ')} · picked ${picked} · bound ${bound}/${deckMode} · leds ${blinkLeds} · jumped ${jumped} · reset ${reset} · GRV6 keys ${cols}`);
+    }
+
     // 1.57.0: the stem queue (sorted, reordered, sent first, removed); MT label; sister app logos; Preferences on General; FLX2 stems mod
     {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -4300,6 +4379,18 @@ async function smoke(app) {
       document.querySelector('.settings-close')?.click(); await closed;
       const flx2 = app.plugins.all.find((p) => p.id === 'pioneer-ddj-flx2');
       step('Preferences open on General; DDJ-FLX2 has the stems mod', /general/i.test(String(tab)) && flx2?.mods?.[0]?.id === 'stems' && !app.plugins.problem(flx2), `tab ${tab} · FLX2 mods ${flx2?.mods?.map((m) => m.id)}`);
+    }
+    // 1.58.1: delete a track's stems (track menu)
+    {
+      const t = lib.all().find((x) => x.stems && !app.engine.decks.some((d) => d.track?.id === x.id));
+      if (t) {
+        const before = await window.rb.stems.meta(t.id, t.path).catch(() => null);
+        const n = await app.deleteStems([t.id], { ask: false });
+        const after = await window.rb.stems.meta(t.id, t.path).catch(() => null);
+        const menuHas = typeof app.deleteStems === 'function';
+        step('stems deleted from the track menu: files gone, the track has no stems', !!before && n === 1 && !after && !lib.get(t.id).stems && menuHas,
+          `before ${before?.quality} · deleted ${n} · after ${after?.quality ?? 'none'} · field ${lib.get(t.id).stems ?? 'none'}`);
+      } else step('stems deleted from the track menu: files gone, the track has no stems', true, 'no track with stems at this point (skipped)');
     }
     // ---- 1.18: Stems list, Preview column, played tracks, phrases by hand, transfer, setup, second output ----
     {

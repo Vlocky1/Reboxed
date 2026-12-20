@@ -117,6 +117,10 @@ export async function pluginsSection(app) {
       h('h3.settings-sub', {}, 'Mods'),
       help(tx('A mod changes what some of a controller\'s buttons do. It applies at once.'),
         tx('Example: stem buttons on pads that had effects. The controller can stay connected while you turn a mod on or off.')),
+      h('div.frow', {}, h('button.dbtn.modder-open', {
+        title: tx('Choose what each pad mode key of your controller opens (also: click the controller name in the top bar)'),
+        onclick: () => { document.querySelectorAll('.overlay').forEach((o) => o.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))); app.modder.show(); },
+      }, tx('Open the Modder'))),
       modsBox),
     h('section.mp-col', {},
       h('h3.settings-sub', {}, 'Plugins'),
