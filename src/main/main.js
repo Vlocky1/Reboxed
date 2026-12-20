@@ -33,7 +33,8 @@ import { MetadataLookup } from './metadata.js';
 import { Updater } from './updater.js';
 import { LicenseManager } from './license.js';
 import { AiClient } from './ai.js';
-import { deleteBackup as djlibDelete, libraryPaths, listBackups as djlibBackups, restoreBackup as djlibRestore, sendToLibrary } from './dj-library.js';
+import { deleteBackup as djlibDelete, libraryPaths, listBackups as djlibBackups, readLibrary, restoreBackup as djlibRestore, sendToLibrary } from './dj-library.js';
+import { readRbxd, unpackRbxd, writeRbxd } from './rbxd.js';
 import { PRODUCT } from '../shared/product.js';
 import { constants as osConstants, getPriority, hostname, setPriority, totalmem } from 'node:os';
 import { guardIpc, hardenContents, hardenSession } from './security.js';
@@ -405,6 +406,37 @@ function registerIpc(win) {
     } catch { return false; } finally { rmSync(file, { force: true }); }
   };
   ipcMain.handle('djlib:status', async () => ({ found: existsSync(djlib.db), dir: djlib.dir, running: await otherSoftwareRunning(), backups: await djlibBackups(djlib), driverOk: driverOk() }));
+  ipcMain.handle('djlib:read', () => readLibrary({ appData: app.getPath('appData'), Database: sqlcipher() }));
+  // Its own icon, taken from the copy installed on this computer (Reboxed ships none): data URL or null.
+  ipcMain.handle('djlib:icon', async () => {
+    for (const root of [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean)) {
+      for (const dir of ['rekordbox', 'Pioneer', 'AlphaTheta']) {
+        const base = join(root, dir);
+        const found = (await readdir(base).catch(() => [])).filter((n) => /^rekordbox/i.test(n)).sort((a, b) => b.localeCompare(a, 'en', { numeric: true })).map((n) => join(base, n, 'rekordbox.exe')).find((p) => existsSync(p));
+        if (!found) continue;
+        const img = await app.getFileIcon(found, { size: 'normal' }).catch(() => null);
+        if (img && !img.isEmpty()) return img.toDataURL();
+      }
+    }
+    return null;
+  });
+  // Reboxed's own collection file (.rbxd): made by one Reboxed, read by another.
+  const rbxdProgress = (e) => (done, total) => { if (!e.sender.isDestroyed()) e.sender.send('rbxd:progress', done, total); };
+  ipcMain.handle('rbxd:write', (e, file, manifest) => {
+    if (!/\.rbxd$/i.test(String(file))) throw new Error('This is not a Reboxed collection file');
+    return writeRbxd(String(file), { ...manifest, app: app.getVersion() }, { analysis: (id) => store.getAnalysis(id), progress: rbxdProgress(e) });
+  });
+  ipcMain.handle('rbxd:read', (_e, file) => readRbxd(String(file)));
+  ipcMain.handle('rbxd:unpack', (e, file, ids) => unpackRbxd(String(file), ids, { putAnalysis: (id, data) => store.putAnalysis(id, data), artworkDir: join(store.dir, 'artwork'), progress: rbxdProgress(e) }));
+  ipcMain.handle('stems:whereMany', async (_e, list) => {
+    const out = [];
+    for (let i = 0; i < list.length; i += 16) out.push(...await Promise.all(list.slice(i, i + 16).map(async ({ id, path }) => { const m = await stems.meta(id, path).catch(() => null); return m && m.format !== 'pcm' ? { dir: m.dir, quality: m.quality ?? 'hq' } : null; })));
+    return out;
+  });
+  ipcMain.handle('stems:useFolder', async (_e, root) => {
+    const list = storage.cfg.stemsExtra ?? [];
+    if (!list.some((r) => r.toLowerCase() === String(root).toLowerCase())) { storage.cfg.stemsExtra = [...list, String(root)]; await storage.save(); }
+  });
   ipcMain.handle('djlib:send', (_e, job) => sendToLibrary({
     appData: app.getPath('appData'), Database: sqlcipher(), running: otherSoftwareRunning, tracks: job.tracks, playlists: job.playlists,
     // Reboxed's grid, cues and waveforms as analysis files, for tracks analysed here: the software does not analyse them again
@@ -529,6 +561,7 @@ function registerIpc(win) {
   });
   ipcMain.handle('dialog:openFiles', async (_e, kind) => {
     const filters = kind === 'xml' ? [{ name: 'DJ library XML', extensions: ['xml'] }]
+      : kind === 'rbxd' ? [{ name: 'Reboxed', extensions: ['rbxd'] }]
       : kind === 'csv' ? [{ name: 'Controller MIDI mapping', extensions: ['csv'] }]
       : [{ name: 'Audio', extensions: [...AUDIO_EXTENSIONS].map((x) => x.slice(1)) }];
     const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters });

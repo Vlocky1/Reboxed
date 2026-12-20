@@ -13,9 +13,10 @@ const baseName = (p) => p.split(/[\\/]/).pop();
 /**
  * @param {object} app Reboxed app (library, browser, analyzeTracks)
  * @param {string} [file] rekordbox.xml to open directly (drag & drop)
+ * @param {object} [live] already read: the library of the other software on this computer (no XML)
  * @returns {Promise<object|null>} import report, or null when cancelled
  */
-export function openRekordboxImport(app, file = null) {
+export function openRekordboxImport(app, file = null, live = null) {
   const lib = app.library;
   const saved = lib.settings.rekordboxImport ?? {};
   const opts = { ...DEFAULTS, ...saved };
@@ -69,6 +70,10 @@ export function openRekordboxImport(app, file = null) {
         stepSource(tx`This file could not be read: ${errText(err)}`);
         return;
       }
+      ready(path);
+    }
+
+    function ready(path) {
       st.path = path;
       st.summary = summarizeRekordbox(st.parsed);
       st.selected = new Set();
@@ -85,14 +90,14 @@ export function openRekordboxImport(app, file = null) {
       return tx`Import ${n.toLocaleString(locale)} track${n === 1 ? '' : 's'}`;
     };
     const refreshButtons = () => setButtons([
-      { label: tx('Back'), onclick: () => stepSource() },
+      ...(live ? [] : [{ label: tx('Back'), onclick: () => stepSource() }]),
       { label: tx('Cancel'), onclick: () => close(null) },
       { label: importBtnLabel(), primary: true, disabled: st.checking, onclick: () => doImport() },
     ]);
 
     function stepPreview() {
       const s = st.summary;
-      title.textContent = tx`Import a DJ library — ${baseName(st.path)}`;
+      title.textContent = live ? tx('Import the library of my other DJ software') : tx`Import a DJ library — ${baseName(st.path)}`;
       const stat = (n, label) => h('div.rbi-stat', {}, h('b', {}, n.toLocaleString(locale)), h('span', {}, label));
       const radio = (key, value, label, hint) => h('label.rbi-opt', {},
         h('input', { type: 'radio', name: `rbi-${key}`, checked: opts[key] === value, onchange: () => { opts[key] = value; refreshButtons(); } }),
@@ -113,7 +118,7 @@ export function openRekordboxImport(app, file = null) {
             radio('scope', 'all', tx('Whole collection')),
             radio('scope', 'playlists', tx('Only tracks in the selected playlists')),
             h('h3', {}, tx('Tracks already in Reboxed')),
-            radio('metadata', 'overwrite', tx('The XML wins'), tx('titles, comments, rating… exactly as in the XML')),
+            radio('metadata', 'overwrite', tx('The import wins'), tx('titles, comments, rating… exactly as in the other software')),
             radio('metadata', 'fill', tx('Keep my Reboxed edits'), tx('only fill what is empty here')),
             h('h3', {}, 'Cues'),
             radio('cues', 'replace', tx('Take the imported cues')),
@@ -230,7 +235,7 @@ export function openRekordboxImport(app, file = null) {
         setButtons([{ label: tx('Back'), onclick: () => stepPreview() }, { label: tx('Close'), onclick: () => close(null) }]);
         return;
       }
-      lib.setSetting('rekordboxImport', { ...opts, lastPath: st.path });
+      lib.setSetting('rekordboxImport', { ...opts, lastPath: live ? saved.lastPath : st.path });
       if (opts.analyze) {
         const ids = lib.all().filter((t) => t.source === 'rekordbox' && !t.analyzed && !t.missing).map((t) => t.id);
         if (ids.length) app.analyzeTracks(ids);
@@ -248,6 +253,6 @@ export function openRekordboxImport(app, file = null) {
     }
 
     document.body.append(overlay);
-    if (file) load(file); else stepSource();
+    if (live) { st.parsed = live; ready(''); } else if (file) load(file); else stepSource();
   });
 }

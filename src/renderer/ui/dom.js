@@ -114,7 +114,8 @@ export function contextMenu(x, y, items) {
   const build = (list) => h('ul.menu', {}, list.filter(Boolean).map((it) => {
     if (it === '-') return h('li.sep');
     const li = h(`li${it.disabled ? '.disabled' : ''}${it.submenu ? '.has-sub' : ''}`, {},
-      h('span.check', {}, it.checked ? '✓' : ''), it.icon ? icon(it.icon, 'menu-ico') : null, h('span', {}, it.label));
+      h('span.check', {}, it.checked ? '✓' : ''), it.img ? h('img.menu-ico.logo', { src: it.img, alt: '' }) : it.icon ? icon(it.icon, 'menu-ico') : null, h('span', {}, it.label));
+    if (it.hint) li.title = it.hint; // one sentence, shown when the mouse stays on it
     if (it.submenu) li.append(build(it.submenu));
     else if (!it.disabled) li.addEventListener('click', () => { closeMenu(); it.action?.(); });
     if (it.drag) {

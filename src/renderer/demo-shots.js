@@ -329,6 +329,27 @@ export async function runShots(app) {
       closeDialog();
       await done;
     });
+    // ---- Import/Export and Collection menus, the .rbxd file ----
+    await attempt('collection bar', async () => {
+      const tool = (n) => document.querySelector(`.tree-tools [data-tool="${n}"]`);
+      for (const [n, name] of [['transfer', '40-import-export-menu'], ['manage', '41-collection-menu']]) {
+        tool(n).click(); await wait(900);
+        await shot(name);
+        document.querySelector('.menu.root')?.remove();
+      }
+      const { openRbxdExport, openRbxdImport } = await import('./ui/rbxd.js');
+      const done = openRbxdExport(app);
+      await wait(400);
+      await shot('42-reboxed-export');
+      closeDialog();
+      const file = `${(await window.rb.paths()).userData}\\demo.rbxd`;
+      await openRbxdExport(app, null, { file });
+      openRbxdImport(app, { file });
+      await wait(1500);
+      await shot('43-reboxed-import');
+      closeDialog();
+      await done;
+    });
     // ---- write into the other DJ software's library (the warning, the choices) ----
     await attempt('dj library', async () => {
       const { openDjLibrary } = await import('./ui/dj-library.js');

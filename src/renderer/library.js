@@ -6,6 +6,7 @@ import { evaluateSmartList } from '../shared/smartlist.js';
 import { DEFAULT_RELATED } from '../shared/related.js';
 import { selectPlaylists, playlistPaths, remapPath, trackPatch } from '../shared/rekordbox-import.js';
 import { pickedPatch } from '../shared/merge-fields.js';
+import { countPlaylists, mergeNodes, remapNodes } from '../shared/rbxd.js';
 
 export const DEFAULT_SETTINGS = {
   keyNotation: 'camelot',      // 'camelot' | 'musical'
@@ -272,6 +273,46 @@ export class Library extends EventTarget {
         report.folderId = folder.id;
       }
     }
+    this.emit('tracks', {});
+    this.emit('playlists');
+    return report;
+  }
+
+  /**
+   * Bring a .rbxd manifest in (another Reboxed's collection): every field of every track, playlists,
+   * histories, Tag List.
+   * @param {{ids: Map<string, string>, music: Map<string, string>, covers: Record<string, string>, analysed: Set<string>, keep: 'file'|'mine'}} o
+   *   ids: file id -> id here; music: file id -> path here; keep 'mine': tracks already here only get what they lack
+   */
+  importRbxd(m, { ids, music, covers = {}, analysed = new Set(), keep = 'file' }) {
+    const report = { added: 0, updated: 0, missing: 0, analyses: analysed.size, playlists: countPlaylists(m.playlists) };
+    const empty = (v) => v === undefined || v === null || v === '' || v === 0 || (Array.isArray(v) && !v.length);
+    for (const x of m.tracks) {
+      const id = ids.get(x.id); const old = this.tracks.get(id); const { stems, artwork, ...info } = x;
+      let path = music.get(x.id) ?? old?.path ?? x.path;
+      const owner = this.idForPath(path);
+      if (owner && owner !== id) path = old?.path ?? path; // that file is another track here
+      const cover = covers[artwork];
+      let next;
+      if (!old) next = { ...info, ...(cover ? { artwork: cover } : {}) };
+      else if (keep === 'file') next = { ...old, ...info, ...(cover ? { artwork: cover } : {}) };
+      else next = { ...old, ...Object.fromEntries(Object.entries({ ...info, ...(cover ? { artwork: cover } : {}) }).filter(([k, v]) => empty(old[k]) && !empty(v))) };
+      next = { ...next, id, path, missing: !music.has(x.id) && (!old || !!old.missing), analyzed: analysed.has(id) || !!old?.analyzed };
+      if (old) { if (pathKey(old.path) !== pathKey(path)) this.byPath.delete(pathKey(old.path)); report.updated++; } else report.added++;
+      if (next.missing) report.missing++;
+      this.tracks.set(id, next);
+      this.byPath.set(pathKey(path), id);
+    }
+    const here = (list) => list.map((id) => ids.get(id)).filter(Boolean);
+    this.playlists = mergeNodes(this.playlists, remapNodes(m.playlists, ids));
+    for (const x of m.histories ?? []) {
+      if (!x?.id || !Array.isArray(x.trackIds)) continue;
+      const day = this.histories.find((y) => y.id === x.id);
+      if (day) day.trackIds.push(...here(x.trackIds).filter((id) => !day.trackIds.includes(id)));
+      else this.histories.push({ ...x, trackIds: here(x.trackIds) });
+    }
+    this.histories.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    this.tagList = [...new Set([...this.tagList, ...here(m.tagList ?? [])])];
     this.emit('tracks', {});
     this.emit('playlists');
     return report;

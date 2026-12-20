@@ -13,12 +13,12 @@ import { icon } from './icons.js';
 import { mediaUrl } from '../analysis/analyzer.js';
 import { base64ToU8 } from '../../shared/dsp/waveform.js';
 import { editSmartList, relatedPanel } from './lists-ui.js';
-import { openRelink } from './relink.js';
-import { openClubUsb } from './club-usb.js';
+import { openCdjExport } from './cdj-export.js';
+import { openMissingFiles } from './missing-files.js';
 import { lookupPanel } from './track-lookup.js';
-import { openAutoTag, undoAutoTag } from './autotag.js';
+import { openAutoTag } from './autotag.js';
 import { openCleanNames } from './clean-names.js';
-import { openTransferExport, openTransferImport } from './transfer.js';
+import { openRbxdExport, openRbxdImport } from './rbxd.js';
 import { openDjLibrary } from './dj-library.js';
 import { openDuplicates } from './duplicates.js';
 import { openLinkFromPlaylist } from './playlist-links.js';
@@ -159,17 +159,21 @@ export class Browser {
     });
     this.fieldSelect.addEventListener('change', () => this.controller.setField(this.fieldSelect.value));
 
+    this.analyzeBtn = h('button.dbtn.small.analyze-btn', { onclick: () => app.analyzeTracks(this.lib.all().filter((t) => !t.analyzed && !t.missing).map((t) => t.id)) }, tx('Analyze'));
+    const tool = (ico, title, onclick) => h('button.dbtn.small.tool', { title, 'aria-label': title, dataset: { tool: ico }, onclick }, icon(ico));
     this.el = h('section.browser', {},
       h('div.tree-pane', {},
         h('div.tree-tools', {},
-          h('button.dbtn.small', { onclick: () => app.importFolder(), title: tx('Add a folder to the collection') }, tx('+ Folder')),
-          h('button.dbtn.small', { onclick: () => app.importFiles(), title: tx('Add files to the collection') }, tx('+ Files')),
-          h('button.dbtn.small', { onclick: (e) => this.moreMenu(e), title: tx('More') }, '⋯')),
+          tool('folder', tx('Add a folder to the collection'), () => app.importFolder()),
+          tool('file', tx('Add files to the collection'), () => app.importFiles()),
+          h('span.spacer'),
+          tool('transfer', tx('Import / Export'), (e) => this.transferMenu(e)),
+          tool('manage', tx('Manage the collection'), (e) => this.collectionMenu(e))),
         this.tree),
       h('div.list-pane', {},
         h('div.list-tools', {},
           h('div.searchbox', {}, icon('search', 'search-ico'), this.searchInput, this.fieldSelect),
-          this.filterBtn, this.count, h('span.spacer'), this.status),
+          this.filterBtn, this.count, h('span.spacer'), this.analyzeBtn, this.status),
         this.relatedEl,
         this.filterPanel,
         this.scroller));
@@ -182,6 +186,7 @@ export class Browser {
     this.renderTree();
     this.renderFilter();
     this.refreshRows();
+    this.updateAnalyze();
   }
 
   get columns() {
@@ -192,6 +197,7 @@ export class Browser {
   focusSearch() { this.searchInput.focus(); this.searchInput.select(); }
 
   onLibraryChange({ kind }) {
+    if (['track', 'tracks'].includes(kind)) this.updateAnalyze();
     if (['playlists', 'playlist', 'history', 'taglist', 'tracks'].includes(kind)) this.renderTree();
     if (kind === 'settings') { this.renderHead(); this.renderBody(); return; }
     if (kind === 'track') {
@@ -350,11 +356,11 @@ export class Browser {
         { label: tx('Export as M3U8…'), action: () => this.app.exportM3u(n) },
         '-']),
       ...(n.type !== 'folder' ? [{ label: tx('Find duplicates…'), action: () => openDuplicates(this.app, n.id) }] : []),
-      { label: tx('Send to another Reboxed (USB drive)…'), action: () => {
+      { label: tx('Export to another Reboxed (.rbxd)…'), action: () => {
         const ids = [];
         const walk = (x) => (x.type === 'folder' ? x.children.forEach(walk) : ids.push(x.id));
         walk(n);
-        openTransferExport(this.app, ids);
+        openRbxdExport(this.app, ids);
       } },
       { label: tx('Move to'), submenu: [
         { label: tx('Top level'), disabled: lib.playlists.includes(n), action: () => lib.moveNode(n.id, null) },
@@ -373,34 +379,49 @@ export class Browser {
     ]);
   }
 
-  moreMenu(e) {
+  /** Import/Export: every way in and out, each program with its logo. */
+  async transferMenu(e) {
     const r = e.currentTarget.getBoundingClientRect();
-    // what is used often stays on top; the rest is grouped in submenus
+    const { app } = this;
+    this.rbIcon ??= window.rb.djlib.icon().catch(() => null); // from the copy installed here
+    const rb = await this.rbIcon;
+    const theirs = rb ? { img: rb } : { icon: 'collection' };
+    const ours = { img: 'assets/logo.svg' };
     contextMenu(r.left, r.bottom + 2, [
-      { label: tx('Download tracks…'), action: () => this.app.downloads.open() },
-      { label: tx('Other DJ software'), submenu: [
-        { label: tx('Import a DJ library (XML)…'), action: () => this.app.importXml() },
-        { label: tx('Export collection as XML…'), action: () => this.app.exportXml() },
-        { label: tx('Write into my other DJ software (beta)…'), action: () => openDjLibrary(this.app) },
-        '-',
-        { label: tx('Play in a club (USB drive)…'), action: () => openClubUsb(this.app) },
-      ] },
-      { label: tx('Tags and names'), submenu: [
-        { label: tx('Auto-tag the tracks shown…'), action: () => openAutoTag(this.app, (this.selectedRows().length > 1 ? this.selectedRows() : this.rows ?? []).map((r) => r.track.id)) },
-        { label: tx('Find missing covers…'), action: () => openFindCovers(this.app) },
-        { label: tx('Clean the names of the tracks shown…'), action: () => openCleanNames(this.app, (this.selectedRows().length > 1 ? this.selectedRows() : this.rows ?? []).map((r) => r.track.id)) },
-        { label: tx('Undo the last auto-tag / clean'), disabled: !this.app.lastAutoTag?.length, action: () => undoAutoTag(this.app) },
-      ] },
-      { label: tx('Collection tools'), submenu: [
-        { label: tx('Find duplicates in the collection…'), action: () => openDuplicates(this.app) },
-        { label: tx('Analyze all unanalyzed tracks'), action: () => this.app.analyzeTracks(this.lib.all().filter((t) => !t.analyzed).map((t) => t.id)) },
-        { label: tx('Find missing files'), action: () => this.app.findMissing() },
-        '-',
-        { label: tx('Move my collection to a USB drive…'), action: () => openRelink(this.app) },
-        { label: tx('Send to another Reboxed (USB drive)…'), action: () => openTransferExport(this.app) },
-        { label: tx('Import from another Reboxed…'), action: () => openTransferImport(this.app) },
-      ] },
+      { label: 'Rekordbox export', ...theirs, action: () => openDjLibrary(app), hint: tx('Writes your tracks, cues and playlists straight into the library of that software on this computer.') },
+      { label: 'Rekordbox import', ...theirs, action: () => app.importDjLibrary(), hint: tx('Reads the library of that software on this computer: tracks, cues, grids, tags and playlists, without any XML file.') },
+      '-',
+      { label: 'Reboxed export', ...ours, action: () => openRbxdExport(app), hint: tx('Puts your whole collection in one .rbxd file for another Reboxed: analyses, cues, titles, playlists, and where the music and stems are.') },
+      { label: 'Reboxed import', ...ours, action: () => openRbxdImport(app), hint: tx('Opens a .rbxd file made by another Reboxed and finds the music and the stems, with nothing to analyse again.') },
+      '-',
+      { label: 'XML export', icon: 'xml', action: () => app.exportXml(), hint: tx('Saves the collection as an XML file that other DJ software can import.') },
+      { label: 'XML import', icon: 'xml', action: () => app.importXml(), hint: tx('Brings in the XML file exported by another DJ software.') },
+      '-',
+      { label: 'CDJ Export (experimental)', icon: 'usb', action: () => openCdjExport(app), hint: tx('Writes a USB drive that club players read directly; what was on the drive is kept aside.') },
     ]);
+  }
+
+  /** Collection: what keeps it tidy. */
+  async collectionMenu(e) {
+    const r = e.currentTarget.getBoundingClientRect();
+    const { app } = this;
+    // the files are checked while the menu opens; a slow drive does not hold it back
+    await Promise.race([app.checkMissing(), new Promise((ok) => setTimeout(ok, 500))]);
+    const lost = this.lib.all().filter((t) => t.missing).length;
+    const shown = () => (this.selectedRows().length > 1 ? this.selectedRows() : this.rows ?? []).map((x) => x.track.id);
+    contextMenu(r.left, r.bottom + 2, [
+      { label: 'Covers', icon: 'image', action: () => openFindCovers(app), hint: tx('Finds a cover for the tracks that have none; you check each one before it is saved.') },
+      { label: 'Cleaner', icon: 'sparkle', action: () => openCleanNames(app, shown()), hint: tx('Cleans the names of the tracks shown (or selected): "Official Video", links, useless brackets…') },
+      { label: lost ? `${tx('Find missing files')} (${lost})` : tx('Find missing files'), icon: 'search', disabled: !lost, action: () => openMissingFiles(app), hint: lost ? tx('Links the tracks whose file was moved or renamed to the place where it is now.') : tx('Nothing to do: every file is where it should be.') },
+      { label: tx('Duplicates'), icon: 'copy', action: () => openDuplicates(app), hint: tx('Finds the tracks you have twice and keeps the best one, with the cues and playlists of both.') },
+    ]);
+  }
+
+  /** The Analyze button beside the status: there for the tracks never analysed. */
+  updateAnalyze() {
+    const n = this.lib.all().filter((t) => !t.analyzed && !t.missing).length;
+    this.analyzeBtn.disabled = !n || !!this.app.analyzing;
+    this.analyzeBtn.title = n ? tx`Analyze the ${n} track(s) not analyzed yet` : tx('Every track is analyzed');
   }
 
   /** Open the list that was open last time (when it still exists). */
@@ -1153,5 +1174,5 @@ export class Browser {
     this.app.onTrackEdited?.(id);
   }
 
-  setStatus(text) { this.status.textContent = text; }
+  setStatus(text) { this.status.textContent = text; this.updateAnalyze(); }
 }

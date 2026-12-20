@@ -391,6 +391,11 @@ input.fader.tempo::-webkit-slider-runnable-track { background: linear-gradient(t
 /* ---------- browser ---------- */
 .browser { display: grid; grid-template-columns: 230px 1fr; min-height: 0; background: var(--bg-2); border-top: 1px solid #000; }
 .tree-pane { border-right: 1px solid #000; display: flex; flex-direction: column; min-height: 0; background: var(--bg-2); }
+.tree-tools .spacer { flex: 1; }
+.tree-tools .tool { width: 30px; height: 24px; padding: 0; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; }
+.analyze-btn { min-height: 22px; padding: 1px 10px; }
+.analyze-btn:disabled { opacity: .4; }
+.menu img.logo { width: 16px; height: 16px; margin-right: 8px; margin-left: 1px; object-fit: contain; }
 .tree-tools { display: flex; gap: 4px; padding: 5px 6px; border-bottom: 1px solid #000; background: var(--panel); }
 .tree { overflow-y: auto; flex: 1; padding: 4px 0; }
 .tree-item { display: flex; align-items: center; height: 24px; padding: 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-2); cursor: default; }
@@ -782,7 +787,17 @@ code.path { background: var(--bg); padding: 2px 6px; border-radius: 3px; font-si
 .setup-sum.ok .setup-sum-mark { background: var(--green); border-color: var(--green); color: #000; font-weight: 700; }
 .setup-sum b { color: var(--text); }
 @media (max-width: 760px) { .dialog.setup-dialog { grid-template-columns: 1fr; } .setup-rail { display: none; } }
-/* Send to / import from another Reboxed */
+/* .rbxd export / import */
+.rbxd-dialog { width: min(620px, 94vw); }
+.rbxd { display: flex; flex-direction: column; gap: 10px; }
+.rbxd p { margin: 0; }
+.rbxd progress { width: 100%; }
+.rbxd-place { background: var(--bg-2); border: 1px solid var(--line); border-left: 3px solid #d9a13a; border-radius: 4px; padding: 8px 12px; }
+.rbxd-place.ok { border-left-color: var(--green); }
+.rbxd-count { float: right; font-variant-numeric: tabular-nums; color: var(--text-2); }
+.rbxd-place ul { list-style: none; margin: 6px 0 0; padding: 0; line-height: 1.7; font-size: 12px; }
+.rbxd-place .frow { margin-top: 8px; }
+/* Playlist choice, shared by the exports */
 .transfer { display: flex; flex-direction: column; gap: 8px; max-width: 560px; }
 .transfer-row { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .transfer-list { max-height: 260px; overflow-y: auto; background: var(--bg-2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; display: flex; flex-direction: column; gap: 3px; }
