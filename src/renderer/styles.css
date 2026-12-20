@@ -1656,3 +1656,26 @@ body.anim .deck-load .dl-fill::after { content: ''; position: absolute; inset: 0
 .rl-row { display: flex; align-items: center; gap: 10px; margin: 2px 0 10px 26px; }
 .rl-state { color: var(--text-3, #888); }
 .rl-state.ok { color: #3ecf6e; }
+
+/* ---------- stem queue (1.57.0) ---------- */
+button.stem-status { cursor: pointer; font-family: inherit; }
+button.stem-status:hover { box-shadow: 0 0 0 1px var(--accent); }
+.gbtn .ico .app-logo { width: 14px; height: 14px; display: block; border-radius: 3px; }
+body.gbar-icons .gbtn .ico .app-logo { width: 16px; height: 16px; }
+.stem-queue { width: 620px; max-width: 80vw; }
+.sq-head { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.sq-head .grow { flex: 1; }
+.sq-list { display: flex; flex-direction: column; gap: 3px; max-height: 55vh; overflow-y: auto; }
+.sq-row { display: grid; grid-template-columns: 24px 34px 1fr 44px 92px 26px 26px; gap: 6px; align-items: center; height: 30px; padding: 0 6px; border-radius: 3px; background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--line, #222); }
+.sq-row.run { background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 30%, var(--panel-2)) var(--p, 0%), var(--panel-2) var(--p, 0%)); }
+.sq-row.wait { cursor: grab; }
+.sq-row.dragging { opacity: .4; }
+.sq-row.above { box-shadow: inset 0 2px 0 var(--accent); }
+.sq-row.below { box-shadow: inset 0 -2px 0 var(--accent); }
+.sq-n { color: var(--dim); text-align: center; font-variant-numeric: tabular-nums; }
+.sq-q { font-size: 9px; font-weight: 800; letter-spacing: .05em; color: var(--accent-2); }
+.sq-t { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sq-t small { color: var(--dim); }
+.sq-d, .sq-s { color: var(--dim); font-variant-numeric: tabular-nums; text-align: right; font-size: 11px; }
+.sq-row .dbtn.small { padding: 0; min-width: 0; height: 22px; }
+.sq-help { margin-top: 8px; }

@@ -528,6 +528,7 @@ function registerIpc(win) {
   ipcMain.handle('stems:exportTo', (_e, id, trackPath, dest) => stems.exportTo(id, trackPath, dest));
   ipcMain.handle('stems:adopt', (_e, id, trackPath, src) => stems.adopt(id, trackPath, src));
   ipcMain.handle('stems:separate', (_e, id, left, right, opts) => stems.separate(id, left, right, opts));
+  ipcMain.handle('stems:cancel', (_e, id) => stems.cancel(String(id)));
   ipcMain.handle('stems:delete', (_e, id, trackPath) => stems.remove(id, trackPath));
   ipcMain.handle('stems:deleteAll', () => stems.removeAll());
   ipcMain.handle('stems:bench', (_e, quality, ep, seconds) => stems.bench(quality, ep, seconds));
