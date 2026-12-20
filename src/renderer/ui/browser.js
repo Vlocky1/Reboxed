@@ -775,6 +775,30 @@ export class Browser {
     ]));
   }
 
+  /** The Stems cell of a track: its badge, or the progress of its separation. */
+  stemCell(cell, t) {
+    const job = this.app.stemJobs?.get(t.id);
+    const pct = job && job.total > 1 ? Math.round((job.done / job.total) * 100) : 0;
+    const key = job ? `job|${job.state}|${pct}` : `done|${t.stems ?? ''}`;
+    if (cell.dataset.stem === key) return;
+    cell.dataset.stem = key;
+    if (job) cell.replaceChildren(h('span.stem-badge.busy', { style: { '--p': `${pct}%` } }, job.state === 'running' ? `${pct}%` : '…'));
+    else cell.replaceChildren(...(t.stems ? [h(`span.stem-badge.${t.stems === 'hq' ? 'hq' : 'fast'}`, {}, t.stems === 'hq' ? 'HQ' : 'FAST')] : []));
+  }
+
+  /**
+   * Separation progress: only the Stems cells on screen change (rebuilding the rows made the row
+   * under the mouse lose its highlight for an instant).
+   */
+  refreshStemCells() {
+    if (this.stemsBadge) this.stemsBadge.textContent = `${this.lib.all().filter((t) => t.stems).length}`;
+    if (!this.columns.includes('stems')) return;
+    for (const cell of this.body.querySelectorAll('.td.c-stems')) {
+      const t = this.rows[+cell.parentElement.dataset.i]?.track;
+      if (t) this.stemCell(cell, t);
+    }
+  }
+
   renderBody() {
     const top = this.scroller.scrollTop;
     const height = this.scroller.clientHeight;
@@ -809,13 +833,7 @@ export class Browser {
           if (t.wavePreview) cell.append(previewCanvas(t.wavePreview, this.colWidth('preview'), settings.waveformColor, t.cues ?? [], t.duration ?? 0));
           else if (t.analyzed) this.app.fillPreview?.(t.id); // analysed before 1.18: made from the stored analysis
         }
-        else if (c === 'stems') {
-          const job = this.app.stemJobs?.get(t.id);
-          if (job) {
-            const pct = job.total > 1 ? Math.round((job.done / job.total) * 100) : 0;
-            cell.append(h('span.stem-badge.busy', { style: { '--p': `${pct}%` } }, job.state === 'queued' ? '…' : `${pct}%`));
-          } else if (t.stems) cell.append(h(`span.stem-badge.${t.stems === 'hq' ? 'hq' : 'fast'}`, {}, t.stems === 'hq' ? 'HQ' : 'FAST'));
-        }
+        else if (c === 'stems') this.stemCell(cell, t);
         else if (c === 'rating') cell.append(...[1, 2, 3, 4, 5].map((n) => h(`span.star${n <= (t.rating ?? 0) ? '.on' : ''}`, {
           onclick: (e) => { e.stopPropagation(); this.lib.update(t.id, { rating: t.rating === n ? 0 : n }); },
         }, '★')));

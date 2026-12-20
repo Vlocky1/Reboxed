@@ -199,6 +199,7 @@ const api = {
     useFolder: (root) => ipcRenderer.invoke('stems:useFolder', root),
     adopt: (id, trackPath, src) => ipcRenderer.invoke('stems:adopt', id, trackPath, src),
     separate: (id, left, right, opts) => ipcRenderer.invoke('stems:separate', id, left, right, opts),
+    cancel: (id) => ipcRenderer.invoke('stems:cancel', id),
     remove: (id, trackPath) => ipcRenderer.invoke('stems:delete', id, trackPath),
     relocate: (id, oldPath, newPath) => ipcRenderer.invoke('stems:relocate', id, oldPath, newPath),
     removeAll: () => ipcRenderer.invoke('stems:deleteAll'),

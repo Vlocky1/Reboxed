@@ -15,6 +15,7 @@ import { Browser } from './ui/browser.js';
 import { drawDetail } from './ui/waveform.js';
 import { installKeyboard } from './ui/keyboard.js';
 import { openSettings } from './ui/settings.js';
+import { openStemQueue } from './ui/stem-queue.js';
 import { MidiController } from './ui/midi.js';
 import { PluginRegistry } from './controller/plugins.js';
 import { applyTheme } from './themes.js';
@@ -236,11 +237,13 @@ class App {
     // RELIGHTED (extension): visuals linked to the decks; the dot says whether Relighted is listening
     this.relightedDot = h('i.rl-dot');
     this.relightedBtn = gtoggle('wave', 'RELIGHTED', '', () => this.openRelighted());
+    this.relightedBtn.querySelector('.ico').replaceChildren(h('img.app-logo', { src: 'assets/relighted.svg', alt: '' }));
     this.relightedBtn.classList.add('rl-btn');
     this.relightedBtn.prepend(this.relightedDot);
     this.refreshRelighted();
     // REMASHED (extension, off by default): opens the separate app
     this.remashedBtn = gtoggle('automix', 'REMASHED', '', () => this.openRemashed());
+    this.remashedBtn.querySelector('.ico').replaceChildren(h('img.app-logo', { src: 'assets/remashed.svg', alt: '' }));
     this.refreshRemashed();
     this.modeSel.classList.toggle('perf', this.modeSel.value === 'performance');
     this.layoutBtns = [
@@ -249,7 +252,7 @@ class App {
       h('button.lbtn', { title: tx('Full browser (Space)'), onclick: () => this.toggleLayout() }, icon('browser')),
     ];
     this.midiStatus = h('span.gstat.midi', { title: tx('MIDI controller') }, icon('midi'), h('span', {}, '—'));
-    this.stemStatus = h('span.stem-status', { hidden: true, title: tx('Stem separation') }, h('span.ss-dot'), h('span.ss-label', {}, 'STEMS'), h('span.ss-text'));
+    this.stemStatus = h('button.stem-status', { hidden: true, title: tx('Stem separation: click for the queue (sort, reorder, remove)'), onclick: () => openStemQueue(this) }, h('span.ss-dot'), h('span.ss-label', {}, 'STEMS'), h('span.ss-text'));
     this.clock = h('span.gstat.clock');
     this.fxPanel = h('section.fxpanel', {}, this.fxView.el);
     this.lastPos = [];
@@ -356,7 +359,7 @@ class App {
 
   /** @param {string} [tab] general | decks | audio | library | stems | downloads | midi | keyboard */
   openSettings(tab) {
-    if (typeof tab === 'string') { try { localStorage.setItem('reboxed.settingsTab', tab); } catch { /* private storage */ } }
+    try { localStorage.setItem('reboxed.settingsTab', typeof tab === 'string' ? tab : 'general'); } catch { /* private storage */ }
     return openSettings(this.library, this.engine, (key, value) => this.applySetting(key, value), this.midi, this);
   }
 
@@ -1296,18 +1299,19 @@ class App {
   installStems() {
     /** trackId -> {quality, state: 'queued'|'running', done, total, started} */
     this.stemJobs = new Map();
+    this.stemOrder = []; // waiting track ids, in order
     const decksFor = (id) => this.engine.decks.filter((d) => d.track?.id === id);
     window.rb.stems.on('stems:job', (id, quality, phase, done, total) => {
       const job = this.stemJobs.get(id);
-      if (job && phase === 'start') { job.state = 'running'; job.started = performance.now(); }
+      if (job && phase === 'start' && job.quality === quality) { job.state = 'running'; job.started = performance.now(); }
       // every block is there (and playable): the stem files are being written
-      if (job && phase === 'saving') Object.assign(job, { state: 'running', saving: true, done, total });
+      if (job && phase === 'saving' && job.quality === quality) Object.assign(job, { state: 'running', saving: true, done, total });
       this.onStemsChange();
     });
     // Progressive results: each finished block goes straight into the decks holding the track.
     window.rb.stems.on('stems:block', (id, quality, start, length, pcm, env, done, total) => {
       const job = this.stemJobs.get(id);
-      if (job) Object.assign(job, { state: 'running', done, total });
+      if (job && job.quality === quality) Object.assign(job, { state: 'running', done, total });
       for (const d of decksFor(id)) {
         // An HQ pass over existing stems overwrites them block by block (no re-init, no gap).
         if (!d.stemFrames || (!d.stemsReady && !d.stemsComplete)) {
@@ -1326,10 +1330,23 @@ class App {
   }
 
   /** Refresh every stems indicator (decks, global bar, browser column). */
-  onStemsChange() {
-    this.engine.decks.forEach((d) => d.emit('stems'));
+  onStemsChange(now = false) {
+    // progress at most ~8 times a second; a job that ends (now) is shown at once
+    if (now) { clearTimeout(this.stemTimer); cancelAnimationFrame(this.stemRaf); this.stemTimer = this.stemRaf = null; this.paintStems(); return; }
+    if (this.stemTimer || this.stemRaf) return;
+    const wait = Math.max(0, 120 - (performance.now() - (this.stemPainted ?? 0)));
+    this.stemTimer = setTimeout(() => { this.stemTimer = null; this.stemRaf = requestAnimationFrame(() => { this.stemRaf = null; this.paintStems(); }); }, wait);
+  }
+
+  paintStems() {
+    this.stemPainted = performance.now();
+    // a track that left the queue repaints its decks once more
+    const ids = new Set([...this.stemJobs.keys(), ...(this.stemShown ?? [])]);
+    this.stemShown = new Set(this.stemJobs.keys());
+    this.engine.decks.forEach((d) => { if (d.track && ids.has(d.track.id)) d.emit('stems'); });
     this.refreshStemStatus();
-    if (this.browser.lib.settings.columns.includes('stems')) this.browser.renderBody();
+    this.browser.refreshStemCells?.();
+    this.stemQueueView?.render();
   }
 
   /**
@@ -1407,29 +1424,87 @@ class App {
   /**
    * Separate a track into 4 stems (cached). Results stream into the decks from the play head.
    * quality: 'fast' | 'hq'; settings 'auto' = FAST now, HQ upgrade in the background.
+   * Jobs wait in Reboxed's own queue (app.stemOrder): a track is decoded only when its turn comes
+   * near, and the queue can be sorted, reordered or cut (ui/stem-queue.js). `urgent` (a deck asked)
+   * goes first. Answers the stems' meta, or null (failed / removed from the queue).
    */
   async separateStems(trackId, { quality, urgent = true, deck: from = null } = {}) {
     const t = this.library.get(trackId);
     const mode = this.library.settings.stemsQuality ?? 'auto';
     const q = quality ?? (mode === 'hq' ? 'hq' : 'fast');
     const existing = this.stemJobs.get(trackId);
-    if (!t || (existing && existing.quality === q)) return null;
+    if (!t) return null;
+    // HQ stems are never replaced by FAST ones
+    if (q === 'fast' && t.stems === 'hq' && !existing) return window.rb.stems.meta(trackId, t.path).catch(() => null);
+    if (existing && existing.quality === q) {
+      // asked again from a deck: it jumps the queue
+      if (urgent && existing.state === 'queued') { this.stemOrder = [trackId, ...this.stemOrder.filter((x) => x !== trackId)]; existing.urgent = true; existing.deck = from ?? existing.deck; this.pumpStems(); this.onStemsChange(); }
+      return existing.promise;
+    }
     if (!(await this.ensureStemModel(q))) return null;
-    this.stemJobs.set(trackId, { quality: q, state: 'queued', done: 0, total: 1 });
+    if (existing) this.removeStemJob(trackId); // another quality asked: this one wins
+    const job = { quality: q, state: 'queued', done: 0, total: 1, urgent, deck: from, added: (this.stemSeq = (this.stemSeq ?? 0) + 1) };
+    job.promise = new Promise((resolve) => { job.finish = resolve; });
+    this.stemJobs.set(trackId, job);
+    if (urgent) this.stemOrder.unshift(trackId); else this.stemOrder.push(trackId);
+    this.pumpStems();
     this.onStemsChange();
+    return job.promise;
+  }
+
+  /** Hand the next jobs to the stem engine: the one running and one ready behind it (an urgent one at once). */
+  pumpStems() {
+    this.stemSent ??= 0;
+    while (this.stemOrder.length && (this.stemSent < 2 || this.stemJobs.get(this.stemOrder[0])?.urgent)) {
+      const id = this.stemOrder.shift();
+      const job = this.stemJobs.get(id);
+      if (!job) continue;
+      this.stemSent++;
+      job.state = 'preparing';
+      this.runStemJob(id, job).finally(() => { this.stemSent--; this.pumpStems(); });
+    }
+  }
+
+  /** Take a track out of the stem queue (running: it stops). */
+  removeStemJob(trackId) {
+    const job = this.stemJobs.get(trackId);
+    if (!job) return;
+    this.stemOrder = this.stemOrder.filter((x) => x !== trackId);
+    if (job.state === 'queued') { this.stemJobs.delete(trackId); this.onStemsChange(true); job.finish(null); } else { job.cancelled = true; window.rb.stems.cancel(trackId); }
+    this.onStemsChange();
+  }
+
+  /** New order of the waiting jobs (track ids); the ones already handed to the engine keep theirs. */
+  reorderStems(ids) {
+    const waiting = new Set(this.stemOrder);
+    const next = ids.filter((id) => waiting.has(id));
+    this.stemOrder = [...next, ...this.stemOrder.filter((id) => !next.includes(id))];
+    this.onStemsChange();
+  }
+
+  async runStemJob(trackId, job) {
+    const q = job.quality;
+    const mode = this.library.settings.stemsQuality ?? 'auto';
+    const t = this.library.get(trackId);
+    let meta = null;
     try {
+      if (!t) return null;
       const decoded = await this.analyzer.decode(t.path);
+      if (job.cancelled) throw new Error('cancelled');
       const len = Math.ceil(decoded.duration * 44100);
       const off = new OfflineAudioContext({ numberOfChannels: 2, length: len, sampleRate: 44100 });
       const src = off.createBufferSource();
       src.buffer = decoded; src.connect(off.destination); src.start();
       const r44 = await off.startRendering();
+      if (job.cancelled) throw new Error('cancelled');
       // Start where the music is: the play head of a deck holding this track.
       const holders = this.engine.decks.filter((d) => d.track?.id === trackId);
-      const deck = from?.track?.id === trackId ? from : holders.find((d) => d.playing) ?? holders[0];
+      const deck = job.deck?.track?.id === trackId ? job.deck : holders.find((d) => d.playing) ?? holders[0];
       const startSample = deck ? Math.floor(deck.position() * 44100) : 0;
-      const meta = await window.rb.stems.separate(trackId, r44.getChannelData(0), r44.getChannelData(1),
-        { quality: q, ep: this.stemEngine(q), startSample, urgent, trackPath: t.path, ...stemsFormat(this.library.settings) });
+      job.state = 'waiting';
+      this.onStemsChange();
+      meta = await window.rb.stems.separate(trackId, r44.getChannelData(0), r44.getChannelData(1),
+        { quality: q, ep: this.stemEngine(q), startSample, urgent: job.urgent, trackPath: t.path, ...stemsFormat(this.library.settings) });
       const stored = (await window.rb.getAnalysis(trackId)) ?? {};
       await window.rb.putAnalysis(trackId, { ...stored, vocals: meta.vocals });
       this.library.update(trackId, { stems: q === 'hq' || t.stems === 'hq' ? 'hq' : 'fast' });
@@ -1444,17 +1519,18 @@ class App {
         d.vocals = meta.vocals ?? d.vocals;
       }
       this.browser.setStatus(tx`Stems ready (${q.toUpperCase()}): ${t.title}`);
-      // AUTO: FAST first for immediate use, then upgrade to HQ quietly if the model is there.
-      if (q === 'fast' && mode === 'auto' && (await window.rb.stems.status()).models.hq) {
-        this.stemJobs.delete(trackId);
-        this.separateStems(trackId, { quality: 'hq', urgent: false });
-      }
       return meta;
     } catch (err) {
-      toast(tx`Stem separation failed: ${errText(err)}`, 6000);
+      if (!job.cancelled && !/cancelled/.test(String(err?.message ?? err))) toast(tx`Stem separation failed: ${errText(err)}`, 6000);
+      meta = null;
       return null;
     } finally {
-      if (this.stemJobs.get(trackId)?.quality === q) this.stemJobs.delete(trackId);
+      if (this.stemJobs.get(trackId) === job) this.stemJobs.delete(trackId);
+      for (const d of this.engine.decks) if (d.track?.id === trackId && meta === null) d.stemInitFor = null;
+      this.onStemsChange(true);
+      job.finish(meta);
+      // AUTO: FAST first for immediate use, then upgrade to HQ quietly if the model is there.
+      if (meta && q === 'fast' && mode === 'auto' && (await window.rb.stems.status()).models.hq) this.separateStems(trackId, { quality: 'hq', urgent: false });
       this.onStemsChange();
     }
   }
@@ -1497,7 +1573,7 @@ class App {
     const running = jobs.find(([, j]) => j.state === 'running');
     this.stemStatus.hidden = jobs.length === 0;
     if (!jobs.length) return;
-    const [id, j] = running ?? jobs[0];
+    const [id, j] = running ?? jobs.find(([, x]) => x.state !== 'queued') ?? jobs[0];
     const pct = j.total > 1 ? Math.round((j.done / j.total) * 100) : 0;
     const eta = j.started && j.done > 0 && !j.saving ? ((performance.now() - j.started) / j.done) * (j.total - j.done) / 1000 : null;
     this.stemStatus.querySelector('.ss-text').textContent =
@@ -2836,6 +2912,11 @@ async function smoke(app) {
       if (q === 'fast' && stemModels.hq) {
         const t1 = performance.now();
         const hqJob = app.separateStems(id128, { quality: 'hq', deck: d3 });
+        // while it runs: the stems row and the track rows are not rewritten for every block
+        const seen = []; const mo = new MutationObserver((ms) => { for (const m of ms) seen.push(`${m.type}|${m.target.className ?? ''}`); });
+        mo.observe(app.deckViews[2].stemRow, { attributes: true, childList: true, subtree: true });
+        mo.observe(app.browser.body, { childList: true });
+        const flick = () => { mo.disconnect(); return { rows: seen.filter((x) => x.startsWith('childList|tbody')).length, buttons: seen.filter((x) => /dbtn small stem /.test(x)).length, sep: seen.filter((x) => /stem-sep/.test(x)).length }; };
         // Screenshot while HQ runs: progress pill + button, coloured stem waveform with drums muted.
         d3.seek(6); d3.setStemOn(0, false);
         for (let i = 0; i < 300 && !((app.stemJobs.get(id128)?.done ?? 0) > 0); i++) await new Promise((r) => setTimeout(r, 100));
@@ -2843,6 +2924,8 @@ async function smoke(app) {
         await window.rb.smokeShot('stems');
         d3.setStemOn(0, true);
         const hq = await hqJob;
+        const fl = flick();
+        step('stems running: no flicker (track rows kept, stem buttons untouched)', fl.rows <= 3 && fl.buttons <= 4 && fl.sep < 60, JSON.stringify(fl));
         for (let i = 0; i < 50 && d3.stemQuality !== 'hq'; i++) await new Promise((r) => setTimeout(r, 100));
         step('stems upgrade to HQ', hq?.quality === 'hq' && d3.stemQuality === 'hq' && d3.stemsComplete && lib.get(id128)?.stems === 'hq',
           `${(performance.now() - t1).toFixed(0)} ms, deck quality=${d3.stemQuality}, column=${lib.get(id128)?.stems}`);
@@ -4173,6 +4256,51 @@ async function smoke(app) {
         `default ${fs.startMode}, smoke window full screen=${fs.now}, after change ${full.startMode}`);
     }
 
+    // 1.57.0: the stem queue (sorted, reordered, sent first, removed); MT label; sister app logos; Preferences on General; FLX2 stems mod
+    {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const ids = lib.all().slice(0, 3).map((t) => t.id);
+      if (ids.length === 3 && (await window.rb.stems.status()).models.fast && (await window.rb.stems.status()).models.hq) {
+        const hold = app.pumpStems; app.pumpStems = () => {}; // nothing starts while the queue is checked
+        const ps = ids.map((id) => app.separateStems(id, { quality: 'hq', urgent: false }));
+        await wait(100);
+        const asked = [...app.stemOrder];
+        openStemQueue(app); await wait(80);
+        const rows = document.querySelectorAll('.sq-row.wait').length;
+        app.reorderStems([ids[2]]);
+        const next = app.stemOrder[0];
+        const sel = document.querySelector('.sq-head select'); sel.value = 'title'; sel.dispatchEvent(new Event('change'));
+        const titles = app.stemOrder.map((id) => lib.get(id).title);
+        app.removeStemJob(ids[1]);
+        const removed = await ps[1];
+        await window.rb.smokeShot('stem-queue');
+        app.pumpStems = hold;
+        app.removeStemJob(ids[0]); app.removeStemJob(ids[2]);
+        await Promise.all(ps); await wait(200);
+        document.querySelector('.overlay')?.remove(); app.stemQueueView = null;
+        step('stem queue: listed, sent first, sorted, removed', [...asked].sort().join() === [...ids].sort().join() && rows === 3 && next === ids[2] && titles.join('|') === [...titles].sort((a, b) => a.localeCompare(b)).join('|') && removed === null && !app.stemJobs.size && !app.stemOrder.length,
+          `rows ${rows} · next ${lib.get(next)?.title} · sorted ${titles.join(', ')} · removed ${removed}`);
+        // a running separation can be stopped
+        const hq = lib.all().find((x) => x.stems === 'hq');
+        const kept = hq ? await app.separateStems(hq.id, { quality: 'fast' }) : null;
+        const bare = lib.all().filter((x) => !x.stems).map((x) => x.id);
+        const run = app.separateStems(bare[0], { quality: 'fast' });
+        for (let i = 0; i < 200 && app.stemJobs.get(bare[0])?.state !== 'running'; i++) await wait(25);
+        app.removeStemJob(bare[0]);
+        const stopped = await run;
+        const after = await app.separateStems(bare[1] ?? bare[0], { quality: 'fast', urgent: true });
+        step('stem queue: a running separation stops, the engine goes on; HQ stems are not redone in FAST', stopped === null && after?.stems?.length === 4 && (!hq || (kept?.quality === 'hq' && !app.stemJobs.size)), `stopped ${stopped} · next one ${after?.stems?.length} stems · HQ kept ${kept?.quality}`);
+      }
+      const mt = app.deckViews[0].mtBtn;
+      const logos = [app.relightedBtn, app.remashedBtn].map((b) => b.querySelector('img.app-logo')?.getAttribute('src'));
+      step('MT button and the sister apps\' logos in the top bar', mt.textContent === 'MT' && logos.join() === 'assets/relighted.svg,assets/remashed.svg', `${mt.textContent} · ${logos.join(', ')}`);
+      localStorage.setItem('reboxed.settingsTab', 'stems');
+      const closed = app.openSettings(); await wait(300);
+      const tab = document.querySelector('.settings-tabs button.on, .settings-tabs [aria-selected=true]')?.dataset.tab ?? document.querySelector('.settings-head h3')?.textContent;
+      document.querySelector('.settings-close')?.click(); await closed;
+      const flx2 = app.plugins.all.find((p) => p.id === 'pioneer-ddj-flx2');
+      step('Preferences open on General; DDJ-FLX2 has the stems mod', /general/i.test(String(tab)) && flx2?.mods?.[0]?.id === 'stems' && !app.plugins.problem(flx2), `tab ${tab} · FLX2 mods ${flx2?.mods?.map((m) => m.id)}`);
+    }
     // ---- 1.18: Stems list, Preview column, played tracks, phrases by hand, transfer, setup, second output ----
     {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
