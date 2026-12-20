@@ -15,7 +15,7 @@ import { openClubUsb } from './club-usb.js';
 
 /**
  * Coming from another DJ software: the tools of the move, in the order they are used. Each opens
- * the same tool as the ⋯ menu (where they stay afterwards).
+ * the same tool as the Import/Export and Collection menus (where they stay afterwards).
  */
 function switchStep(app) {
   const tool = (n, name, text, where, run) => h('div.setup-tool', {},
@@ -23,19 +23,19 @@ function switchStep(app) {
     h('div.setup-tool-text', {}, h('b', {}, name), h('span', {}, text), h('small.dim', {}, where)),
     h('button.dbtn.small', { onclick: async () => { try { await run(); } catch (err) { toast(errText(err)); } } }, tx('Open')));
   return h('div.setup-tools', {},
-    tool(1, tx('Bring your library'), tx('Import the XML of your other DJ software (File ▸ Export Collection in xml format): tracks, playlists, cues, loops, grids and colours.'),
-      tx('Later: ⋯ ▸ Other DJ software ▸ Import a DJ library (XML)'), () => app.importXml()),
+    tool(1, tx('Bring your library'), tx('Its library is read straight on this computer: tracks, playlists, cues, loops, grids and colours. Coming from another program? Use XML import.'),
+      tx('Later: Import/Export button above the playlists'), async () => ((await window.rb.djlib.status()).found ? app.importDjLibrary() : app.importXml())),
     tool(2, tx('Find the missing covers'), tx('Tracks that came without a cover (a USB drive, rips…) get one from Deezer or Spotify; you check each one.'),
-      tx('Later: ⋯ ▸ Tags and names ▸ Find missing covers'), () => openFindCovers(app)),
+      tx('Later: Collection button ▸ Covers'), () => openFindCovers(app)),
     tool(3, tx('Clean up the duplicates'), tx('The same track twice (two folders, two formats): keep the best one, the other\'s cues and playlists move to it.'),
-      tx('Later: ⋯ ▸ Collection tools ▸ Find duplicates'), () => openDuplicates(app)),
+      tx('Later: Collection button ▸ Duplicates'), () => openDuplicates(app)),
     tool(4, tx('Music on a USB drive'), tx('Your files live on a drive: Reboxed finds them there, even when its letter changes.'),
-      tx('Later: ⋯ ▸ Collection tools ▸ Move my collection to a USB drive'), () => openRelink(app)),
+      tx('Later: Preferences, where the library is kept'), () => openRelink(app)),
     tool(5, tx('Keep both programs in sync'), tx('Write your Reboxed playlists, cues and colours back into your other DJ software (a copy of its library is put aside first).'),
-      tx('Later: ⋯ ▸ Other DJ software ▸ Write into my other DJ software'), () => openDjLibrary(app)),
+      tx('Later: Import/Export button above the playlists'), () => openDjLibrary(app)),
     tool(6, tx('Play in a club'), tx('Club players read drives made by your other DJ software: Reboxed sends it your playlists.'),
-      tx('Later: ⋯ ▸ Other DJ software ▸ Play in a club'), () => openClubUsb(app)),
-    help(tx('Nothing is required here.'), tx('Coming from nowhere? Skip this step: add your music with "+ Folder" at the end.')));
+      tx('Later: Import/Export button above the playlists'), () => openClubUsb(app)),
+    help(tx('Nothing is required here.'), tx('Coming from nowhere? Skip this step: add your music with the folder button at the end.')));
 }
 
 /** Your music: where downloads and the library go, download quality. */
@@ -110,7 +110,7 @@ const STEPS = [
       help(tx('Install them in one click.'), tx('yt-dlp downloads, ffmpeg converts to MP3 / FLAC and adds covers, deno is needed by YouTube for some videos.')),
       app.downloads.toolsPanel()) },
   { id: 'done', icon: 'check', name: tx('Ready'), sub: tx('Summary'), title: tx('You are ready'),
-    lead: tx('Add your music with "+ Folder" or "+ Files" (bottom left), or drop files on the window. Tracks are analysed as they arrive.'),
+    lead: tx('Add your music with the folder and file buttons (bottom left), or drop files on the window. Tracks are analysed as they arrive.'),
     build: async (app, go) => {
       const rows = await readiness(app);
       return h('div', {},

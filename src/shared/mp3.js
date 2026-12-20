@@ -1,34 +1,39 @@
 // MP3 encoding of interleaved 16-bit stereo PCM (stems are stored as MP3 to save space).
-// Encoder: lamejs (LGPL-3.0, pure JavaScript port of LAME).
-import { Mp3Encoder } from '@breezystack/lamejs';
+// Encoder: LAME compiled to WebAssembly (wasm-media-encoders, MIT; LAME is LGPL).
+import { createMp3Encoder } from 'wasm-media-encoders';
 
 /** Samples the decoder outputs before the first real sample (LAME: 576 + 529 decoder delay). */
 export const MP3_DELAY = 1105;
+const BLOCK = 1152 * 64;
 
-/**
- * @param {Int16Array} pcm interleaved stereo
- * @param {number} rate sample rate
- * @param {number} kbps constant bitrate
- * @returns {Uint8Array}
- */
-export function encodeMp3(pcm, rate, kbps = 256) {
-  const enc = new Mp3Encoder(2, rate, kbps);
-  const BLOCK = 1152 * 16;
-  const left = new Int16Array(BLOCK);
-  const right = new Int16Array(BLOCK);
+/** An encoder fed piece by piece: add() the PCM in order, then end() gives the whole file. */
+export async function mp3Stream(rate, kbps = 256) {
+  const enc = await createMp3Encoder();
+  enc.configure({ sampleRate: rate, channels: 2, bitrate: kbps });
+  const left = new Float32Array(BLOCK); const right = new Float32Array(BLOCK);
   const parts = [];
-  let size = 0;
-  const frames = pcm.length >> 1;
-  for (let i = 0; i < frames; i += BLOCK) {
-    const n = Math.min(BLOCK, frames - i);
-    for (let k = 0; k < n; k++) { left[k] = pcm[2 * (i + k)]; right[k] = pcm[2 * (i + k) + 1]; }
-    const out = enc.encodeBuffer(left.subarray(0, n), right.subarray(0, n));
-    if (out.length) { parts.push(new Uint8Array(out)); size += out.length; }
-  }
-  const end = enc.flush();
-  if (end.length) { parts.push(new Uint8Array(end)); size += end.length; }
-  const mp3 = new Uint8Array(size);
-  let o = 0;
-  for (const p of parts) { mp3.set(p, o); o += p.length; }
-  return mp3;
+  return {
+    /** @param {Int16Array} pcm interleaved stereo @param {number} from @param {number} to frames */
+    add(pcm, from, to) {
+      for (let i = from; i < to; i += BLOCK) {
+        const n = Math.min(BLOCK, to - i);
+        for (let k = 0; k < n; k++) { left[k] = pcm[2 * (i + k)] / 32768; right[k] = pcm[2 * (i + k) + 1] / 32768; }
+        parts.push(enc.encode([left.subarray(0, n), right.subarray(0, n)]).slice()); // its buffer is reused
+      }
+    },
+    end() {
+      parts.push(enc.finalize().slice());
+      const mp3 = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
+      let o = 0;
+      for (const p of parts) { mp3.set(p, o); o += p.length; }
+      return mp3;
+    },
+  };
+}
+
+/** @param {Int16Array} pcm interleaved stereo @param {number} kbps constant bitrate @returns {Promise<Uint8Array>} */
+export async function encodeMp3(pcm, rate, kbps = 256) {
+  const s = await mp3Stream(rate, kbps);
+  s.add(pcm, 0, pcm.length >> 1);
+  return s.end();
 }

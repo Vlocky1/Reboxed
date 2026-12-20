@@ -34,7 +34,7 @@ import { automixPrompt, parseAutomixPlan, mixToJson, mixFromJson, mixCoverage } 
 import { DrumSwap } from './audio/groove.js';
 import { BeatFxUnit, PAD_FX, BEAT_FX } from './audio/fx.js';
 import { encodeWav } from '../shared/wav.js';
-import { toBeatgrid, shiftGrid, doubleGrid, halveGrid, setDownbeatAt, constantGridAt, constantFromBeats, tapBpm, remapPhrases } from '../shared/beatgrid.js';
+import { Beatgrid, toBeatgrid, shiftGrid, doubleGrid, halveGrid, setDownbeatAt, constantGridAt, constantFromBeats, tapBpm, remapPhrases } from '../shared/beatgrid.js';
 import { createCues } from '../shared/autocues.js';
 import { transposeKey } from '../shared/keys.js';
 import { RELEASE_FX } from './audio/deck.js';
@@ -43,6 +43,8 @@ import { h, toast, fmtTime, contextMenu, closeMenu, modal, openWiki, promptText 
 import { icon } from './ui/icons.js';
 import { exportRekordboxXml, importRekordboxXml } from '../shared/rekordbox-xml.js';
 import { openRekordboxImport } from './ui/rekordbox-import.js';
+import { openRbxdImport } from './ui/rbxd.js';
+import { driveOf } from '../shared/rbxd.js';
 import { LyricsLink } from './ui/lyrics-link.js';
 import { DownloadCenter, platformOf } from './ui/downloads.js';
 import { openRelink } from './ui/relink.js';
@@ -986,16 +988,29 @@ class App {
     toast(tx`Playlist exported: ${path}`, 6000);
   }
 
-  async findMissing() {
-    const tracks = this.library.all();
-    let missing = 0;
-    for (const t of tracks) {
-      const exists = await window.rb.exists(t.path);
-      if (!exists) missing++;
-      if (!!t.missing !== !exists) this.library.update(t.id, { missing: !exists }, { silent: true });
-    }
-    this.browser.refreshRows();
-    toast(missing ? tx`${missing} missing file(s) (shown in red)` : tx('All files found'));
+  /** Rekordbox import: its library read straight on this computer, then the same tool as for an XML. */
+  async importDjLibrary() {
+    const status = toast(tx('Reading the library of your other DJ software…'), 600000);
+    let parsed;
+    try { parsed = await window.rb.djlib.read(); } catch (err) { toast(errText(err), 8000); return null; } finally { status.remove(); }
+    for (const t of parsed.tracks) { t.beatgrid = Beatgrid.fromMarkers(t.markers, t.duration)?.toJSON() ?? null; delete t.markers; }
+    return openRekordboxImport(this, null, parsed);
+  }
+
+  /** Marks the tracks whose file is gone (in red). One check at a time; the number of missing files. */
+  checkMissing() {
+    this.missingCheck ??= (async () => {
+      const tracks = this.library.all();
+      const ok = await window.rb.existsMany(tracks.map((t) => t.path));
+      let n = 0; let changed = false;
+      tracks.forEach((t, i) => {
+        if (!ok[i]) n++;
+        if (!!t.missing !== !ok[i] && this.library.get(t.id)?.path === t.path) { this.library.update(t.id, { missing: !ok[i] }, { silent: true }); changed = true; }
+      });
+      if (changed) { this.browser.refreshRows(); this.browser.updateAnalyze(); }
+      return n;
+    })().finally(() => { this.missingCheck = null; });
+    return this.missingCheck;
   }
 
   installFileDrop() {
@@ -1016,7 +1031,10 @@ class App {
       }
       const paths = [...e.dataTransfer.files].map((f) => window.rb.pathForFile(f)).filter(Boolean);
       const xml = paths.find((p) => p.toLowerCase().endsWith('.xml'));
-      if (xml) {
+      const rbxd = paths.find((p) => p.toLowerCase().endsWith('.rbxd'));
+      if (rbxd) {
+        openRbxdImport(this, { file: rbxd });
+      } else if (xml) {
         this.importXml(xml);
       } else {
         this.importPaths(paths);
@@ -1279,9 +1297,11 @@ class App {
     /** trackId -> {quality, state: 'queued'|'running', done, total, started} */
     this.stemJobs = new Map();
     const decksFor = (id) => this.engine.decks.filter((d) => d.track?.id === id);
-    window.rb.stems.on('stems:job', (id, quality, phase) => {
+    window.rb.stems.on('stems:job', (id, quality, phase, done, total) => {
       const job = this.stemJobs.get(id);
       if (job && phase === 'start') { job.state = 'running'; job.started = performance.now(); }
+      // every block is there (and playable): the stem files are being written
+      if (job && phase === 'saving') Object.assign(job, { state: 'running', saving: true, done, total });
       this.onStemsChange();
     });
     // Progressive results: each finished block goes straight into the decks holding the track.
@@ -1479,9 +1499,9 @@ class App {
     if (!jobs.length) return;
     const [id, j] = running ?? jobs[0];
     const pct = j.total > 1 ? Math.round((j.done / j.total) * 100) : 0;
-    const eta = j.started && j.done > 0 ? ((performance.now() - j.started) / j.done) * (j.total - j.done) / 1000 : null;
+    const eta = j.started && j.done > 0 && !j.saving ? ((performance.now() - j.started) / j.done) * (j.total - j.done) / 1000 : null;
     this.stemStatus.querySelector('.ss-text').textContent =
-      `${j.quality.toUpperCase()} ${running ? `${pct}%` : 'queued'} · ${this.library.get(id)?.title ?? ''}${eta && eta > 1 ? ` · ${Math.ceil(eta)} s` : ''}${jobs.length > 1 ? ` · +${jobs.length - 1}` : ''}`;
+      `${j.quality.toUpperCase()} ${j.saving ? `${tx('Saving')} ` : ''}${running ? `${pct}%` : 'queued'} · ${this.library.get(id)?.title ?? ''}${eta && eta > 1 ? ` · ${Math.ceil(eta)} s` : ''}${jobs.length > 1 ? ` · +${jobs.length - 1}` : ''}`;
     this.stemStatus.style.setProperty('--p', `${pct}%`);
   }
 
@@ -2777,6 +2797,8 @@ async function smoke(app) {
       for (let i = 0; i < 50 && !d3.loaded; i++) await new Promise((r) => setTimeout(r, 100));
       d3.seek(12);
       const t0 = performance.now();
+      const saved = [];
+      const offSaving = window.rb.stems.on('stems:job', (_id, _q, phase, done, total) => { if (phase === 'saving') saved.push(done / total); });
       const job = app.separateStems(id128, { deck: d3 });
       // Progressive: the first block lands at the play head well before the whole track is done.
       let firstAt = null;
@@ -2788,6 +2810,8 @@ async function smoke(app) {
       const firstRanges = JSON.stringify(d3.stemRanges.map(([a, b]) => [+(a / 44100).toFixed(1), +(b / 44100).toFixed(1)])) + ` pos=${d3.position().toFixed(2)} dur=${d3.duration?.toFixed(1)}`;
       const partial = d3.stemCoverage();
       const meta = await job;
+      offSaving();
+      step('stem files: saving has its own progress', saved.length > 2 && saved.at(-1) > 0.999 && saved.every((v, i) => !i || v >= saved[i - 1]), saved.map((v) => v.toFixed(2)).join(' '));
       step('stem separation (progressive)', firstAt !== null && atHead && meta?.stems?.length === 4 && meta.frames > 44100 * 23,
         `${q}: first block after ${firstAt?.toFixed(0)} ms (coverage ${(partial * 100).toFixed(0)}%), playhead covered=${atHead}, total ${(performance.now() - t0).toFixed(0)} ms on ${meta?.ep} ${firstRanges}`);
       for (let i = 0; i < 50 && !d3.stemsComplete; i++) await new Promise((r) => setTimeout(r, 100));
@@ -4413,33 +4437,77 @@ async function smoke(app) {
       step('phrases changed by hand are saved, and can be reset', !!edited && !d1.analysis.phrases.edited && d1.analysis.phrases.phrases.length === before.length,
         `edited ${edited} · after reset ${d1.analysis.phrases.phrases.length} phrase(s) (${before.length} before)`);
 
-      // Send two tracks to "a USB drive", then import them as the other computer would.
-      const { openTransferExport, openTransferImport } = await import('./ui/transfer.js');
-      lib.update(kicks[0].id, { myTags: ['peak', 'smoke'] });
-      const send = lib.createNode('playlist', 'To the other PC');
-      // One track with its stems (they go along), one without.
-      const withSt = lib.all().find((t) => t.stems && kicks.some((k) => k.id === t.id)) ?? kicks[0];
-      const sendTracks = [withSt, kicks.find((t) => t.id !== withSt.id && !t.stems) ?? kicks.find((t) => t.id !== withSt.id)];
-      lib.addToPlaylist(send.id, sendTracks.map((t) => t.id));
-      const clickPrimary = async () => { for (let i = 0; i < 40 && !document.querySelector('.transfer'); i++) await wait(25); document.querySelector('.dialog:has(.transfer) .dialog-buttons button.primary').click(); };
-      const exp = openTransferExport(app, [send.id], { dir: `${dir}\\usb` });
-      await clickPrimary();
-      const sent = await exp;
-      const imp = openTransferImport(app, { xmlPath: sent?.xmlPath, dest: `${dir}\\other-pc` });
-      await clickPrimary();
-      const rep = await imp;
-      const folder = lib.findNode(rep?.folderId)?.node;
-      const got = folder?.children?.[0]?.trackIds.map((id) => lib.get(id)) ?? [];
-      // Same computer here: the tracks are already in the collection, so they are updated (moved to
-      // the copies) instead of added; on another computer they are added.
-      const stemmed = got.find((t) => t.id === withSt.id);
-      const adopted = stemmed ? await window.rb.stems.meta(stemmed.id, stemmed.path) : null;
-      step('send to another Reboxed and import there: music copied, playlist, tags, cues and stems kept',
-        sent?.tracks === 2 && rep?.added + rep?.updated === 2 && got.length === 2 && got.every((t) => t.path.startsWith(`${dir}\\other-pc\\`)) && got.some((t) => t.myTags?.join() === 'peak,smoke')
-          && got.every((t) => t.beatgrid) && (!withSt.stems || (sent.withStems === 1 && rep.stems === 1 && !!stemmed?.stems && adopted?.track === stemmed.path)),
-        `sent ${sent?.tracks} (${sent?.withStems} with stems) · import ${JSON.stringify(rep)} · ${got.map((t) => `${t.title} ${t.path.split('\\').slice(-2).join('\\')} [${t.myTags}] stems=${t.stems ?? '-'}`).join(' | ')} · stems at ${adopted?.dir}`);
-      sendTracks.forEach((t) => lib.relink(t.id, t.path)); // back to the original files
-      lib.deleteNode(folder.id); lib.deleteNode(send.id);
+      // Export two tracks to a .rbxd on "a USB drive", forget them, then import as another computer would.
+      {
+        const { openRbxdExport, openRbxdImport } = await import('./ui/rbxd.js');
+        const withSt = lib.all().find((t) => t.stems && kicks.some((k) => k.id === t.id)) ?? kicks[0];
+        const other = kicks.find((t) => t.id !== withSt.id);
+        const send = lib.createNode('playlist', 'To the other PC');
+        lib.addToPlaylist(send.id, [withSt.id, other.id]);
+        lib.update(withSt.id, { title: 'Edited before export', myTags: ['peak', 'smoke'], rating: 5 });
+        const before = [withSt.id, other.id].map((id) => structuredClone(lib.get(id)));
+        const grids = await Promise.all(before.map((t) => window.rb.getAnalysis(t.id)));
+        const file = `${dir}\\usb\\smoke.rbxd`;
+        const same = driveOf(before[0].path) === driveOf(file);
+        const sent = await openRbxdExport(app, [send.id], { file });
+        const lists = JSON.stringify(lib.playlists);
+        lib.removeTracks([withSt.id, other.id]); lib.deleteNode(send.id);
+        for (const t of before) await window.rb.putAnalysis(t.id, { emptied: true });
+        const rep = await openRbxdImport(app, { file, auto: {} });
+        const got = before.map((t) => lib.get(t.id));
+        const back = await Promise.all(before.map((t) => window.rb.getAnalysis(t.id)));
+        const diff = before.flatMap((t, i) => Object.keys(t).filter((k) => k !== 'missing' && JSON.stringify(t[k]) !== JSON.stringify(got[i]?.[k])).map((k) => `${k}: ${JSON.stringify(t[k])?.slice(0, 60)} -> ${JSON.stringify(got[i]?.[k])?.slice(0, 60)}`));
+        const again = await openRbxdImport(app, { file, auto: {} });
+        step('Reboxed export / import (.rbxd): every field, analysis, playlist and stems back, nothing copied nor analysed again',
+          sent?.tracks === 2 && rep?.added === 2 && rep.toAnalyse === 0 && !diff.length && JSON.stringify(back) === JSON.stringify(grids) && (!same || sent.copied === 0)
+            && lib.findNode(send.id)?.node.trackIds.join() === [withSt.id, other.id].join() && (!withSt.stems || rep.stems === 1) && again?.added === 0 && again.updated === 2,
+          `${JSON.stringify(sent)} · ${JSON.stringify(rep)} · ${diff.join(' | ') || 'no field lost'}`);
+        // Stems of the other Reboxed: read where they are, not copied; music moved with the file is found
+        {
+          const root = `${dir}\\usb\\Their Stems`; const stem = other.path.split('\\').pop().replace(/\.[^.]+$/, '');
+          await window.rb.writeFile(`${root}\\${stem}\\reboxed-stems.json`, JSON.stringify({ track: other.path, quality: 'hq', format: 'mp3' }));
+          const there = await window.rb.copyInto(other.path, `${dir}\\usb\\moved\\Reboxed Music`);
+          const { stems: _s, ...plain } = before[1];
+          const f2 = `${dir}\\usb\\moved\\stems.rbxd`;
+          await window.rb.rbxd.write(f2, { format: 'rbxd', v: 1, created: new Date().toISOString(), file: 'Q:\\old\\stems.rbxd', all: false, playlists: [], histories: [], tagList: [],
+            tracks: [{ ...plain, id: 'from-the-other-pc', path: 'Q:\\old\\Reboxed Music\\' + there.split('\\').pop(), fileSize: 1 }], stems: { 'from-the-other-pc': { dir: `${root}\\${stem}`, quality: 'hq' } } });
+          const r2 = await openRbxdImport(app, { file: f2, auto: {} });
+          const t2 = lib.get('from-the-other-pc');
+          const where = t2 && await window.rb.stems.meta(t2.id, t2.path);
+          step('Reboxed import: music moved with the file is found, stems are used where they are', r2?.added === 1 && t2?.path === there && t2.stems === 'hq' && where?.dir === `${root}\\${stem}`,
+            `${t2?.path} · stems ${where?.dir}`);
+          lib.removeTracks(['from-the-other-pc']);
+        }
+        lib.deleteNode(send.id); lib.playlists = JSON.parse(lists).filter((n) => n.id !== send.id); lib.emit('playlists');
+
+        // Rekordbox import: the library of this computer read (from a copy), the import window shown, then cancelled
+        if ((await window.rb.djlib.status()).found) {
+          const n = lib.tracks.size; const done = app.importDjLibrary();
+          for (let i = 0; i < 600 && !document.querySelector('.rbi-stats') && !document.querySelector('.rbi-error'); i++) await wait(50);
+          const shown = document.querySelector('.rbi-stats')?.textContent ?? '';
+          const cancel = document.querySelector('.rbi-dialog .dialog-buttons button'); cancel?.click();
+          step('Rekordbox import: the library of this computer is read without an XML, nothing changes before Import', /\d/.test(shown) && await done === null && lib.tracks.size === n, shown);
+        }
+
+        // The menus of the collection bar, and the Analyze button beside the status
+        const bar = app.browser.el.querySelector('.tree-tools');
+        const open = async (name) => { bar.querySelector(`[data-tool="${name}"]`).click(); for (let i = 0; i < 80 && !document.querySelector('.menu.root'); i++) await wait(25); return [...document.querySelectorAll('.menu.root > li:not(.sep)')]; };
+        const io = (await open('transfer')).map((li) => ({ text: li.textContent, hint: li.title, logo: !!li.querySelector('img, svg') }));
+        document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        document.querySelector('.menu.root')?.remove();
+        lib.update(other.id, { path: `${other.path}.gone` }, { silent: true });
+        const col = (await open('manage')).map((li) => ({ text: li.textContent, hint: li.title, off: li.classList.contains('disabled') }));
+        document.querySelector('.menu.root')?.remove();
+        lib.update(other.id, { path: other.path }); await app.checkMissing();
+        const col2 = (await open('manage')).map((li) => li.classList.contains('disabled'));
+        document.querySelector('.menu.root')?.remove();
+        lib.update(other.id, { analyzed: false });
+        const on = !app.browser.analyzeBtn.disabled && app.browser.analyzeBtn.nextElementSibling === app.browser.status;
+        lib.update(other.id, { analyzed: true });
+        step('collection bar: Import/Export and Collection menus with logos and explanations, Analyze button',
+          io.length === 7 && io.every((x) => x.hint && x.logo) && col.length === 4 && col.every((x) => x.hint) && !col[2].off && col2[2] === lib.all().every((t) => !t.missing) && on,
+          `${io.map((x) => x.text).join(', ')} · ${col.map((x) => x.text).join(', ')} · missing greyed ${col2[2]} · analyze ${on}`);
+      }
 
       // Beatgrid buttons pinned on the deck bar (Set downbeat by default), the beatgrid menu's list,
       // and the load-while-playing switch of the deck menu.

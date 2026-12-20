@@ -123,6 +123,9 @@ export class StemService {
     return [join(root, name), join(root, `${name} [${safe(id).slice(0, 8)}]`)];
   }
 
+  /** In a stems folder of another Reboxed (used in place after a .rbxd import)? */
+  isShared(dir) { return (this.storage.cfg.stemsExtra ?? []).some((r) => dirname(dir).slice(2).toLowerCase() === r.replace(/[\\/]+$/, '').slice(2).toLowerCase()); }
+
   async readMeta(dir) {
     for (const file of META_FILES) {
       try { return { format: 'pcm', ...JSON.parse(await readFile(join(dir, file), 'utf8')), dir }; } catch { /* next */ }
@@ -144,6 +147,14 @@ export class StemService {
       dirs.push(join(this.storage.databaseDir, 'stems', name), join(this.storage.databaseDir, 'stems', `${name} [${safe(id).slice(0, 8)}]`));
     }
     dirs.push(this.dirFor(id, 'hq'), this.dirFor(id, 'fast'));
+    if (trackPath) {
+      // stems folders of another Reboxed, read where they are (.rbxd import); on a USB drive with
+      // another letter today: the drive the track is on
+      for (const root of this.storage.cfg.stemsExtra ?? []) {
+        const name = trackName(trackPath);
+        for (const r of new Set([root, /^[A-Za-z]:/.test(trackPath) ? trackPath.slice(0, 2) + root.slice(2) : root])) dirs.push(join(r, name), join(r, `${name} [${safe(id).slice(0, 8)}]`));
+      }
+    }
     for (const dir of [...new Set(dirs)]) {
       const m = await this.readMeta(dir);
       if (m && StemService.matches(m, trackPath)) return m;
@@ -178,7 +189,9 @@ export class StemService {
     if (target.toLowerCase() !== m.dir.toLowerCase()) {
       await mkdir(dirname(target), { recursive: true });
       await rm(target, { recursive: true, force: true });
-      try { await rename(m.dir, target); } catch {
+      // another Reboxed's folder: copied, never taken away from it
+      if (this.isShared(m.dir)) await cp(m.dir, target, { recursive: true });
+      else try { await rename(m.dir, target); } catch {
         await cp(m.dir, target, { recursive: true });
         await rm(m.dir, { recursive: true, force: true });
       }
@@ -358,6 +371,7 @@ export class StemService {
       this.send('stems:block', m.id, m.quality, m.start, m.length, m.pcm, m.env, m.done, m.total);
       return;
     }
+    if (m.type === 'saving') { this.send('stems:job', m.id, m.quality, 'saving', m.done, m.total); return; }
     this.current = null;
     this.busy = false;
     if (job.bench) job.resolve(m.type === 'done' ? { speed: m.speed } : { error: m.error });

@@ -4,11 +4,13 @@
 // database-encryption, pyrekordbox). Reboxed adds its tracks, cues and playlists the way that
 // software's own code does (rows, ids, update counters, masterPlaylists6.xml), after a full copy of
 // the database put aside, never while the software is running. Existing tracks are never changed.
-import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { basename, extname, join } from 'node:path';
-import { parseKey, toCamelot, toMusical } from '../shared/keys.js';
+import { normalizeKeyText, parseKey, toCamelot, toMusical } from '../shared/keys.js';
+import { HOT_CUE_CODES } from '../shared/cdj/anlz.js';
 
 const TRACK_COLORS = ['Pink', 'Red', 'Orange', 'Yellow', 'Green', 'Aqua', 'Blue', 'Purple'];
 const FILE_TYPES = { '.mp3': 1, '.mp4': 3, '.m4a': 4, '.aac': 4, '.flac': 5, '.wav': 11, '.aif': 12, '.aiff': 12 };
@@ -290,4 +292,84 @@ export async function sendToLibrary({ appData, Database, running, tracks, playli
   db.close();
   if (result.xml != null) await writeFile(paths.xml, result.xml);
   return { ...result.stats, backup: basename(backup) };
+}
+
+// ---- reading it (import into Reboxed) ------------------------------------------------------------
+
+/** Beat grid markers of an analysis file (.DAT, big-endian "PQTZ" section): one per tempo change. */
+export function gridMarkers(buf) {
+  if (buf.length < 28 || buf.toString('latin1', 0, 4) !== 'PMAI') return [];
+  for (let pos = buf.readUInt32BE(4); pos + 12 <= buf.length;) {
+    const tag = buf.toString('latin1', pos, pos + 4); const head = buf.readUInt32BE(pos + 4); const len = buf.readUInt32BE(pos + 8);
+    if (len < 12) return [];
+    if (tag === 'PQTZ') {
+      const out = [];
+      for (let p = pos + head; p + 8 <= Math.min(pos + len, buf.length); p += 8) {
+        const bpm = buf.readUInt16BE(p + 2) / 100;
+        if (bpm > 0 && out.at(-1)?.bpm !== bpm) out.push({ start: buf.readUInt32BE(p + 4) / 1000, bpm, beat: buf.readUInt16BE(p) || 1 });
+      }
+      return out;
+    }
+    pos += len;
+  }
+  return [];
+}
+
+const cueColour = (index) => {
+  const rgb = index > 0 ? HOT_CUE_CODES.find(([code]) => code === index)?.[1] ?? HOT_CUE_CODES.reduce((a, b) => (Math.abs(b[0] - index) < Math.abs(a[0] - index) ? b : a))[1] : null;
+  return rgb ? `#${rgb.map((x) => x.toString(16).padStart(2, '0')).join('')}` : undefined;
+};
+
+/**
+ * The library as Reboxed's import tool reads it (same shape as importRekordboxXml). Streaming tracks
+ * (no file) are left out. grid(AnalysisDataPath): markers of that track.
+ */
+export function readFromLibrary(db, { grid = () => [] } = {}) {
+  const name = (t, f = 'Name') => new Map(db.prepare(`select ID, ${f} v from ${t}`).all().map((r) => [r.ID, r.v ?? '']));
+  const artists = name('djmdArtist'); const albums = name('djmdAlbum'); const genres = name('djmdGenre');
+  const labels = name('djmdLabel'); const keys = name('djmdKey', 'ScaleName');
+  const group = (rows, key) => { const m = new Map(); for (const r of rows) (m.get(r[key]) ?? m.set(r[key], []).get(r[key])).push(r); return m; };
+  const cues = group(db.prepare('select ContentID, InMsec, OutMsec, Kind, ColorTableIndex, Comment from djmdCue where coalesce(rb_local_deleted, 0) = 0 order by Kind, InMsec').all(), 'ContentID');
+  const tags = group(db.prepare('select s.ContentID, t.Name from djmdSongMyTag s join djmdMyTag t on t.ID = s.MyTagID where coalesce(s.rb_local_deleted, 0) = 0').all(), 'ContentID');
+  const paths = new Map(); const tracks = []; let streaming = 0;
+  for (const c of db.prepare('select * from djmdContent where coalesce(rb_local_deleted, 0) = 0').all()) {
+    if (!/^[A-Za-z]:\//.test(c.FolderPath ?? '')) { streaming++; continue; }
+    const path = c.FolderPath.replace(/\//g, '\\');
+    paths.set(c.ID, path);
+    tracks.push({
+      path, title: c.Title ?? '', artist: artists.get(c.ArtistID) ?? '', album: albums.get(c.AlbumID) ?? '', genre: genres.get(c.GenreID) ?? '',
+      label: labels.get(c.LabelID) ?? '', remixer: artists.get(c.RemixerID) ?? '', composer: artists.get(c.ComposerID) ?? '', originalArtist: artists.get(c.OrgArtistID) ?? '',
+      mixName: c.Subtitle ?? '', comments: c.Commnt ?? '', key: normalizeKeyText(keys.get(c.KeyID)), bpm: (c.BPM ?? 0) / 100, duration: c.Length ?? 0,
+      trackNumber: c.TrackNo ?? 0, discNumber: c.DiscNo ?? 0, year: c.ReleaseYear ?? 0, bitrate: c.BitRate ?? 0, sampleRate: c.SampleRate ?? 0, fileSize: c.FileSize ?? 0,
+      rating: c.Rating ?? 0, color: TRACK_COLORS[Number(c.ColorID) - 1] ?? '', playCount: c.DJPlayCount ?? 0, dateAdded: String(c.StockDate || c.DateCreated || '').slice(0, 10),
+      ...(tags.has(c.ID) ? { myTags: tags.get(c.ID).map((t) => t.Name) } : {}),
+      source: 'rekordbox', xmlId: c.ID, markers: c.AnalysisDataPath ? grid(c.AnalysisDataPath) : [],
+      cues: (cues.get(c.ID) ?? []).filter((q) => q.Kind === 0 || HOT_KIND.includes(q.Kind)).map((q) => ({
+        kind: q.Kind ? 'hot' : 'memory', slot: q.Kind ? HOT_KIND.indexOf(q.Kind) : undefined, start: q.InMsec / 1000,
+        end: q.OutMsec > q.InMsec ? q.OutMsec / 1000 : undefined, name: q.Comment ?? '', color: q.Kind ? cueColour(q.ColorTableIndex) : undefined,
+      })),
+    });
+  }
+  const songs = group(db.prepare('select PlaylistID, ContentID from djmdSongPlaylist where coalesce(rb_local_deleted, 0) = 0 order by TrackNo').all(), 'PlaylistID');
+  const nodes = group(db.prepare('select ID, Name, Attribute, ParentID from djmdPlaylist where coalesce(rb_local_deleted, 0) = 0 order by Seq').all(), 'ParentID');
+  // its intelligent playlists keep their rules there: they are not read
+  const tree = (parent, depth = 0) => (depth > 30 ? [] : (nodes.get(parent) ?? []).filter((n) => n.Attribute === 0 || n.Attribute === 1).map((n) => (n.Attribute === 1
+    ? { type: 'folder', name: n.Name ?? '', children: tree(n.ID, depth + 1) }
+    : { type: 'playlist', name: n.Name ?? '', paths: (songs.get(n.ID) ?? []).map((s) => paths.get(s.ContentID)).filter(Boolean) })));
+  return { tracks, playlists: tree('root'), product: 'rekordbox', streaming };
+}
+
+/** Read the library of this computer, from a copy: the original is never opened (it may be in use). */
+export async function readLibrary({ appData, Database, key }) {
+  const paths = libraryPaths(appData);
+  if (!existsSync(paths.db)) throw new Error('Your other DJ software\'s library was not found on this computer');
+  const tmp = await mkdtemp(join(tmpdir(), 'reboxed-read-'));
+  try {
+    for (const f of ['master.db', 'master.db-wal']) if (existsSync(join(paths.dir, f))) await copyFile(join(paths.dir, f), join(tmp, f));
+    const db = openLibrary(Database, join(tmp, 'master.db'), { key });
+    try {
+      const share = db.prepare("select str_1 from agentRegistry where registry_id = 'SyncAnalysisDataRootPath'").get()?.str_1 || join(paths.dir, 'share');
+      return readFromLibrary(db, { grid: (p) => { try { return gridMarkers(readFileSync(join(share, ...p.split('/').filter((x) => x && x !== '..')))); } catch { return []; } } });
+    } finally { db.close(); }
+  } finally { await rm(tmp, { recursive: true, force: true }).catch(() => {}); }
 }

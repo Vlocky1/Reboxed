@@ -103,9 +103,17 @@ const api = {
   },
   djlib: {
     status: () => ipcRenderer.invoke('djlib:status'),
+    read: () => ipcRenderer.invoke('djlib:read'),
+    icon: () => ipcRenderer.invoke('djlib:icon'),
     send: (job) => ipcRenderer.invoke('djlib:send', job),
     restore: (name) => ipcRenderer.invoke('djlib:restore', name),
     deleteBackup: (name) => ipcRenderer.invoke('djlib:deleteBackup', name),
+  },
+  rbxd: {
+    write: (file, manifest) => ipcRenderer.invoke('rbxd:write', file, manifest),
+    read: (file) => ipcRenderer.invoke('rbxd:read', file),
+    unpack: (file, ids) => ipcRenderer.invoke('rbxd:unpack', file, ids),
+    onProgress: (cb) => { const l = (_e, d, n) => cb(d, n); ipcRenderer.on('rbxd:progress', l); return () => ipcRenderer.off('rbxd:progress', l); },
   },
   cdj: {
     drives: () => ipcRenderer.invoke('cdj:drives'),
@@ -187,6 +195,8 @@ const api = {
     download: (quality) => ipcRenderer.invoke('stems:download', quality),
     meta: (id, trackPath) => ipcRenderer.invoke('stems:meta', id, trackPath),
     exportTo: (id, trackPath, dest) => ipcRenderer.invoke('stems:exportTo', id, trackPath, dest),
+    whereMany: (list) => ipcRenderer.invoke('stems:whereMany', list),
+    useFolder: (root) => ipcRenderer.invoke('stems:useFolder', root),
     adopt: (id, trackPath, src) => ipcRenderer.invoke('stems:adopt', id, trackPath, src),
     separate: (id, left, right, opts) => ipcRenderer.invoke('stems:separate', id, left, right, opts),
     remove: (id, trackPath) => ipcRenderer.invoke('stems:delete', id, trackPath),
