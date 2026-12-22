@@ -5083,7 +5083,7 @@ async function smoke(app) {
         const again = await openRbxdImport(app, { file, auto: {} });
         step('Reboxed export / import (.rbxd): every field, analysis, playlist and stems back, nothing copied nor analysed again',
           sent?.tracks === 2 && rep?.added === 2 && rep.toAnalyse === 0 && !diff.length && JSON.stringify(back) === JSON.stringify(grids) && (!same || sent.copied === 0)
-            && lib.findNode(send.id)?.node.trackIds.join() === [withSt.id, other.id].join() && (!withSt.stems || rep.stems === 1) && again?.added === 0 && again.updated === 2,
+            && lib.findNode(send.id)?.node.trackIds.join() === [withSt.id, other.id].join() && rep.stems === before.filter((t) => t.stems).length && again?.added === 0 && again.updated === 2,
           `${JSON.stringify(sent)} · ${JSON.stringify(rep)} · ${diff.join(' | ') || 'no field lost'}`);
         // Stems of the other Reboxed: read where they are, not copied; music moved with the file is found
         {
