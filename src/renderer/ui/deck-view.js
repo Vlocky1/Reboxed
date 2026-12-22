@@ -1,5 +1,5 @@
 import { tx } from '../../shared/i18n.js';
-import { h, fmtTime, fader, knob, contextMenu, promptText, toast } from './dom.js';
+import { h, put, fmtTime, fader, knob, contextMenu, promptText, toast } from './dom.js';
 import { Overview } from './waveform.js';
 import { TEMPO_RANGES, BEAT_LOOP_SIZES, BEAT_JUMP_SIZES } from '../audio/deck.js';
 import { PAD_FX } from '../audio/fx.js';
@@ -124,11 +124,11 @@ export class DeckView {
     // MASTER / BEAT SYNC / KEY SYNC), time + overview, then [jog, CUE/PLAY] [pads] [tempo slider].
     this.art = h('div.deck-art');
     this.playBtn.innerHTML = '';
-    this.playBtn.append(icon('playpause'));
-    this.keyBox = h('button.deck-keybox', { title: tx('Key: click to shift it (semitones) or sync it'), onclick: () => this.keyPanel() }, h('div.deck-label', {}, 'KEY'), this.keyEl);
+    this.playBtn.append(icon('playpause'), this.playRing = h('i.play-ring'));
+    this.keyBox = h('button.deck-keybox', { title: tx('Key: click to shift it (semitones) or sync it'), onclick: () => this.keyPanel() }, this.keyLight = h('i.beat-light'), h('div.deck-label', {}, 'KEY'), this.keyEl);
     this.el = h(`section.deck.deck${d.index + 1}`, { dataset: { deck: d.index } },
       h('div.deck-head', {},
-        h('div.deck-num', {}, String(d.index + 1)),
+        this.numEl = h('div.deck-num', {}, String(d.index + 1), this.numLight = h('i.beat-light')),
         this.art,
         h('div.deck-info', {}, this.title, this.artist),
         this.keyBox,
@@ -156,7 +156,8 @@ export class DeckView {
               btn('◀', 'small', () => d.beatJump(-d.beatJumpSize), tx('Beat jump back')),
               h('button.dbtn.jump-label', { title: tx('Beat jump size (click to change)'), onclick: () => { d.beatJumpSize = BEAT_JUMP_SIZES[(BEAT_JUMP_SIZES.indexOf(d.beatJumpSize) + 1) % BEAT_JUMP_SIZES.length]; this.refresh(); } }, 'JUMP ', this.jumpSize),
               btn('▶', 'small', () => d.beatJump(d.beatJumpSize), tx('Beat jump forward'))))),
-        h('div.deck-tempo-col', {}, this.mtBtn, this.rangeBtn, this.tempoEl, this.tempoFader, btn('RESET', 'small', () => { d.setTempoPct(0); }, tx('Tempo reset')))));
+        h('div.deck-tempo-col', {}, this.mtBtn, this.rangeBtn, this.tempoEl, this.tempoFader, btn('RESET', 'small', () => { d.setTempoPct(0); }, tx('Tempo reset')))),
+      this.glow = h('i.deck-glow'));
 
     // Drop tracks onto the deck
     this.el.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('application/x-rb-tracks')) { e.preventDefault(); this.el.classList.add('drop'); } });
@@ -640,22 +641,31 @@ export class DeckView {
   /** Per-frame updates (times, overview). */
   frame(style) {
     const d = this.deck;
-    const pos = d.position();
-    this.timeEl.textContent = pos < 0 ? `-${fmtTime(-pos, true)}` : fmtTime(pos, true);
+    const pos = d.shownPosition();
+    put(this.timeEl, pos < 0 ? `-${fmtTime(-pos, true)}` : fmtTime(pos, true));
     const bb = d.loaded ? d.barBeat(pos) : null;
     const bbText = bb ? `${bb.bar}.${bb.beat}` : '';
-    if (this.barsEl.textContent !== bbText) { this.barsEl.textContent = bbText; this.barsEl.classList.toggle('before', !!bb && bb.bar < 0); }
-    this.remainEl.textContent = `-${fmtTime(Math.max(0, d.duration - pos), true)}`;
+    if (this.barsEl.shownText !== bbText) { put(this.barsEl, bbText); this.barsEl.classList.toggle('before', !!bb && bb.bar < 0); }
+    put(this.remainEl, `-${fmtTime(Math.max(0, d.duration - pos), true)}`);
     this.overview.draw(style);
     this.jog.draw();
     if (d.playing !== this.playBtn.classList.contains('on')) this.refresh();
     // Blink CUE while paused at a point other than cue (CDJ convention)
-    this.cueBtn.classList.toggle('blink', d.loaded && !d.playing && Math.abs(pos - d.cuePoint) > 0.01);
-    // the deck breathes on the beat of its track (only with animations): --beat 0..1, stronger on bars
-    if (document.body.classList.contains('anim')) {
-      const { pulse, bar } = d.playing ? beatPulse(d.bg, pos) : { pulse: 0, bar: false };
-      const v = Math.round(pulse * (bar ? 1 : 0.6) * 20) / 20;
-      if (v !== this.beatV) { this.beatV = v; this.el.style.setProperty('--beat', v); }
-    } else if (this.beatV) { this.beatV = 0; this.el.style.setProperty('--beat', 0); }
+    const blink = d.loaded && !d.playing && Math.abs(pos - d.cuePoint) > 0.01;
+    if (blink !== this.cueBlink) { this.cueBlink = blink; this.cueBtn.classList.toggle('blink', blink); }
+    // the deck breathes on the beat of its track (only with animations): 0..1, stronger on bars
+    const { pulse, bar } = d.playing && document.body.classList.contains('anim') ? beatPulse(d.bg, pos) : { pulse: 0, bar: false };
+    const v = Math.round(pulse * (bar ? 1 : 0.6) * 30) / 30;
+    if (v !== this.beatV) { this.beatV = v; this.breathe(v); }
+  }
+
+  /**
+   * The lights of the beat. Each one is a layer of its own that only fades or grows: the graphics
+   * card does it alone, nothing of the deck is styled, laid out or painted again.
+   */
+  breathe(v) {
+    for (const el of [this.numLight, this.keyLight, this.glow, this.playRing]) el.style.opacity = v;
+    this.numEl.style.transform = v ? `scale(${1 + v * 0.1})` : '';
+    this.playRing.style.transform = `scale(${1 + v * 0.08})`;
   }
 }

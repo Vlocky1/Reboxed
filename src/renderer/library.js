@@ -8,19 +8,23 @@ import { selectPlaylists, playlistPaths, remapPath, trackPatch } from '../shared
 import { pickedPatch } from '../shared/merge-fields.js';
 import { fromTheirClock, onTheirClock } from '../shared/mp3-lead.js';
 import { countPlaylists, mergeNodes, remapNodes } from '../shared/rbxd.js';
+import { DEFAULT_TARGET } from '../shared/normalize.js';
 
 export const DEFAULT_SETTINGS = {
   keyNotation: 'camelot',      // 'camelot' | 'musical'
-  bpmRange: [78, 155],
+  bpmRange: null,              // tempos to count in [min, max]; null: as heard
   autoAnalyze: true,
   lowMemory: 'auto',           // decks keep tracks in 16 bits: 'auto' (8 GB of RAM or less) | 'on' | 'off'
   waveformColor: '3band',      // '3band' | 'rgb' | 'blue'
   defaultTempoRange: 10,
   crossfaderCurve: 'smooth',
   faderCurve: 'linear',
-  autoGain: true,
+  normalize: 'lufs',           // volume of each track on its deck: 'off' | 'peak' | 'rms' | 'lufs' (shared/normalize.js)
+  normalizeTarget: DEFAULT_TARGET, // LUFS
+  normalizeSafe: true,         // a quiet track is never turned up past its peaks
   masterDevice: '',
   phonesDevice: '',
+  soundBuffer: 'short',        // 'short' | 'medium' | 'long': see shared/recovery.js
   masterCopyDevice: '',        // the master also on this device ('default' = the computer's own output), e.g. with a controller
   theme: 'dark', themeAccent: null, uiScale: 1, topbarLabels: 'full',
   columns: ['color', 'artwork', 'title', 'artist', 'album', 'genre', 'bpm', 'key', 'preview', 'duration', 'stems', 'rating', 'dateAdded'],
@@ -42,6 +46,7 @@ export const DEFAULT_SETTINGS = {
   stemsBench: null,            // {fast: {cpu, webgpu, dml}, hq: {...}, date}: x real time, or 'crash'
   stemsQuality: 'auto',        // 'fast' (Spleeter) | 'hq' (HT-Demucs) | 'auto' (FAST now, HQ upgrade in background)
   stemsOnLoad: false,          // separate stems as soon as a track is loaded
+  stemsWaitDecks: false,       // the stems of the whole list wait while a deck plays (stemsBatch: the run under way)
   stemWaveform: 'muted',       // stem-coloured waveform: 'off' | 'muted' (while a part is muted) | 'always'
   outputLayout: 'stereo',      // 'stereo' | 'quad' (controller sound card: master 1/2, phones 3/4)
   controllerAudioAuto: true,   // use a recognised controller's sound card automatically
@@ -72,6 +77,11 @@ export class Library extends EventTarget {
     this.histories = data.histories ?? [];
     this.tagList = data.tagList ?? [];
     this.settings = { ...DEFAULT_SETTINGS, ...(data.settings ?? {}) };
+    // "Auto gain" off (until 1.58) is normalisation off
+    if (data.settings?.autoGain === false && data.settings.normalize === undefined) this.settings.normalize = 'off';
+    delete this.settings.autoGain;
+    // 78-155 was there from the start until 1.58: never chosen, it becomes automatic
+    if (String(data.settings?.bpmRange) === '78,155' && !data.settings.rangeChosen) this.settings.bpmRange = null;
     // M4A was the default until 1.18: a format never picked by hand becomes MP3 320.
     const dl = this.settings.downloads;
     if (dl?.format === 'm4a' && !dl.formatChosen) this.settings.downloads = { ...dl, format: 'mp3' };
@@ -84,6 +94,9 @@ export class Library extends EventTarget {
     }
     this.byPath = new Map([...this.tracks.values()].map((t) => [pathKey(t.path), t.id]));
     this.saveTimer = null;
+    this.savedAt = -Infinity;
+    this.sent = new Map(this.tracks); // the tracks as the file has them (a change always makes a new object)
+    this.closed = false;
   }
 
   static async load() {
@@ -95,16 +108,36 @@ export class Library extends EventTarget {
     this.scheduleSave();
   }
 
+  /** Shortly after a change; when they keep coming (analysis, stems), every few seconds. */
   scheduleSave() {
+    if (this.closed) return;
+    const now = performance.now();
+    this.changedAt ??= now;
+    const at = Math.min(Math.max(now + 400, this.savedAt + 3000), this.changedAt + 4000);
     clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => this.saveNow(), 400);
+    this.saveTimer = setTimeout(() => this.saveNow().catch((err) => console.warn('save', err)), Math.max(0, at - now));
   }
 
-  async saveNow() {
+  /** Only the tracks that changed go to the file, unless `whole` (when Reboxed closes). */
+  async saveNow({ whole = false } = {}) {
     clearTimeout(this.saveTimer);
-    await window.rb.saveLibrary({
-      tracks: [...this.tracks.values()], playlists: this.playlists, histories: this.histories, tagList: this.tagList, settings: this.settings,
-    });
+    if (this.closed) return;
+    this.savedAt = performance.now(); this.changedAt = null;
+    const rest = { playlists: this.playlists, histories: this.histories, tagList: this.tagList, settings: this.settings };
+    const known = this.sent; const now = new Map(this.tracks);
+    this.sent = now;
+    try {
+      if (known && !whole) {
+        const tracks = []; const gone = [];
+        for (const [id, t] of now) if (known.get(id) !== t) tracks.push(t);
+        for (const id of known.keys()) if (!now.has(id)) gone.push(id);
+        if (await window.rb.saveLibraryChanges({ ...rest, tracks, gone, count: now.size })) return;
+      }
+      await window.rb.saveLibrary({ ...rest, tracks: [...now.values()] });
+    } catch (err) {
+      this.sent = null; // not sure what the file holds: the next save is whole
+      throw err;
+    }
   }
 
   // ---- tracks --------------------------------------------------------------------------------

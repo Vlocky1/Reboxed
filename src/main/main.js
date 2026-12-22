@@ -1,6 +1,6 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, protocol, safeStorage, session, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, net, powerMonitor, protocol, safeStorage, session, shell } from 'electron';
 import http from 'node:http';
-import { readSets as readRemashedSets } from './remashed.js';
+import { readMashups, readSets as readRemashedSets } from './remashed.js';
 import { LiveServer } from './live.js';
 import { RpcServer } from './rpc.js';
 import { spawn } from 'node:child_process';
@@ -8,10 +8,9 @@ import { perfSample } from './perf.js';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { basename, dirname, extname, join, normalize, sep } from 'node:path';
-import { access, copyFile, mkdir, open, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { wavHeader } from '../shared/wav.js';
 import { tmpdir } from 'node:os';
 import { LibraryStore } from './library-store.js';
 import { scanPaths, readTags, findFiles, listAudio, AUDIO_EXTENSIONS } from './scanner.js';
@@ -22,6 +21,7 @@ import { GenreSources } from './genres.js';
 import { NvidiaEngine } from './nvidia-engine.js';
 import { ToolInstaller, TOOLS } from './tools.js';
 import { clocksOf, leadsOf, onTheirClocks } from './mp3-leads.js';
+import { gridOwner } from '../shared/analyse-again.js';
 import { exportToDrive, listDrives, listBackups, undoExport, otherSoftwareRunning, beatsOf, cuesOf, waveformOf } from './cdj-export.js';
 import { buildAnlz } from '../shared/cdj/anlz.js';
 import { PluginStore } from './plugins.js';
@@ -39,6 +39,8 @@ import { readRbxd, unpackRbxd, writeRbxd } from './rbxd.js';
 import { PRODUCT } from '../shared/product.js';
 import { constants as osConstants, getPriority, hostname, setPriority, totalmem } from 'node:os';
 import { guardIpc, hardenContents, hardenSession } from './security.js';
+import { Recovery } from './recovery.js';
+import { Recordings } from './recordings.js';
 
 // Security: only Reboxed's own pages (app://rb) reach the main process, run in a window or get
 // permissions. Set up before any IPC handler is registered.
@@ -52,6 +54,13 @@ const srcRoot = normalize(join(here, '..'));
 // throw-away app folder as the smoke test.
 const shotsDir = process.argv.find((a) => a.startsWith('--shots='))?.slice(8) ?? null;
 const smoke = process.argv.includes('--smoke') || !!shotsDir;
+// REBOXED_QUIET=1 (self-test only): no window at all, no graphics card, lowest priority. The test can run
+// while the computer is used for something else; what it measures in time says nothing then.
+const quiet = smoke && process.env.REBOXED_QUIET === '1';
+if (quiet) {
+  app.disableHardwareAcceleration();
+  try { setPriority(osConstants.priority.PRIORITY_LOW); } catch { /* not allowed */ }
+}
 
 // App folder %APPDATA%/Reboxed (machine-local: location.json, stem models, caches). Versions before
 // 1.2 used %APPDATA%/rbclone: it is moved here once. The smoke test runs in a temporary folder.
@@ -62,6 +71,14 @@ if (!smoke && !(!app.isPackaged && process.argv.some((a) => a.startsWith('--data
 const devDataDir = !app.isPackaged ? process.argv.find((a) => a.startsWith('--data-dir='))?.slice(11) || null : null;
 const appDir = smokeDir ?? devDataDir ?? join(app.getPath('appData'), 'Reboxed');
 app.setPath('userData', appDir);
+// What gave way, and what was playing then (a page that dies is opened again and takes over).
+const recovery = new Recovery({ file: join(appDir, 'reboxed.log') });
+let opened = false; // the window was shown: from then on a fault here is written down, it does not stop the music
+process.on('uncaughtException', (err) => {
+  console.error(err);
+  recovery.log(`main: ${err?.stack ?? err}`);
+  if (!opened && !smoke) { dialog.showErrorBox('Reboxed', String(err?.message ?? err)); app.exit(1); }
+});
 if (process.platform === 'win32') app.setAppUserModelId('com.reboxed.app');
 
 // The decks' audio thread at real-time priority: decoding, analysis and stems then wait for it,
@@ -221,6 +238,8 @@ async function saveArtwork(data) {
   await writeFile(file, img.resize({ width: 96, quality: 'good' }).toJPEG(82));
   return file;
 }
+
+const recordings = new Recordings(() => join(smoke ? store.dir : app.getPath('music'), 'Reboxed Recordings'));
 
 function registerIpc(win) {
   stems = new StemService(appDir, storage, (ch, ...args) => { if (!win.isDestroyed()) win.webContents.send(ch, ...args); });
@@ -528,7 +547,11 @@ function registerIpc(win) {
   ipcMain.handle('stems:meta', (_e, id, trackPath) => stems.meta(id, trackPath));
   ipcMain.handle('stems:exportTo', (_e, id, trackPath, dest) => stems.exportTo(id, trackPath, dest));
   ipcMain.handle('stems:adopt', (_e, id, trackPath, src) => stems.adopt(id, trackPath, src));
-  ipcMain.handle('stems:separate', (_e, id, left, right, opts) => stems.separate(id, left, right, opts));
+  ipcMain.handle('stems:feed', (_e, id, length, at, left, right) => stems.feed(id, length, at, left, right));
+  ipcMain.handle('stems:separate', (_e, id, opts) => stems.separate(id, opts));
+  ipcMain.handle('stems:listen', (_e, id, wanted) => stems.listen(String(id), !!wanted));
+  ipcMain.handle('stems:space', (_e, trackPath) => stems.space(trackPath));
+  ipcMain.handle('stems:hush', (_e, on) => stems.hush(!!on));
   ipcMain.handle('stems:cancel', (_e, id) => stems.cancel(String(id)));
   ipcMain.handle('stems:delete', (_e, id, trackPath) => stems.remove(id, trackPath));
   ipcMain.handle('stems:deleteAll', () => stems.removeAll());
@@ -554,11 +577,21 @@ function registerIpc(win) {
 
   ipcMain.handle('library:load', () => store.load());
   ipcMain.handle('library:save', (_e, data) => store.save(data));
+  ipcMain.handle('library:saveChanges', (_e, changes) => store.saveChanges(changes));
   ipcMain.handle('analysis:get', (_e, id) => store.getAnalysis(id));
   ipcMain.handle('analysis:put', (_e, id, data) => store.putAnalysis(id, data));
   // the clock of the other DJ software against the sound of each file (shared/mp3-lead.js)
   ipcMain.handle('tracks:leads', (_e, paths) => leadsOf(paths));
   ipcMain.handle('tracks:clocks', async (_e, tracks) => { await store.keepCopy('before-grid-shift'); return clocksOf(tracks, (id) => store.getAnalysis(id)); });
+  // Whose grid does each track have (shared/analyse-again.js)? Only what the answer needs is kept of each analysis.
+  ipcMain.handle('tracks:owners', async (_e, tracks) => {
+    const out = new Array(tracks.length); let next = 0; // a few files at a time: a whole collection takes seconds one by one
+    await Promise.all(Array.from({ length: 12 }, async () => {
+      while (next < tracks.length) { const i = next++; const t = tracks[i]; out[i] = { id: t.id, owner: gridOwner(t, t.beatgrid && !t.gridLocked ? await store.getAnalysis(t.id).catch(() => null) : null) }; }
+    }));
+    return out;
+  });
+  ipcMain.handle('library:keepCopy', (_e, name) => { if (/^[a-z0-9-]{1,40}$/.test(String(name))) return store.keepCopy(name); throw new Error('bad name'); });
 
   ipcMain.handle('dialog:openFolder', async () => {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'multiSelections'] });
@@ -628,15 +661,17 @@ function registerIpc(win) {
     spawn(exe, [], { detached: true, stdio: 'ignore' }).unref();
     return true;
   });
-  // Remashed (extension): open it, and read the sets it prepared (<database>/remashed/*.json)
+  // Remashed (extension): open it, read the mashups it exported and the sets of its older versions
   ipcMain.handle('remashed:find', () => findRemashed());
-  ipcMain.handle('remashed:open', async () => {
+  ipcMain.handle('remashed:open', async (_e, project = null) => {
     const exe = await findRemashed();
     if (!exe) return false;
-    spawn(exe, [], { detached: true, stdio: 'ignore' }).unref();
+    const file = typeof project === 'string' && /\.rmshd$/i.test(project) && existsSync(project) ? [project] : [];
+    spawn(exe, file, { detached: true, stdio: 'ignore' }).unref();
     return true;
   });
   ipcMain.handle('remashed:sets', () => readRemashedSets(join(storage.databaseDir, 'remashed')));
+  ipcMain.handle('remashed:mashups', () => readMashups(join(storage.databaseDir, 'remashed', 'mashups')));
   // your own AI agent (MCP) instead of Gemini: a local door for the bundled MCP server
   ipcMain.on('agent:reply', (_e, { id, result, error }) => {
     const p = agentPending.get(id); if (!p) return;
@@ -661,33 +696,12 @@ function registerIpc(win) {
   ipcMain.handle('app:paths', () => ({ userData: store.dir, appDir, music: smoke ? store.dir : app.getPath('music') }));
 
   // Streaming WAV recorder: PCM chunks are appended in order, the header is patched on stop.
-  const recordings = new Map();
-  ipcMain.handle('rec:start', async (_e, name) => {
-    const dir = join(smoke ? store.dir : app.getPath('music'), 'Reboxed Recordings');
-    await mkdir(dir, { recursive: true });
-    const path = join(dir, `${name.replace(/[^\w.-]/g, '_')}.wav`);
-    const fh = await open(path, 'w');
-    await fh.write(Buffer.alloc(44));
-    const id = String(Date.now());
-    recordings.set(id, { fh, path, bytes: 0, chain: Promise.resolve() });
-    return { id, path };
-  });
-  ipcMain.handle('rec:write', (_e, id, data) => {
-    const r = recordings.get(id);
-    if (!r) return;
-    const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-    r.chain = r.chain.then(() => r.fh.write(buf)).then(() => { r.bytes += buf.length; });
-    return r.chain;
-  });
-  ipcMain.handle('rec:stop', async (_e, id, sampleRate, channels) => {
-    const r = recordings.get(id);
-    if (!r) return null;
-    recordings.delete(id);
-    await r.chain;
-    await r.fh.write(Buffer.from(wavHeader(r.bytes, sampleRate, channels)), 0, 44, 0);
-    await r.fh.close();
-    return { path: r.path, bytes: r.bytes };
-  });
+  ipcMain.handle('rec:start', (_e, name, rate) => recordings.start(name, rate));
+  ipcMain.handle('rec:write', (_e, id, data) => recordings.write(id, data));
+  ipcMain.handle('rec:stop', (_e, id) => recordings.end(id));
+  ipcMain.on('guard:mark', (_e, mark) => recovery.note(mark));
+  ipcMain.on('guard:log', (_e, text) => recovery.log(text));
+  ipcMain.handle('guard:take', () => recovery.take());
 }
 
 /** The lyrics window: one at a time, its own size and place, closed with the app. */
@@ -698,11 +712,11 @@ function openLyricsWindow(parent) {
     width: 760, height: 560, minWidth: 420, minHeight: 300,
     backgroundColor: '#0b0c0f', title: 'Reboxed — Lyrics', autoHideMenuBar: true, show: false,
     ...(smoke && !shotsDir ? { opacity: 0, focusable: false, skipTaskbar: true } : {}),
-    webPreferences: { preload: join(here, 'preload.cjs'), contextIsolation: true, sandbox: true, backgroundThrottling: false },
+    webPreferences: { preload: join(here, 'preload.cjs'), contextIsolation: true, sandbox: true, backgroundThrottling: false, offscreen: quiet },
   });
   lyricsWin.setTitle('Reboxed — Lyrics');
   lyricsWin.on('page-title-updated', (e) => e.preventDefault());
-  lyricsWin.once('ready-to-show', () => lyricsWin.show());
+  if (!quiet) lyricsWin.once('ready-to-show', () => lyricsWin.show());
   lyricsWin.webContents.on('before-input-event', (e, input) => {
     if (input.type === 'keyDown' && input.key === 'F11') { e.preventDefault(); lyricsWin.setFullScreen(!lyricsWin.isFullScreen()); }
   });
@@ -710,6 +724,44 @@ function openLyricsWindow(parent) {
   lyricsWin.on('closed', () => { lyricsWin = null; });
   lyricsWin.loadURL('app://rb/renderer/lyrics.html');
   return lyricsWin;
+}
+
+/** The page dies, hangs, loses its pictures, or the computer was asleep: carry on. closing(): the window is on its way out. */
+function watchPage(win, closing) {
+  const fr = /^fr\b/i.test(app.getLocale());
+  const send = (channel) => { if (!win.isDestroyed() && !win.webContents.isCrashed()) win.webContents.send(channel); };
+  win.webContents.on('render-process-gone', async (_e, d) => {
+    if (closing() || win.isDestroyed() || d.reason === 'clean-exit') return;
+    recovery.log(`page: ${d.reason} (${d.exitCode})`);
+    stems.cancelAll();
+    const kept = await recordings.endAll();
+    if (!recovery.fell(kept) && !smoke) {
+      const r = await dialog.showMessageBox(win, { type: 'warning', title: 'Reboxed', noLink: true, defaultId: 0, cancelId: 0,
+        message: fr ? "L'interface de Reboxed s'arrête sans cesse." : 'The interface of Reboxed keeps stopping.', buttons: fr ? ['Réessayer', 'Quitter'] : ['Try again', 'Quit'] });
+      if (r.response === 1) { app.exit(1); return; }
+    }
+    if (!win.isDestroyed()) await win.loadURL('app://rb/renderer/index.html?back=1');
+  });
+  if (!smoke) {
+    let asking = false;
+    win.on('unresponsive', async () => {
+      if (asking || closing()) return;
+      asking = true;
+      recovery.log('page: does not answer');
+      const r = await dialog.showMessageBox(win, { type: 'warning', title: 'Reboxed', noLink: true, defaultId: 0, cancelId: 0,
+        message: fr ? "L'interface de Reboxed ne répond plus." : 'The interface of Reboxed no longer answers.',
+        detail: fr ? 'La relancer remet les morceaux sur les platines, là où en est la musique.' : 'Starting it again puts the tracks back on the decks, where the music is.',
+        buttons: fr ? ['Attendre', "Relancer l'interface"] : ['Wait', 'Start the interface again'] });
+      asking = false;
+      if (r.response === 1 && !win.isDestroyed()) win.webContents.forcefullyCrashRenderer();
+    });
+  }
+  // the graphics driver started again: the pictures kept in memory are blank, some time after
+  app.on('child-process-gone', (_e, d) => {
+    recovery.log(`${d.type} process: ${d.reason} (${d.exitCode})`);
+    if (d.type === 'GPU') for (const ms of [300, 1500, 4000]) setTimeout(() => send('guard:display'), ms);
+  });
+  for (const e of ['resume', 'unlock-screen']) powerMonitor.on(e, () => send('guard:wake'));
 }
 
 async function createWindow() {
@@ -722,18 +774,19 @@ async function createWindow() {
     ...(smoke ? { opacity: 0, focusable: false, skipTaskbar: true } : {}),
     webPreferences: {
       preload: join(here, 'preload.cjs'), contextIsolation: true, sandbox: true,
-      autoplayPolicy: 'no-user-gesture-required', backgroundThrottling: false,
+      autoplayPolicy: 'no-user-gesture-required', backgroundThrottling: false, offscreen: quiet,
     },
   });
   // Start maximised (full screen windowed) by default; Preferences > General: full screen or a normal window.
   win.once('ready-to-show', () => {
     if (!smoke && (storage.cfg.startMode ?? 'maximized') === 'maximized') win.maximize();
-    win.show();
+    if (!quiet) win.show();
+    opened = true;
   });
   // Windows can slow a program that is not in front about 4 times after a few seconds (measured on a
   // laptop): tracks would analyse that much slower as soon as the DJ looks at another window.
   win.webContents.on('did-finish-load', () => {
-    try { setPriority(win.webContents.getOSProcessId(), osConstants.priority.PRIORITY_ABOVE_NORMAL); } catch { /* not allowed: normal priority */ }
+    if (!quiet) try { setPriority(win.webContents.getOSProcessId(), osConstants.priority.PRIORITY_ABOVE_NORMAL); } catch { /* not allowed: normal priority */ }
   });
   // The version shows in the title bar (the page title would replace it).
   win.setTitle(`Reboxed ${app.getVersion()}`);
@@ -770,6 +823,7 @@ async function createWindow() {
     win.webContents.send('app:closing');
   });
   registerIpc(win);
+  watchPage(win, () => closing);
   // Full screen: F11 toggles it.
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type === 'keyDown' && input.key === 'F11') { e.preventDefault(); win.setFullScreen(!win.isFullScreen()); }

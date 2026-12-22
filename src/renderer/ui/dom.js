@@ -31,6 +31,9 @@ export function h(tag, props = {}, ...children) {
   return el;
 }
 
+/** Text of an element, written only when it changes: writing the same one again lays the page out for nothing. */
+export function put(el, text) { if (el.shownText !== text) { el.shownText = text; el.textContent = text; } }
+
 export const fmtTime = (sec, tenths = false) => {
   if (!Number.isFinite(sec) || sec < 0) sec = 0;
   const m = Math.floor(sec / 60);
@@ -155,7 +158,8 @@ export function modal(title, body, buttons = [{ label: tx('OK'), value: true, pr
       e.stopPropagation();
     });
     document.body.append(overlay);
-    (overlay.querySelector('input,select,textarea,button.primary'))?.focus();
+    // where one types first, else the button Enter presses
+    (overlay.querySelector('input:not([type=checkbox]):not([type=radio]),textarea') ?? overlay.querySelector('button.primary') ?? overlay.querySelector('select,input'))?.focus();
   });
 }
 

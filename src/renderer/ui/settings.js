@@ -1,11 +1,12 @@
 import { errText, lang, langChoice, pickLang, saveLangChoice, tx } from '../../shared/i18n.js';
 import { h, modal, toast, help } from './dom.js';
 import { icon } from './icons.js';
-import { BPM_RANGES } from '../analysis/analyzer.js';
+import { askAnalysis, rangeSelect } from './analyse-again.js';
 import { keyboardSection } from './keyboard.js';
 import { aboutSection } from './updates.js';
 import { DEFAULT_SETTINGS } from '../library.js';
 import { lowMemoryWanted } from '../../shared/pcm.js';
+import { LUFS_TARGETS } from '../../shared/normalize.js';
 import { openRelink } from './relink.js';
 import { pluginsSection } from './plugins.js';
 import { appearanceSection } from './appearance.js';
@@ -153,6 +154,7 @@ export async function stemsSection(library, apply, app, reopen = () => {}) {
       ['fast', tx('FAST only (~7× real time, starts at the playhead)')],
       ['hq', tx('HQ only (~0.7× real time, best isolation)')]]),
     h('label', {}, tx('Separate on load')), h('input', { type: 'checkbox', checked: !!s.stemsOnLoad, onchange: (e) => apply('stemsOnLoad', e.target.checked) }),
+    h('label', {}, tx('Stems in the background')), h('label.check', {}, h('input', { type: 'checkbox', checked: !!s.stemsWaitDecks, onchange: (e) => apply('stemsWaitDecks', e.target.checked) }), tx('Wait while a deck plays')),
     h('label', {}, tx('Stem waveform')), sel('stemWaveform', [
       ['muted', tx('Colour by stem, dim muted stems')], ['always', tx('Always colour by stem')], ['off', tx('Classic waveform')]]),
     ...stemEngineRows(app, library, apply, nv),
@@ -375,6 +377,21 @@ export async function downloadsSection(app, library) {
     h('label', {}, tx('Tools')), app.downloads.toolsPanel());
 }
 
+const LUFS_NAMES = { [-23]: tx('broadcast'), [-14]: tx('streaming'), [-11]: tx('recommended'), [-9]: tx('club'), [-7]: tx('very loud') };
+
+/** How loud the tracks play (shared/normalize.js): the mode, and with LUFS its target. */
+function normalizeChoice(s, apply) {
+  const target = h('select', { title: tx('How loud every track plays'), onchange: (e) => apply('normalizeTarget', Number(e.target.value)) },
+    LUFS_TARGETS.map((v) => h('option', { value: v, selected: s.normalizeTarget === v }, `${v} LUFS${LUFS_NAMES[v] ? ` · ${LUFS_NAMES[v]}` : ''}`)));
+  const safe = h('label.norm-safe', { title: tx('A quiet track is only turned up as far as its loudest peak allows: nothing saturates') },
+    h('input', { type: 'checkbox', checked: s.normalizeSafe !== false, onchange: (e) => apply('normalizeSafe', e.target.checked) }), ' ', tx('Never past the peaks'));
+  const show = () => { target.hidden = s.normalize !== 'lufs'; safe.hidden = s.normalize === 'off'; };
+  const mode = h('select', { onchange: (e) => { apply('normalize', e.target.value); s.normalize = e.target.value; show(); } },
+    [['lufs', tx('Loudness (LUFS)')], ['rms', tx('Mean level (RMS, -14 dB)')], ['peak', tx('Peak (-1 dB)')], ['off', tx('Off: each track at its own level')]]
+      .map(([v, l]) => h('option', { value: v, selected: s.normalize === v }, l)));
+  show();
+  return [h('div.frow', {}, mode, target, safe), h('small.hint', {}, tx('Every track plays as loud, without touching the files. LUFS follows the ear, like the streaming services.'))];
+}
 /** Preferences, in tabs. Applies changes through `apply(key, value)`. */
 export async function openSettings(library, engine, apply, midi, app) {
   const s = library.settings;
@@ -389,8 +406,10 @@ export async function openSettings(library, engine, apply, midi, app) {
       h('h4', {}, tx('Analysis')),
       h('div.form-grid', {},
         h('label', {}, tx('Analyze on import')), check('autoAnalyze'),
-        h('label', {}, tx('BPM range')), h('select', { onchange: (e) => apply('bpmRange', e.target.value.split('-').map(Number)) },
-          BPM_RANGES.map(([a, b]) => h('option', { value: `${a}-${b}`, selected: s.bpmRange[0] === a && s.bpmRange[1] === b }, `${a} - ${b}`))),
+        h('label', {}, tx('BPM range')), h('div', {}, rangeSelect(app),
+          help(tx('Automatic finds the tempo as it is heard: 90 for rap, 200 for uptempo.'), tx('A range counts every track inside it, twice as fast or half as fast when needed. It applies to the next analyses.'), { tag: 'small' })),
+        h('label', {}, tx('Collection')), h('div', {}, h('button.dbtn.small', { onclick: () => askAnalysis(app) }, tx('Analyze again…')),
+          h('small', {}, tx('BPM, bar 1.1 and phrases, with the engine of 1.59.'))),
         h('label', {}, tx('Beatgrid mode')), h('div', {}, sel('analysisMode', [['normal', tx('Normal (constant tempo)')], ['dynamic', tx('Dynamic (variable tempo)')]]),
           help(tx('Normal keeps one BPM for the whole track (right for almost all club music).'),
             tx('In Normal, a track analysed as dynamic becomes constant the next time it is loaded. Kept variable: a locked grid, a track re-analysed as dynamic from its deck, an imported grid with real tempo changes.'), { tag: 'small' })),
@@ -457,7 +476,7 @@ export async function openSettings(library, engine, apply, midi, app) {
         h('small.hint', {}, tx('Bar 1.1 is set from the beatgrid menu. A saved loop is turned on.'))),
       h('label', {}, tx('Load while playing')), h('div', {}, check('loadOnPlaying'), h('small.hint', {}, tx('Off: a playing deck is protected, pause it to load another track.'))),
       h('label', {}, tx('Default tempo range')), sel('defaultTempoRange', [[6, '±6%'], [10, '±10%'], [16, '±16%'], [100, 'WIDE']], Number),
-      h('label', {}, tx('Auto gain')), check('autoGain'),
+      h('label', {}, tx('Volume normalisation')), h('div', {}, normalizeChoice(s, apply)),
       h('label', {}, tx('Channel fader curve')), sel('faderCurve', [['linear', tx('Linear')], ['exp', tx('Exponential')], ['log', tx('Logarithmic')]]),
       h('label', {}, tx('Crossfader curve')), sel('crossfaderCurve', [['smooth', tx('Smooth')], ['constant', tx('Constant power')], ['cut', tx('Sharp cut')]]),
       h('label', {}, tx('Mix Point Link')), h('div', {}, check('showMixPoint'), help(tx('Adds its button to the top bar, and MIX IN / MIX OUT to the deck menus.'),
@@ -468,6 +487,8 @@ export async function openSettings(library, engine, apply, midi, app) {
       h('label', {}, tx('Also play the master on')), h('div', {}, sel('masterCopyDevice', [['', tx('Nothing else')], ['default', tx("This computer's speakers (system default)")], ...deviceOptions.slice(1)]),
         help(tx('To also hear the master on the computer when a controller is plugged in.'),
           tx('Two sound cards are never perfectly in time: use it to listen, not to play to a crowd on both.'), { tag: 'small' })),
+      h('label', {}, tx('Sound buffer')), h('div', {}, sel('soundBuffer', [['short', tx('Short: the jogs answer at once')], ['medium', tx('Medium (30 ms)')], ['long', tx('Long (80 ms): the safest')]]),
+        help(tx('Longer if the sound cracks on this computer. Changes at the next launch.'), tx('The number of drop-outs since the start shows when the mouse is over the C G R meter of the top bar.'), { tag: 'small' })),
       h('label', {}, tx('Output channels')), sel('outputLayout', [['stereo', tx('Stereo (headphones on a 2nd device)')], ['quad', tx('4 channels: master 1/2, headphones 3/4 (DJ controller)')]]),
       h('label', {}, tx('Use controller sound card automatically')), check('controllerAudioAuto'))],
     ['library', tx('Library'), () => librarySection(app)],

@@ -3,12 +3,18 @@
 // - stretch mode (master tempo and/or key shift): two overlapping Hann grains read the source
 //   at `pitch` speed while the play head advances at `rate` (granular time-stretch). Each new grain
 //   starts where its waveform best continues the grain still sounding (WSOLA), so the overlaps add
-//   up instead of cancelling: no level wobble, no "robot" voice.
+//   up instead of cancelling: no level wobble, no "robot" voice. The attacks (kicks, claps, hats)
+//   come out exactly on time: two tracks in sync have their kicks together with master tempo on.
 // - sample-accurate loops, reverse, slip (shadow position that keeps running)
 
 const GRAIN = 2048;
 const WSOLA_SEARCH = 512;   // frames either side of the play head where a grain may start (~12 ms)
 const WSOLA_STEP = 8;       // correlation computed every 8th frame of the overlap (cheap, accurate enough)
+const CELL = 64;            // frames of a cell where attacks are looked for (1.5 ms)
+const CELLS = 128;          // cells kept: the grains overlap
+const CLEAR = 3;          // how much louder an attack is than the 13 ms before it (energy of the changes)
+const TIGHT = 44;           // frames an attack may be from its place (1 ms)
+const HOLD = 5;             // how much more an attack in its place counts than a waveform that goes on well
 const STEM_BLOCK = 4096; // granularity of the "stems ready" map (stem frames)
 const REPORT_EVERY = 512; // frames between position reports (~86/s at 44.1 kHz)
 
@@ -34,8 +40,13 @@ class DeckProcessor extends AudioWorkletProcessor {
     this.slipActive = false;
     this.loop = null;      // {start, end} in source frames
     this.grains = [{ start: 0, n: 0 }, { start: 0, n: GRAIN / 2 }];
+    this.stretching = false; // the grains are at work; false: they start again at the play head
+    this.leaving = 0;        // grains still to start in place before the direct reading takes over
+    this.grainSpeed = 1;
     this.window = new Float32Array(GRAIN);
     this.wsRef = new Float32Array(GRAIN / 2 / WSOLA_STEP); // what the sounding grain plays next
+    this.cells = new Float64Array(CELLS); this.cellOf = new Int32Array(CELLS).fill(-1e9);
+    this.hits = new Float64Array(8); this.force = new Float32Array(8);
     for (let i = 0; i < GRAIN; i++) this.window[i] = Math.sin((Math.PI * i) / GRAIN) ** 2;
     this.sinceReport = 0;
     this.gain = 1;         // de-click ramp
@@ -201,6 +212,7 @@ class DeckProcessor extends AudioWorkletProcessor {
         this.length = m.channels[0].length;
         this.srcRate = m.sampleRate;
         this.pos = 0; this.slipPos = 0; this.playing = false; this.loop = null; this.slipActive = false;
+        this.stretching = false; this.cellOf.fill(-1e9);
         this.stems = null; this.blend = 0;
         break;
       case 'unload': this.release(this.channels, this.stems); this.channels = null; this.length = 0; this.playing = false; this.stems = null; break;
@@ -266,7 +278,7 @@ class DeckProcessor extends AudioWorkletProcessor {
         const wasSpinning = this.spinning;
         this.spinning = false;
         this.scratching = m.on;
-        if (m.on) { this.scratchRate = wasSpinning ? this.scratchRate : this.playing ? this.rate : 0; this.scratchTarget = this.scratchRate; this.resetGrains(); }
+        if (m.on) { this.scratchRate = wasSpinning ? this.scratchRate : this.playing ? this.rate : 0; this.scratchTarget = this.scratchRate; }
         else if (m.spin > 0) {
           // only a real flick spins: faster than the play speed, or backwards
           const target = this.playing ? this.rate * this.bend : 0;
@@ -288,12 +300,16 @@ class DeckProcessor extends AudioWorkletProcessor {
         this.pos = this.clampEdge(this.toFrames(m.pos));
         if (!this.slipActive) this.slipPos = this.pos;
         this.gain = 0;
-        this.resetGrains();
+        this.stretching = false;
         break;
       case 'rate': this.rate = m.rate; break;
       case 'bend': this.bend = m.bend; break;
-      case 'keyLock': this.keyLock = m.on; this.resetGrains(); break;
-      case 'keyShift': this.keyShift = m.semitones; this.resetGrains(); break;
+      case 'keyLock': case 'keyShift': {
+        const was = this.keyLock || this.keyShift !== 0;
+        if (m.type === 'keyLock') this.keyLock = m.on; else this.keyShift = m.semitones;
+        this.leaving = was && !this.keyLock && this.keyShift === 0 ? 2 : 0;
+        break;
+      }
       case 'slip':
         this.slip = m.on;
         if (!m.on && this.slipActive) this.endSlip();
@@ -307,7 +323,7 @@ class DeckProcessor extends AudioWorkletProcessor {
         if (m.loop) {
           if (this.slip && !this.slipActive) this.beginSlip();
           this.loop = { start: this.toFrames(m.loop.start), end: this.toFrames(m.loop.end) };
-          if (m.jump) { this.pos = this.loop.start; this.gain = 0; }
+          if (m.jump) { this.pos = this.loop.start; this.gain = 0; this.stretching = false; }
         } else {
           this.loop = null;
           if (this.slipActive && !this.reverse) this.endSlip();
@@ -318,7 +334,7 @@ class DeckProcessor extends AudioWorkletProcessor {
     this.report(true);
   }
 
-  /** Mono mix at source frame x (WSOLA alignment only). */
+  /** Mono mix at source frame x (alignment of the grains only). */
   mono(x) {
     const i = Math.floor(x);
     if (i < 0 || i + 1 >= this.length) return 0;
@@ -328,31 +344,79 @@ class DeckProcessor extends AudioWorkletProcessor {
     return v;
   }
 
+  /** Energy of what changes from one frame to the next, over a cell: the clicks of drums stand out in it. */
+  cell(k) {
+    const at = k & (CELLS - 1);
+    if (this.cellOf[at] === k) return this.cells[at];
+    const from = Math.max(1, k * CELL); const to = Math.min(this.length, (k + 1) * CELL);
+    let e = 0;
+    for (const d of this.channels) for (let i = from; i < to; i++) { const v = d[i] - d[i - 1]; e += v * v; }
+    this.cellOf[at] = k; this.cells[at] = e;
+    return e;
+  }
+
+  /** Attacks (kicks, claps, hats) between two source frames: `hits` holds their place, `force` how clear they are (0..1). */
+  listen(from, to) {
+    const floor = (1e-4 / this.pcmScale) ** 2 * CELL;
+    let n = 0; let last = -9; let lastR = 0;
+    for (let k = Math.floor(from / CELL); k * CELL < to; k++) {
+      const now = this.cell(k) + this.cell(k + 1);
+      let before = 0;
+      for (let j = 2; j <= 9; j++) before = Math.max(before, this.cell(k - j) + this.cell(k - j + 1));
+      const r = now / (before + floor);
+      if (r < CLEAR) continue;
+      const f = Math.min(1, Math.log2(r / CLEAR) / 2 + 0.25);
+      if (k - last <= 6) { if (r > lastR) { lastR = r; last = k; this.hits[n - 1] = k * CELL; this.force[n - 1] = f; } continue; } // the same one, clearer here
+      if (n === this.hits.length) break;
+      this.hits[n] = k * CELL; this.force[n] = f; n++; last = k; lastR = r;
+    }
+    return n;
+  }
+
   /**
-   * WSOLA: start of a new grain near `target` (the play head) whose first half best matches what
-   * `other`, the grain still sounding, plays during the overlap. Normalised cross-correlation, coarse
-   * search then refined to the frame.
+   * Where a new grain starts, near the play head. Where nothing attacks: where its waveform best goes on
+   * with `other`, the grain still sounding (WSOLA), the best being `other` going on by itself. An attack
+   * comes out when the play head is on it: moved by the few ms of the search, the kicks of two tracks in
+   * sync fell beside each other. speed: read speed of a grain, head: of the play head.
    */
-  alignedStart(other, target, speed) {
+  alignedStart(other, target, speed, head) {
+    if (this.leaving > 0) { this.leaving--; return target; } // master tempo off: back in place, then read directly
     const half = GRAIN / 2;
-    const ref = this.wsRef;
-    const base = other.start + other.n * speed;
-    for (let k = 0, j = 0; k < half; k += WSOLA_STEP, j++) ref[j] = this.mono(base + k * speed);
+    const n = head > speed / 4 ? this.listen(target - WSOLA_SEARCH, target + GRAIN * head + WSOLA_SEARCH) : 0;
+    const w = (x) => (x > 0 && x < GRAIN ? this.window[x | 0] : 0);
+    const own = (i) => (this.hits[i] - target) * (1 - speed / head); // the start that plays attack i on time
+    // what the attacks that this grain plays, or should play, lose with a start at d
+    const lost = (d) => {
+      let s = 0;
+      for (let i = 0; i < n; i++) {
+        const a = this.hits[i] - target;
+        s += this.force[i] * Math.max(w((a - d) / speed), w(a / head)) * Math.min(1, ((d - own(i)) / TIGHT) ** 2);
+      }
+      return s;
+    };
+    const base = other.start + other.n * speed; const on = base - target;
+    if (Math.abs(on) <= WSOLA_SEARCH && lost(on) < 0.05) return this.clampEdge(base);
+    const ref = this.wsRef; let er = 1e-9;
+    for (let k = 0, j = 0; k < half; k += WSOLA_STEP, j++) { const v = this.mono(base + k * speed); ref[j] = v; er += v * v; }
     const score = (d) => {
       let c = 0; let e = 1e-9;
       for (let k = 0, j = 0; k < half; k += WSOLA_STEP, j++) { const v = this.mono(target + d + k * speed); c += ref[j] * v; e += v * v; }
-      return c / Math.sqrt(e);
+      return c / Math.sqrt(e * er) - HOLD * lost(d);
     };
     let best = 0; let bestScore = -Infinity;
-    for (let d = -WSOLA_SEARCH; d <= WSOLA_SEARCH; d += 16) { const sc = score(d); if (sc > bestScore) { bestScore = sc; best = d; } }
+    const attempt = (d) => { const sc = score(d); if (sc > bestScore) { bestScore = sc; best = d; } };
+    for (let d = -WSOLA_SEARCH; d <= WSOLA_SEARCH; d += 16) attempt(d);
+    for (let i = 0; i < n; i++) attempt(own(i));
     const coarse = best;
-    for (let d = coarse - 15; d <= coarse + 15; d++) { const sc = score(d); if (sc > bestScore) { bestScore = sc; best = d; } }
+    for (let d = coarse - 15; d <= coarse + 15; d++) attempt(d);
     return this.clampEdge(target + best);
   }
 
   beginSlip() { this.slipActive = true; this.slipPos = this.pos; }
-  endSlip() { this.slipActive = false; this.pos = this.slipPos; this.gain = 0; this.resetGrains(); }
-  resetGrains() { this.grains[0] = { start: this.pos, n: 0 }; this.grains[1] = { start: this.pos, n: GRAIN / 2 }; }
+  endSlip() { this.slipActive = false; this.pos = this.slipPos; this.gain = 0; this.stretching = false; }
+
+  /** Both grains on the play head: what follows a jump sounds as it is, from its first frame. */
+  resetGrains(speed) { this.grains[0] = { start: this.pos, n: 0 }; this.grains[1] = { start: this.pos - (GRAIN / 2) * speed, n: GRAIN / 2 }; }
 
   read(ch, x) {
     const i = Math.floor(x);
@@ -367,11 +431,23 @@ class DeckProcessor extends AudioWorkletProcessor {
     this.sinceReport = 0;
     this.port.postMessage({
       type: 'pos', pos: this.pos / this.srcRate, slipPos: this.slipPos / this.srcRate,
-      slipActive: this.slipActive, playing: this.playing, scratching: this.scratching || this.spinning, t: currentTime, seq: this.seq,
+      slipActive: this.slipActive, playing: this.playing, scratching: this.scratching || this.spinning, speed: this.scratchRate, t: currentTime, seq: this.seq,
     });
   }
 
   process(_inputs, outputs) {
+    try { return this.render(outputs); } catch (err) { return this.fault(err, outputs); }
+  }
+
+  /** The browser drops a processor whose process() throws: the deck would stay silent for good. */
+  fault(err, outputs) {
+    for (const o of outputs) for (const c of o) c.fill(0);
+    if (this.drum) this.drum.rel = null;
+    if (currentTime - (this.faultAt ?? -9) > 1) { this.faultAt = currentTime; this.port.postMessage({ type: 'fault', message: String(err?.stack ?? err).slice(0, 300) }); }
+    return true;
+  }
+
+  render(outputs) {
     const out = outputs[0];
     const part = outputs[1];
     const frames = out[0].length;
@@ -387,7 +463,7 @@ class DeckProcessor extends AudioWorkletProcessor {
     const dir = this.reverse ? -1 : 1;
     let speed = this.rate * this.bend * ratio * dir;
     const pitch = 2 ** (this.keyShift / 12);
-    const stretch = (this.keyLock || this.keyShift !== 0) && !this.reverse && !this.scratching && !this.spinning;
+    const stretch = (this.keyLock || this.keyShift !== 0 || this.leaving > 0) && !this.reverse && !this.scratching && !this.spinning;
     if (this.scratching) {
       // Mouse on the platter: the speed that reaches the platter's position in ~20 ms.
       if (this.scratchGoal != null) this.scratchTarget = Math.max(-24, Math.min(24, (this.scratchGoal - this.pos) / (0.02 * sampleRate) / ratio));
@@ -403,6 +479,10 @@ class DeckProcessor extends AudioWorkletProcessor {
     }
     // Grain read speed: with master tempo the pitch ignores the tempo; without it, tempo bends pitch.
     const grainSpeed = (this.keyLock ? 1 : this.rate * this.bend) * pitch * ratio;
+    if (!stretch) this.leaving = 0;
+    else if (!this.stretching) this.resetGrains(grainSpeed);
+    else if (grainSpeed !== this.grainSpeed) for (const g of this.grains) g.start += g.n * (this.grainSpeed - grainSpeed); // each one goes on from where it reads
+    this.stretching = stretch; this.grainSpeed = grainSpeed;
 
     for (let i = 0; i < frames; i++) {
       if (this.gain < 1) this.gain = Math.min(1, this.gain + 1 / 128);
@@ -420,7 +500,7 @@ class DeckProcessor extends AudioWorkletProcessor {
           l += a * w; pl += this.lastPart * w;
           if (nch > 1 || this.stems) { r += this.sample(1, x) * w; pr += this.lastPart * w; } else { r += a * w; pr += this.lastPart * w; }
           g.n++;
-          if (g.n >= GRAIN) { g.n = 0; g.start = this.alignedStart(g === this.grains[0] ? this.grains[1] : this.grains[0], this.pos, grainSpeed); }
+          if (g.n >= GRAIN) { g.n = 0; g.start = this.alignedStart(g === this.grains[0] ? this.grains[1] : this.grains[0], this.pos, grainSpeed, speed); }
         }
         this.curW = 1;
       } else {

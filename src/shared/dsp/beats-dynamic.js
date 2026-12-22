@@ -1,11 +1,10 @@
-// Dynamic beat tracking (variable tempo) and downbeat detection.
+// Beats of a tempo that moves, one after the other (a real drummer).
 //
-// Beats: dynamic programming over an onset envelope (Ellis 2007): each frame's score is its
+// Dynamic programming over an onset envelope (Ellis 2007): each frame's score is its
 // onset strength plus the best previous beat's score, penalised by how far the interval
 // deviates (log-ratio) from the local beat period. The local period comes from windowed
 // autocorrelation around the global tempo, so gradual tempo changes are followed.
 import { onsetEnvelope, detrend } from './onset.js';
-import { RealFft, hann } from './fft.js';
 
 function normalise(a) {
   let m = 0; let s = 0;
@@ -56,7 +55,7 @@ function localPeriods(env, rate, p0, { winSec = 8, hopSec = 1, maxDev = 0.15 } =
 /**
  * @param {Float32Array} samples mono
  * @param {number} sampleRate
- * @param {number} bpm global tempo (from detectBeats)
+ * @param {number} bpm global tempo (from exactTempo)
  * @returns {number[]} beat times in seconds
  */
 export function trackBeatsDynamic(samples, sampleRate, bpm, { tightness = 100 } = {}) {
@@ -106,80 +105,4 @@ export function smoothBeats(times, half = 4) {
     const icpt = (sy - slope * sx) / k;
     return Math.round((icpt + slope * i) * 1000) / 1000;
   });
-}
-
-/** True when beat intervals are steady enough that a constant grid is the better choice. */
-export function isSteadyTempo(times, maxRelStd = 0.006) {
-  if (times.length < 8) return true;
-  const iv = [];
-  for (let i = 1; i < times.length; i++) iv.push(times[i] - times[i - 1]);
-  // Compare tempo in the first and last quarters rather than per-beat jitter.
-  const q = Math.max(4, Math.floor(iv.length / 4));
-  const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
-  const first = mean(iv.slice(0, q)); const last = mean(iv.slice(-q)); const all = mean(iv);
-  return Math.abs(first - last) / all < maxRelStd * 2 && Math.abs(Math.max(...iv.slice(q, -q)) - all) / all < 0.08;
-}
-
-/**
- * Downbeat detection: which of the 4 beat positions starts the bar. Bars tend to begin
- * where harmony changes, energy rises and the kick is strongest.
- * @param {Float32Array} samples mono
- * @param {number} sampleRate
- * @param {(i: number) => number} beatTime time of beat i (s)
- * @param {number} beatCount
- * @returns {number} beat number (1..4) of beat index 0 inside its bar
- */
-export function detectDownbeat(samples, sampleRate, beatTime, beatCount) {
-  const fftSize = 4096;
-  const win = hann(fftSize);
-  const spectrum = new RealFft(fftSize);
-  const x = new Float64Array(fftSize);
-  const mags = new Float64Array(fftSize / 2);
-  const binHz = sampleRate / fftSize;
-  // Pitch class of each bin in the chroma range (-1 outside), once rather than for every beat.
-  const pcOf = Int8Array.from({ length: fftSize / 2 }, (_, k) => {
-    const f = k * binHz;
-    return k >= 1 && f >= 60 && f <= 2000 ? ((Math.round(69 + 12 * Math.log2(f / 440)) % 12) + 12) % 12 : -1;
-  });
-  const chroma = []; const lowE = []; const energy = [];
-  for (let i = 0; i < beatCount; i++) {
-    const t = beatTime(i);
-    const start = Math.round(t * sampleRate);
-    if (start < 0 || start + fftSize > samples.length) { chroma.push(null); lowE.push(0); energy.push(0); continue; }
-    for (let k = 0; k < fftSize; k++) x[k] = samples[start + k] * win[k];
-    spectrum.magnitudes(x, mags);
-    const c = new Float64Array(12);
-    let lo = 0; let all = 0;
-    for (let k = 1; k < fftSize / 2; k++) {
-      const mag = mags[k];
-      all += mag * mag;
-      if (k * binHz < 150) lo += mag * mag;
-      if (pcOf[k] >= 0) c[pcOf[k]] += mag;
-    }
-    const norm = Math.hypot(...c) || 1;
-    chroma.push(Array.from(c, (v) => v / norm));
-    lowE.push(Math.sqrt(lo)); energy.push(Math.sqrt(all));
-  }
-  const maxLow = Math.max(...lowE) || 1; const maxE = Math.max(...energy) || 1;
-  const score = [0, 0, 0, 0];
-  for (let i = 1; i < beatCount; i++) {
-    const a = chroma[i - 1]; const b = chroma[i];
-    const change = a && b ? 1 - a.reduce((s, v, k) => s + v * b[k], 0) : 0;
-    const rise = Math.max(0, energy[i] - energy[i - 1]) / maxE;
-    score[i % 4] += 2 * change + 0.5 * (lowE[i] / maxLow) + rise;
-  }
-  // Section changes (4 beats before vs after) almost always land on bar starts.
-  const mean = (a, b) => { let s = 0; for (let j = a; j < b; j++) s += energy[j]; return s / (b - a); };
-  const novelty = [];
-  for (let i = 4; i <= beatCount - 4; i++) novelty[i] = Math.abs(mean(i, i + 4) - mean(i - 4, i)) / maxE;
-  const nv = novelty.filter((v) => v !== undefined).sort((x, y) => x - y);
-  const strong = nv[Math.floor(nv.length * 0.9)] ?? Infinity;
-  for (let i = 4; i <= beatCount - 4; i++) {
-    const isPeak = novelty[i] >= strong && novelty[i] >= (novelty[i - 1] ?? 0) && novelty[i] >= (novelty[i + 1] ?? 0);
-    if (isPeak) score[i % 4] += 8 * novelty[i];
-  }
-  // Without clear evidence, keep the first analysed beat as a downbeat.
-  score[0] *= 1.05;
-  const k = score.indexOf(Math.max(...score)); // beats with index ≡ k (mod 4) are downbeats
-  return ((((0 - k) % 4) + 4) % 4) + 1;
 }

@@ -88,7 +88,8 @@ export class SamplerView {
 
   frame() {
     this.tiles.forEach((t, i) => {
-      t.bar.style.width = `${this.sampler.progress(i) * 100}%`;
+      const done = Math.round(this.sampler.progress(i) * 500) / 500;
+      if (done !== t.done) { t.done = done; t.bar.style.transform = `scaleX(${done})`; }
     });
   }
 }

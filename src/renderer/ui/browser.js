@@ -1,6 +1,6 @@
 // Library browser: tree (collection / playlists / histories), search + track filter, track table.
 import { errText, lang, tx } from '../../shared/i18n.js';
-import { h, fmtTime, contextMenu, modal, promptText, confirmDialog, toast } from './dom.js';
+import { h, fmtTime, contextMenu, modal, promptText, confirmDialog, put, toast } from './dom.js';
 import { IndexedTrack, compileQuery, SEARCH_FIELDS, SearchController, compileTrackFilter, BPM_RANGE_PERCENTS } from '../../search/index.js';
 import { displayKey, compatibleKeys, transposeKey } from '../../shared/keys.js';
 import { TRACK_COLORS } from '../../shared/rekordbox-xml.js';
@@ -23,6 +23,9 @@ import { openDjLibrary } from './dj-library.js';
 import { openDuplicates } from './duplicates.js';
 import { openLinkFromPlaylist } from './playlist-links.js';
 import { openFindCovers } from './covers.js';
+import { askStemBatch, openStemQueue } from './stem-queue.js';
+import { askAnalysis } from './analyse-again.js';
+import { longTime } from '../../shared/stem-batch.js';
 import { linkedLists } from '../../shared/playlist-links.js';
 import { addedTime, dateAddedText } from '../../shared/date-added.js';
 import { DEFAULT_SETTINGS } from '../library.js';
@@ -135,6 +138,7 @@ export class Browser {
     this.selected = new Set();   // row keys
     this.anchor = null;
     this.rows = [];
+    this.rowEls = new Map(); // rows on screen: position in the list -> element
     this.index = new WeakMap();
 
     this.tree = h('nav.tree');
@@ -159,7 +163,9 @@ export class Browser {
     });
     this.fieldSelect.addEventListener('change', () => this.controller.setField(this.fieldSelect.value));
 
-    this.analyzeBtn = h('button.dbtn.small.analyze-btn', { onclick: () => app.analyzeTracks(this.lib.all().filter((t) => !t.analyzed && !t.missing).map((t) => t.id)) }, tx('Analyze'));
+    this.analyzeBtn = h('button.dbtn.small.analyze-btn', { onclick: () => app.analyzing ? app.stopAnalysis() : app.analyzeTracks(this.lib.all().filter((t) => !t.analyzed && !t.missing).map((t) => t.id)) }, tx('Analyze'));
+    this.stemsBtn = h('button.dbtn.small.stems-btn', { onclick: () => (app.stemBatch.active ? openStemQueue(app) : askStemBatch(app, this.shownIds())) },
+      icon('wave'), (this.stemsBtnText = h('span')), h('i.fill'));
     const tool = (ico, title, onclick) => h('button.dbtn.small.tool', { title, 'aria-label': title, dataset: { tool: ico }, onclick }, icon(ico));
     this.el = h('section.browser', {},
       h('div.tree-pane', {},
@@ -173,20 +179,37 @@ export class Browser {
       h('div.list-pane', {},
         h('div.list-tools', {},
           h('div.searchbox', {}, icon('search', 'search-ico'), this.searchInput, this.fieldSelect),
-          this.filterBtn, this.count, h('span.spacer'), this.analyzeBtn, this.status),
+          this.filterBtn, this.count, h('span.spacer'), this.status, this.analyzeBtn, this.stemsBtn),
         this.relatedEl,
         this.filterPanel,
         this.scroller));
 
-    this.scroller.addEventListener('scroll', () => this.renderBody());
+    this.scroller.addEventListener('scroll', () => this.renderBody({ keep: true }));
     this.scroller.addEventListener('keydown', (e) => this.onKey(e));
-    new ResizeObserver(() => this.renderBody()).observe(this.scroller);
+    new ResizeObserver(() => this.renderBody({ keep: true })).observe(this.scroller);
     this.lib.addEventListener('change', (e) => this.onLibraryChange(e.detail));
 
     this.renderTree();
     this.renderFilter();
     this.refreshRows();
     this.updateAnalyze();
+    this.refreshStemsBtn();
+  }
+
+  /** The tracks of the list on screen, in its order; null for the whole collection. */
+  shownIds() {
+    if (this.source === 'collection' && this.rows.length === this.lib.tracks.size) return null;
+    return [...new Set(this.rows.map((r) => r.track.id))];
+  }
+
+  /** Stems of the whole list: the button starts it, then shows where it is. */
+  refreshStemsBtn() {
+    const s = this.app.stemBatch?.state();
+    put(this.stemsBtnText, s ? `${s.paused || s.waits ? '⏸ ' : ''}Stems ${s.made} / ${s.total}` : tx('Analyze stems'));
+    this.stemsBtn.classList.toggle('on', !!s);
+    this.stemsBtn.lastChild.style.transform = `scaleX(${s?.total ? s.made / s.total : 0})`;
+    this.stemsBtn.title = s ? s.why ?? (s.eta !== null && !s.paused ? tx`Stems in the background: about ${longTime(s.eta)} left. Click to pause or stop.` : tx('Stems in the background: click to pause or stop'))
+      : tx('Separate the stems of the whole list in the background, one track after the other');
   }
 
   get columns() {
@@ -196,15 +219,25 @@ export class Browser {
 
   focusSearch() { this.searchInput.focus(); this.searchInput.select(); }
 
-  onLibraryChange({ kind }) {
+  onLibraryChange({ kind, id }) {
     if (['track', 'tracks'].includes(kind)) this.updateAnalyze();
     if (['playlists', 'playlist', 'history', 'taglist', 'tracks'].includes(kind)) this.renderTree();
     if (kind === 'settings') { this.renderHead(); this.renderBody(); return; }
     if (kind === 'track') {
       if (this.stemsBadge) this.stemsBadge.textContent = `${this.lib.all().filter((t) => t.stems).length}`;
       if (this.source === 'stems') { this.refreshRows(); return; }
-      this.rows = this.rows.map((r) => ({ ...r, track: this.lib.get(r.track.id) ?? r.track }));
-      this.renderBody();
+      const track = this.lib.get(id);
+      if (!track) return;
+      let look = null;
+      this.rows.forEach((r, i) => { // only the rows of that track (a playlist may hold it twice)
+        if (r.track.id !== id) return;
+        r.track = track;
+        const old = this.rowEls.get(i);
+        if (!old) return;
+        const row = this.makeRow(i, look ??= this.rowLook());
+        this.rowEls.set(i, row);
+        old.replaceWith(row);
+      });
       return;
     }
     this.refreshRows();
@@ -411,6 +444,7 @@ export class Browser {
     const lost = this.lib.all().filter((t) => t.missing).length;
     const shown = () => (this.selectedRows().length > 1 ? this.selectedRows() : this.rows ?? []).map((x) => x.track.id);
     contextMenu(r.left, r.bottom + 2, [
+      { label: tx('Analyze again'), icon: 'grid-downbeat', action: () => askAnalysis(app), hint: tx('Tempo, bar 1.1 and phrases of the collection, with the new engine. Grids you locked or moved stay.') },
       { label: 'Covers', icon: 'image', action: () => openFindCovers(app), hint: tx('Finds a cover for the tracks that have none; you check each one before it is saved.') },
       { label: 'Cleaner', icon: 'sparkle', action: () => openCleanNames(app, shown()), hint: tx('Cleans the names of the tracks shown (or selected): "Official Video", links, useless brackets…') },
       { label: lost ? `${tx('Find missing files')} (${lost})` : tx('Find missing files'), icon: 'search', disabled: !lost, action: () => openMissingFiles(app), hint: lost ? tx('Links the tracks whose file was moved or renamed to the place where it is now.') : tx('Nothing to do: every file is where it should be.') },
@@ -420,9 +454,10 @@ export class Browser {
 
   /** The Analyze button beside the status: there for the tracks never analysed. */
   updateAnalyze() {
-    const n = this.lib.all().filter((t) => !t.analyzed && !t.missing).length;
-    this.analyzeBtn.disabled = !n || !!this.app.analyzing;
-    this.analyzeBtn.title = n ? tx`Analyze the ${n} track(s) not analyzed yet` : tx('Every track is analyzed');
+    const n = this.lib.all().filter((t) => !t.analyzed && !t.missing).length; const running = !!this.app.analyzing;
+    put(this.analyzeBtn, running ? tx('Stop') : tx('Analyze'));
+    this.analyzeBtn.disabled = running ? !this.app.queue.length : !n;
+    this.analyzeBtn.title = running ? tx('Stop the analysis: what is done stays') : n ? tx`Analyze the ${n} track(s) not analyzed yet` : tx('Every track is analyzed');
   }
 
   /** Open the list that was open last time (when it still exists). */
@@ -800,13 +835,26 @@ export class Browser {
     }
   }
 
-  renderBody() {
+  /** The rows in view. keep: those already there stay (scrolling), only the ones coming in are made. */
+  renderBody({ keep = false } = {}) {
     const top = this.scroller.scrollTop;
     const height = this.scroller.clientHeight;
     const first = Math.max(0, Math.floor(top / ROW_H) - 5);
     const last = Math.min(this.rows.length, Math.ceil((top + height) / ROW_H) + 5);
-    this.spacer.style.height = `${this.rows.length * ROW_H}px`;
-    this.spacer.style.width = 'var(--total)';
+    const tall = `${this.rows.length * ROW_H}px`;
+    if (this.spacer.style.height !== tall) { this.spacer.style.height = tall; this.spacer.style.width = 'var(--total)'; }
+    const before = keep ? this.rowEls : new Map();
+    this.rowEls = new Map();
+    let look = null;
+    for (let i = first; i < last; i++) this.rowEls.set(i, before.get(i) ?? this.makeRow(i, look ??= this.rowLook()));
+    if (!keep) { this.body.replaceChildren(this.spacer, ...this.rowEls.values()); return; }
+    for (const [i, el] of before) if (!this.rowEls.has(i)) el.remove();
+    let next = this.spacer.nextSibling;
+    for (const el of this.rowEls.values()) { if (el === next) next = next.nextSibling; else this.body.insertBefore(el, next); }
+  }
+
+  /** What the rows show besides their track: which deck holds it, what fits the master deck. */
+  rowLook() {
     const loaded = new Set(this.app.engine.decks.filter((d) => d.track).map((d) => d.track.id));
     // which deck holds a track (its colour on the row), and what fits the master deck (key, tempo)
     // a track on several decks takes the colour of the one playing it, else the first
@@ -815,69 +863,67 @@ export class Browser {
     const master = this.app.engine.masterDeck?.loaded ? this.app.engine.masterDeck : null;
     const mKey = master ? (master.keyShift ? transposeKey(master.key, master.keyShift) : master.key) : '';
     const mBpm = master?.currentBpm || 0;
-    const played = this.lib.playedToday();
-    const settings = this.lib.settings;
-    const frag = [];
-    for (let i = first; i < last; i++) {
-      const r = this.rows[i];
-      const t = r.track;
-      const row = h(`div.tr${this.selected.has(r.key) ? '.sel' : ''}${loaded.has(t.id) ? '.loaded' : ''}${played.has(t.id) ? '.played' : ''}${t.missing ? '.missing' : ''}`, {
-        style: { top: `${i * ROW_H}px`, width: 'var(--total)' }, draggable: true, dataset: { i },
-      });
-      if (onDeck.has(t.id)) row.style.setProperty('--row-deck', `var(--d${onDeck.get(t.id) + 1})`);
-      for (const c of this.columns) {
-        const def = COLUMNS[c];
-        const cell = h(`div.td.c-${c}${def.num ? '.num' : ''}`, { style: { width: `var(--w-${c})` } });
-        if (c === 'color') cell.style.background = COLOR_CSS[t.color] ?? 'transparent';
-        else if (c === 'artwork') { if (t.artwork) cell.append(h('img.thumb', { src: mediaUrl(t.artwork), loading: 'lazy', alt: '' })); }
-        else if (c === 'preview') {
-          if (t.wavePreview) cell.append(previewCanvas(t.wavePreview, this.colWidth('preview'), settings.waveformColor, t.cues ?? [], t.duration ?? 0));
-          else if (t.analyzed) this.app.fillPreview?.(t.id); // analysed before 1.18: made from the stored analysis
-        }
-        else if (c === 'stems') this.stemCell(cell, t);
-        else if (c === 'rating') cell.append(...[1, 2, 3, 4, 5].map((n) => h(`span.star${n <= (t.rating ?? 0) ? '.on' : ''}`, {
-          onclick: (e) => { e.stopPropagation(); this.lib.update(t.id, { rating: t.rating === n ? 0 : n }); },
-        }, '★')));
-        else if (c === 'title') {
-          cell.textContent = def.get(r, settings) ?? '';
-          if (!t.analyzed) cell.prepend(h('span.unanalyzed', { title: tx('Not analyzed') }, '● '));
-          if (played.has(t.id)) cell.prepend(h('span.played-mark', { title: tx('Already played today') }, '✓ '));
-        }
-        else if (c === 'key' && t.key) {
-          const fit = master && master.track?.id !== t.id && keyFits(t.key, mKey);
-          cell.classList.add('keycell');
-          cell.append(h(`span.keypill${fit ? '.fit' : ''}`, { style: { '--key-c': keyColor(t.key) }, title: fit ? tx("Mixes with the master deck's key") : '' }, def.get(r, settings) ?? ''));
-        }
-        else if (c === 'danceability' && danceability(t) != null) {
-          const v = danceability(t);
-          cell.append(h('span.dancebar', { style: { '--dance-c': danceColor(v), '--dance': `${v}%` } }), h('span', {}, String(v)));
-        }
-        else {
-          cell.textContent = def.get(r, settings) ?? '';
-          if (c === 'bpm' && master && master.track?.id !== t.id && bpmFits(t.bpm, mBpm)) { cell.classList.add('bpm-fit'); cell.title = tx("Within reach of the master deck's tempo"); }
-        }
-        row.append(cell);
+    return { loaded, onDeck, master, mKey, mBpm, played: this.lib.playedToday(), settings: this.lib.settings };
+  }
+
+  makeRow(i, { loaded, onDeck, master, mKey, mBpm, played, settings }) {
+    const r = this.rows[i];
+    const t = r.track;
+    const row = h(`div.tr${i % 2 ? '' : '.alt'}${this.selected.has(r.key) ? '.sel' : ''}${loaded.has(t.id) ? '.loaded' : ''}${played.has(t.id) ? '.played' : ''}${t.missing ? '.missing' : ''}`, {
+      style: { top: `${i * ROW_H}px`, width: 'var(--total)' }, draggable: true, dataset: { i },
+    });
+    if (onDeck.has(t.id)) row.style.setProperty('--row-deck', `var(--d${onDeck.get(t.id) + 1})`);
+    for (const c of this.columns) {
+      const def = COLUMNS[c];
+      const cell = h(`div.td.c-${c}${def.num ? '.num' : ''}`, { style: { width: `var(--w-${c})` } });
+      if (c === 'color') cell.style.background = COLOR_CSS[t.color] ?? 'transparent';
+      else if (c === 'artwork') { if (t.artwork) cell.append(h('img.thumb', { src: mediaUrl(t.artwork), loading: 'lazy', alt: '' })); }
+      else if (c === 'preview') {
+        if (t.wavePreview) cell.append(previewCanvas(t.wavePreview, this.colWidth('preview'), settings.waveformColor, t.cues ?? [], t.duration ?? 0));
+        else if (t.analyzed) this.app.fillPreview?.(t.id); // analysed before 1.18: made from the stored analysis
       }
-      row.addEventListener('pointerdown', (e) => this.onRowDown(e, i));
-      row.addEventListener('dblclick', () => this.app.loadToFreeDeck(t.id));
-      row.addEventListener('contextmenu', (e) => this.rowMenu(e, i));
-      row.addEventListener('dragstart', (e) => {
-        if (!this.selected.has(r.key)) { this.selected = new Set([r.key]); }
-        const ids = this.selectedRows().map((x) => x.track.id);
-        e.dataTransfer.setData('application/x-rb-tracks', JSON.stringify(ids));
-        e.dataTransfer.setData('application/x-rb-positions', JSON.stringify({ source: this.source, positions: this.selectedRows().map((x) => x.pos) }));
-        e.dataTransfer.effectAllowed = 'copyMove';
-      });
-      if (this.lib.findNode(this.source)?.node.type === 'playlist') {
-        row.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('application/x-rb-positions')) e.preventDefault(); });
-        row.addEventListener('drop', (e) => {
-          const data = JSON.parse(e.dataTransfer.getData('application/x-rb-positions') || 'null');
-          if (data?.source === this.source) { e.preventDefault(); this.lib.movePlaylistEntries(this.source, data.positions, r.pos); }
-        });
+      else if (c === 'stems') this.stemCell(cell, t);
+      else if (c === 'rating') cell.append(...[1, 2, 3, 4, 5].map((n) => h(`span.star${n <= (t.rating ?? 0) ? '.on' : ''}`, {
+        onclick: (e) => { e.stopPropagation(); this.lib.update(t.id, { rating: t.rating === n ? 0 : n }); },
+      }, '★')));
+      else if (c === 'title') {
+        cell.textContent = def.get(r, settings) ?? '';
+        if (!t.analyzed) cell.prepend(h('span.unanalyzed', { title: tx('Not analyzed') }, '● '));
+        if (played.has(t.id)) cell.prepend(h('span.played-mark', { title: tx('Already played today') }, '✓ '));
       }
-      frag.push(row);
+      else if (c === 'key' && t.key) {
+        const fit = master && master.track?.id !== t.id && keyFits(t.key, mKey);
+        cell.classList.add('keycell');
+        cell.append(h(`span.keypill${fit ? '.fit' : ''}`, { style: { '--key-c': keyColor(t.key) }, title: fit ? tx("Mixes with the master deck's key") : '' }, def.get(r, settings) ?? ''));
+      }
+      else if (c === 'danceability' && danceability(t) != null) {
+        const v = danceability(t);
+        cell.append(h('span.dancebar', { style: { '--dance-c': danceColor(v), '--dance': `${v}%` } }), h('span', {}, String(v)));
+      }
+      else {
+        cell.textContent = def.get(r, settings) ?? '';
+        if (c === 'bpm' && master && master.track?.id !== t.id && bpmFits(t.bpm, mBpm)) { cell.classList.add('bpm-fit'); cell.title = tx("Within reach of the master deck's tempo"); }
+      }
+      row.append(cell);
     }
-    this.body.replaceChildren(this.spacer, ...frag);
+    row.addEventListener('pointerdown', (e) => this.onRowDown(e, i));
+    row.addEventListener('dblclick', () => this.app.loadToFreeDeck(t.id));
+    row.addEventListener('contextmenu', (e) => this.rowMenu(e, i));
+    row.addEventListener('dragstart', (e) => {
+      if (!this.selected.has(r.key)) { this.selected = new Set([r.key]); }
+      const ids = this.selectedRows().map((x) => x.track.id);
+      e.dataTransfer.setData('application/x-rb-tracks', JSON.stringify(ids));
+      e.dataTransfer.setData('application/x-rb-positions', JSON.stringify({ source: this.source, positions: this.selectedRows().map((x) => x.pos) }));
+      e.dataTransfer.effectAllowed = 'copyMove';
+    });
+    if (this.lib.findNode(this.source)?.node.type === 'playlist') {
+      row.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('application/x-rb-positions')) e.preventDefault(); });
+      row.addEventListener('drop', (e) => {
+        const data = JSON.parse(e.dataTransfer.getData('application/x-rb-positions') || 'null');
+        if (data?.source === this.source) { e.preventDefault(); this.lib.movePlaylistEntries(this.source, data.positions, r.pos); }
+      });
+    }
+    return row;
   }
 
   selectedRows() { return this.rows.filter((r) => this.selected.has(r.key)); }
@@ -1007,7 +1053,8 @@ export class Browser {
     const headH = this.head.offsetHeight;
     if (y < this.scroller.scrollTop) this.scroller.scrollTop = y;
     if (y + ROW_H + headH > this.scroller.scrollTop + this.scroller.clientHeight) this.scroller.scrollTop = y + ROW_H + headH - this.scroller.clientHeight;
-    this.renderBody();
+    this.renderBody({ keep: true });
+    this.paintSelection();
   }
 
   /** The track under the cursor/selection, for keyboard "load to deck". */
@@ -1071,8 +1118,10 @@ export class Browser {
       } },
       '-',
       { label: tx('Analyze'), action: () => this.app.analyzeTracks(ids) },
+      ...(ids.some((id) => lib.get(id)?.beatgrid) ? [{ label: tx('Analyze again (new beatgrid)'), hint: tx('Finds the tempo, bar 1.1 and the phrases again. Locked grids stay.'), action: () => this.app.analyzeAgain(ids.filter((id) => !lib.get(id)?.gridLocked)) }] : []),
       { label: tx('Create cues from phrases'), action: () => ids.forEach((id) => this.app.createCuesFor(id)) },
-      { label: tx('Separate stems'), action: () => ids.forEach((id) => this.app.separateStems(id)) },
+      { label: tx('Separate stems'), action: () => ids.forEach((id) => this.app.separateStems(id, { urgent: false })) },
+      ids.length === 1 && lib.get(ids[0])?.mashupProject ? { label: tx('Edit the mashup in Remashed'), action: () => this.app.openRemashed(lib.get(ids[0]).mashupProject) } : null,
       { label: tx('Delete stems'), disabled: !ids.some((id) => lib.get(id)?.stems || this.app.stemJobs?.has(id)), action: () => this.app.deleteStems(ids),
         hint: tx('Deletes the stem files of these tracks. You can separate them again later.') },
       { label: tx('Show suggestions'), action: () => {

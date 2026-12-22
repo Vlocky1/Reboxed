@@ -107,10 +107,10 @@ export async function pluginsSection(app) {
     h('label.mod-row', {},
       h('input', { type: 'checkbox', checked: app.remashedEnabled, onchange: (e) => {
         app.setRemashedEnabled(e.target.checked);
-        toast(e.target.checked ? tx('REMASHED on: its button is in the top bar, its sets are in the folder Remashed') : tx('REMASHED off'), 3500);
+        toast(e.target.checked ? tx('REMASHED on: its button is in the top bar, its mashups come into the playlist Remashed') : tx('REMASHED off'), 3500);
       } }),
-      h('span', {}, h('b', {}, 'REMASHED'), h('small.hint', {}, tx('Separate app: mashups and transitions prepared with AI (Gemini or your MCP agent), played live by the Automix.')))),
-    help(tx('Experimental. A mashup needs the stems of both tracks.'), tx('A mashup puts the vocals of one track over the instrumental of another. Remashed sets come back here as playlists (folder Remashed). Off: the button is hidden; playlists already brought in stay.')));
+      h('span', {}, h('b', {}, 'REMASHED'), h('small.hint', {}, tx('Separate app: a mashup editor. The AI proposes, you rework it on a timeline, and the result comes into your collection as an MP3.')))),
+    help(tx('Experimental. A mashup needs the stems of both tracks.'), tx('A mashup puts the vocals of one track over the instrumental of another. What you export in Remashed comes into your collection, in the playlist Remashed. Off: the button is hidden; what was brought in stays.')));
   // two columns side by side: Mods | Plugins, under the extensions
   return h('div', {}, extensions, h('div.mods-plugins', {},
     h('section.mp-col', {},

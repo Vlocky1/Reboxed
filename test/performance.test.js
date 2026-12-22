@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fft, RealFft, hann } from '../src/shared/dsp/fft.js';
 import { onsetEnvelope } from '../src/shared/dsp/onset.js';
-import { detectBeats } from '../src/shared/dsp/bpm.js';
 import { chromagram, detectKey } from '../src/shared/dsp/key.js';
 import { audioFeatures } from '../src/shared/dsp/features.js';
 import { toCompactPcm, COMPACT_SCALE, lowMemoryWanted } from '../src/shared/pcm.js';
@@ -36,7 +35,6 @@ test('results computed once and shared are the ones computed separately', () => 
   const s = music(90);
   const onset = onsetEnvelope(s, SR);
   const chroma = chromagram(s, SR);
-  assert.deepEqual(detectBeats(s, SR, { onset }), detectBeats(s, SR));
   assert.deepEqual(detectKey(s, SR, chroma), detectKey(s, SR));
   assert.deepEqual(audioFeatures(s, SR, 124, { chroma, onset }), audioFeatures(s, SR, 124));
   const short = s.subarray(0, SR * 20); // shorter than the minute the fingerprint looks at
