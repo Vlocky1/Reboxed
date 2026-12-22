@@ -108,6 +108,7 @@ export class Deck extends EventTarget {
 
   onWorklet(m) {
     // A report produced before the worklet saw our latest command (play, seek...) would undo it.
+    if (m.type === 'fault') { this.engine.onFault?.(`deck ${this.index + 1}`, m.message); return; }
     if (m.type === 'free') { this.freed = (this.freed ?? 0) + m.n; return; } // dropped here, freed by this thread
     if (m.seq !== undefined && m.seq < (this.seq ?? 0)) return;
     if (m.type === 'pos') {
@@ -126,11 +127,20 @@ export class Deck extends EventTarget {
   }
 
   /** Interpolated play-head position in seconds. */
-  position() {
+  position() { return this.positionAt(this.engine.ctx.currentTime); }
+
+  /** The same for what is drawn: on the smooth clock of the frames (engine.tick), so it never shakes. */
+  shownPosition() {
+    const r = this.lastReport; const t = this.engine.shownTime ?? this.engine.ctx.currentTime;
+    if (!r.scratching) return this.positionAt(t);
+    return r.pos + Math.max(-0.03, Math.min(0.03, t - r.t)) * (r.speed ?? 0);
+  }
+
+  positionAt(time) {
     const r = this.lastReport;
     if (!r.playing || r.scratching) return r.pos;
     const dir = this.reverse ? -1 : 1;
-    let p = r.pos + (this.engine.ctx.currentTime - r.t) * this.rate * this.bend * dir;
+    let p = r.pos + (time - r.t) * this.rate * this.bend * dir;
     if (this.loop && dir > 0 && p >= this.loop.end) p = this.loop.start + ((p - this.loop.start) % (this.loop.end - this.loop.start));
     return Math.max(-Deck.EDGE, Math.min(this.duration + Deck.EDGE, p));
   }
@@ -138,10 +148,10 @@ export class Deck extends EventTarget {
   /** Seconds the play head may go before the start / past the end of the track (silence). */
   static EDGE = 30;
 
-  slipPosition() {
+  slipPosition(time = this.engine.ctx.currentTime) {
     const r = this.lastReport;
     if (!r.slipActive) return null;
-    return r.slipPos + (r.playing ? (this.engine.ctx.currentTime - r.t) * this.rate * this.bend : 0);
+    return r.slipPos + (r.playing ? (time - r.t) * this.rate * this.bend : 0);
   }
 
   // ---- beatgrid ------------------------------------------------------------------------------
@@ -153,8 +163,10 @@ export class Deck extends EventTarget {
     return Math.max(-Deck.EDGE, this.bg.snap(t, unit));
   }
   floorBeat(t, unit = 1) { return this.bg ? this.bg.floor(t, unit) : t; }
+  /** Bar 1.1 (s): where the DJ put it, else where the analysis found it. */
+  get bar1() { return this.track?.bar1 ?? this.analysis?.phrases?.bar1; }
   /** Bar and beat at the play head, from bar 1.1 ({bar, beat}, or null without a grid). */
-  barBeat(t = this.position()) { return this.grid ? barBeatAt(this.bg, t, this.track?.bar1) : null; }
+  barBeat(t = this.position()) { return this.grid ? barBeatAt(this.bg, t, this.bar1) : null; }
 
   /** Beat phase in [0,1). */
   phase(t = this.position()) { return this.bg ? this.bg.phase(t) : 0; }
@@ -190,13 +202,13 @@ export class Deck extends EventTarget {
     this.lastReport = { pos: 0, t: this.engine.ctx.currentTime, playing: false, slipPos: 0, slipActive: false };
     if (this.sync) this.applySync(true);
     // Where the track waits (Preferences ▸ Decks & Mixer): bar 1.1, or its first cue / saved loop.
-    const bar1 = this.bg ? this.bg.timeOf(bar1Index(this.bg, track.bar1)) : 0;
+    const bar1 = this.bar1Time;
     const first = (track.cues ?? []).filter((c) => ['memory', 'hot'].includes(c.kind) && c.start >= 0).sort((a, b) => a.start - b.start)[0];
     const atCue = this.engine.loadAt === 'cue' && first;
     this.cuePoint = atCue ? first.start : bar1;
     this.seek(this.cuePoint);
     if (atCue && first.end !== undefined && first.end > first.start) this.setLoop({ start: first.start, end: first.end }, true);
-    this.engine.setAutoGain(this.index, analysis?.loudness);
+    this.engine.setLevel(this.index, analysis);
     this.emit('load');
   }
 
@@ -241,6 +253,17 @@ export class Deck extends EventTarget {
     this.track = track;
     if (analysis) this.analysis = analysis;
     this.emit('cues');
+  }
+
+  /** Where bar 1.1 falls (s). */
+  get bar1Time() { return this.bg ? this.bg.timeOf(bar1Index(this.bg, this.bar1)) : 0; }
+
+  /** A new analysis of the track on this deck: a deck still waiting on bar 1.1 follows it there. */
+  analysed(track, analysis) {
+    if (!this.track || track.id !== this.track.id) return;
+    const waits = !this.playing && Math.abs(this.cuePoint - this.bar1Time) < 0.002 && Math.abs(this.position() - this.cuePoint) < 0.002;
+    this.updateTrack(track, analysis);
+    if (waits && Math.abs(this.bar1Time - this.cuePoint) > 0.0005) { this.cuePoint = this.bar1Time; this.seek(this.cuePoint); }
   }
 
   // ---- transport -----------------------------------------------------------------------------
@@ -974,8 +997,10 @@ export class Deck extends EventTarget {
     if (d > 0.5) d -= 1; if (d < -0.5) d += 1;
     const errSec = d * this.period;
     if (Math.abs(errSec) > 0.25) { this.applySync(true); return; }
-    const bend = Math.abs(errSec) < 0.002 ? 1 : 1 + Math.max(-0.03, Math.min(0.03, errSec * 2));
-    if (Math.abs(bend - this.bend) > 0.0005) this.setBend(bend);
+    // past 2 ms the beats are brought together, all the way: stopping at 2 ms left them 2 ms apart
+    this.closing = Math.abs(errSec) > (this.closing ? 0.0003 : 0.002);
+    const bend = this.closing ? 1 + Math.max(-0.03, Math.min(0.03, errSec * 2)) : 1;
+    if (Math.abs(bend - this.bend) > 0.0002 || (bend === 1 && this.bend !== 1)) this.setBend(bend);
   }
 
   /** Pitch bend from keyboard/jog (hold). */

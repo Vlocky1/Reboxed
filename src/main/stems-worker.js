@@ -100,26 +100,58 @@ async function convert(m) {
   return freed;
 }
 
+const fed = new Map();  // key of the job -> the track, arriving piece by piece
+const jobs = new Map(); // key -> {hold, dropped, saving, quiet, free}: what the app asks of a job at work
+
+/** Between two steps of a job: here it stands aside for a more pressed one, or leaves. */
+async function turn(job, post) {
+  while (job.hold && !job.dropped) {
+    post({ type: 'held' });
+    await new Promise((r) => { job.free = r; });
+    job.free = null;
+  }
+  if (job.dropped) throw new Error('cancelled');
+}
+
 process.parentPort.on('message', async (e) => {
   const m = e.data;
+  if (m.type === 'feed') {
+    if (m.at === 0) { fed.clear(); fed.set(m.key, { left: new Float32Array(m.length), right: new Float32Array(m.length) }); }
+    const t = fed.get(m.key);
+    if (t) { t.left.set(m.left, m.at); t.right.set(m.right, m.at); }
+    return;
+  }
+  const at = jobs.get(m.key);
+  if (m.type === 'listen') { if (at) at.quiet = false; return; }
+  if (m.type === 'hold') { // its files are being written: the engine is free already
+    if (at) { at.hold = true; if (at.saving) process.parentPort.postMessage({ key: m.key, type: 'held' }); }
+    return;
+  }
+  if (m.type === 'go' || m.type === 'drop') { if (at) { at.hold = false; at.dropped ||= m.type === 'drop'; at.free?.(); } return; }
   if (m.type === 'convert') {
-    try { process.parentPort.postMessage({ id: m.id, quality: m.quality, type: 'done', freed: await convert(m) }); } catch (err) {
-      process.parentPort.postMessage({ id: m.id, quality: m.quality, type: 'error', error: String(err?.message ?? err) });
+    try { process.parentPort.postMessage({ key: m.key, id: m.id, quality: m.quality, type: 'done', freed: await convert(m) }); } catch (err) {
+      process.parentPort.postMessage({ key: m.key, id: m.id, quality: m.quality, type: 'error', error: String(err?.message ?? err) });
     }
     return;
   }
   if (m.type === 'bench') {
-    try { process.parentPort.postMessage({ id: m.id, quality: m.quality, type: 'done', speed: await bench(m) }); } catch (err) {
-      process.parentPort.postMessage({ id: m.id, quality: m.quality, type: 'error', error: String(err?.message ?? err) });
+    try { process.parentPort.postMessage({ key: m.key, id: m.id, quality: m.quality, type: 'done', speed: await bench(m) }); } catch (err) {
+      process.parentPort.postMessage({ key: m.key, id: m.id, quality: m.quality, type: 'error', error: String(err?.message ?? err) });
     }
     return;
   }
   if (m.type !== 'separate') return;
-  const { id, quality, left, right } = m;
+  const { key, id, quality } = m;
+  const { left, right } = fed.get(key) ?? { left: new Float32Array(0), right: new Float32Array(0) };
+  fed.delete(key);
   const n = left.length;
-  const post = (msg, transfer) => process.parentPort.postMessage({ id, quality, ...msg }, transfer);
+  const post = (msg, transfer) => process.parentPort.postMessage({ key, id, quality, ...msg }, transfer);
+  const job = { hold: false, dropped: false, saving: false, quiet: !!m.quiet, free: null };
+  jobs.set(key, job);
+  const between = () => turn(job, post);
   let encoders = [];
   try {
+    if (!n) throw new Error('no sound received');
     for (const ch of [left, right]) takeOffsetOut(ch, STEM_RATE); // as the deck does with the track
     // Full-length PCM kept here for the cache file; blocks are copied into it as they finish.
     const pcm = STEM_NAMES.map(() => sharedPcm(n * 2));
@@ -151,16 +183,19 @@ process.parentPort.on('message', async (e) => {
         while (islands.has(solid)) { const end = islands.get(solid); islands.delete(solid); solid = end; }
         if (solid > before) encoders.forEach((e) => e.ready(solid));
       }
+      if (job.quiet) { post({ type: 'block', start, length, pcm: null, env: null, done, total: n }); return; }
       post({ type: 'block', start, length, pcm: blocks, env: envs, done, total: n }, blocks.map((b) => b.buffer).concat(envs.map((v) => v.data.buffer)));
     };
     if (quality === 'fast') {
       const nets = {};
       for (const s of SPLEETER_STEMS) nets[s] = await session(join(m.modelDir, `${s}.fp16.onnx`), m.ep);
-      await separateSpleeter(nets, ort, left, right, { startSample: m.startSample ?? 0, onBlock });
+      await separateSpleeter(nets, ort, left, right, { startSample: m.startSample ?? 0, onBlock, between });
     } else {
       const sess = await session(m.model, m.ep);
-      await separateDemucs(sess, ort, left, right, { startSample: m.startSample ?? 0, onBlock });
+      await separateDemucs(sess, ort, left, right, { startSample: m.startSample ?? 0, onBlock, between });
     }
+    job.saving = true; // the engine is free: the job has nothing to stand aside for
+    if (job.hold) post({ type: 'held' });
     // Cache: write to a temp dir then swap in, so a half-written cache is never used.
     const tmp = `${m.outDir}.part`;
     await rm(tmp, { recursive: true, force: true });
@@ -190,5 +225,5 @@ process.parentPort.on('message', async (e) => {
   } catch (err) {
     encoders.forEach((e) => e.cancel());
     post({ type: 'error', error: String(err?.message ?? err) });
-  }
+  } finally { jobs.delete(key); }
 });

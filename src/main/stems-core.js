@@ -88,31 +88,27 @@ export function mixStats(left, right) {
  * @param {typeof import('onnxruntime-node')} ort
  * @param {Float32Array} left 44.1 kHz
  * @param {Float32Array} right
- * @param {{startSample?: number, onBlock?: Function, onProgress?: Function}} [opts]
+ * @param {{startSample?: number, onBlock?: Function, onProgress?: Function, between?: () => Promise<void>}} [opts]
+ *   between: waited for before each segment (the job can stand aside there)
  */
-export async function separateDemucs(session, ort, left, right, { startSample = 0, onBlock, onProgress } = {}) {
+export async function separateDemucs(session, ort, left, right, { startSample = 0, onBlock, onProgress, between } = {}) {
   const total = left.length;
   const chunks = Math.max(1, Math.ceil(total / STRIDE));
   const win = fadeWindow();
   const { mean, std } = mixStats(left, right);
-  const out = STEM_NAMES.map(() => [new Float32Array(total), new Float32Array(total)]);
-  const weight = new Float32Array(total);
-  const done = new Uint8Array(chunks);
   const input = new Float32Array(2 * SEGMENT);
+  // [kS, kS+OV) is covered by chunks k-1 and k: what the first of the two gave waits here for the other.
+  // Only these seams are kept: the whole track in 32 bits would be 340 MB for 4 minutes.
+  const seams = new Map(); // k -> samples of the 4 stems (2 channels each), already faded
 
-  // Region ownership: [kS, kS+OV) is covered by chunks k-1 and k; [kS+OV, (k+1)S) by chunk k only.
-  const emit = (a, b) => {
-    a = Math.max(0, a); b = Math.min(total, b);
+  const emit = (a, b, value) => {
+    b = Math.min(total, b);
     if (b <= a || !onBlock) return;
-    const stems = out.map((st) => st.map((ch) => {
-      const seg = ch.slice(a, b);
-      for (let i = 0; i < seg.length; i++) seg[i] = (seg[i] / Math.max(weight[a + i], 1e-8)) * std;
-      return seg;
-    }));
-    onBlock(a, b - a, stems);
+    onBlock(a, b - a, STEM_NAMES.map((_, s) => [0, 1].map((ch) => value(s * 2 + ch, new Float32Array(b - a)))));
   };
   const order = orderFrom(chunks, Math.floor(startSample / STRIDE));
   for (let n = 0; n < order.length; n++) {
+    await between?.();
     const k = order[n];
     const start = k * STRIDE;
     const end = Math.min(start + SEGMENT, total);
@@ -124,28 +120,31 @@ export async function separateDemucs(session, ort, left, right, { startSample = 
     }
     const result = await session.run({ mix: new ort.Tensor('float32', input, [1, 2, SEGMENT]) });
     const stems = result.stems.data; // (1, 4, 2, SEGMENT)
-    for (let s = 0; s < 4; s++) {
-      for (let ch = 0; ch < 2; ch++) {
-        const base = (s * 2 + ch) * SEGMENT;
-        const dst = out[s][ch];
-        for (let i = 0; i < len; i++) dst[start + i] += stems[base + i] * win[i];
-      }
-    }
-    for (let i = 0; i < len; i++) weight[start + i] += win[i];
-    done[k] = 1;
-    // Newly final ranges: this chunk's own region, and the overlaps shared with finished neighbours.
-    const ownStart = k === 0 ? 0 : start + OVERLAP;
-    if (k === 0 || done[k - 1]) emit(start, ownStart === 0 ? 0 : start + OVERLAP);
-    emit(ownStart, k + 1 < chunks ? (k + 1) * STRIDE : total);
-    if (k + 1 < chunks && done[k + 1]) emit((k + 1) * STRIDE, (k + 1) * STRIDE + OVERLAP);
+    // A seam: the two chunks that cover it, each with its fade, over the sum of the fades.
+    const seam = (at, from) => {
+      const here = new Float32Array(8 * OVERLAP);
+      for (let c = 0; c < 8; c++) for (let i = 0; i < OVERLAP && from + i < len; i++) here[c * OVERLAP + i] = stems[c * SEGMENT + from + i] * win[from + i];
+      const other = seams.get(at);
+      if (!other) { seams.set(at, here); return; }
+      seams.delete(at);
+      emit(at * STRIDE, at * STRIDE + OVERLAP, (c, seg) => {
+        const o = c * OVERLAP;
+        for (let i = 0; i < seg.length; i++) seg[i] = ((here[o + i] + other[o + i]) / Math.max(win[i] + win[STRIDE + i], 1e-8)) * std;
+        return seg;
+      });
+    };
+    if (k > 0) seam(k, 0);
+    // what this chunk alone covers (the very first samples of the track carry its fade-in)
+    const own = k === 0 ? 0 : OVERLAP;
+    emit(start + own, k + 1 < chunks ? (k + 1) * STRIDE : total, (c, seg) => {
+      const o = c * SEGMENT + own;
+      for (let i = 0; i < seg.length; i++) { const w = win[own + i]; seg[i] = ((stems[o + i] * w) / Math.max(w, 1e-8)) * std; }
+      return seg;
+    });
+    if (k + 1 < chunks) seam(k + 1, STRIDE);
     onProgress?.(n + 1, chunks);
   }
-  for (const stem of out) for (const ch of stem) for (let i = 0; i < total; i++) ch[i] = (ch[i] / Math.max(weight[i], 1e-8)) * std;
-  return out;
 }
-
-// Kept for callers of the previous API.
-export const separateStems = (session, ort, left, right, onProgress) => separateDemucs(session, ort, left, right, { onProgress });
 
 // ---------------------------------------------------------------------------------------------
 // FAST: Spleeter 4stems
@@ -211,7 +210,7 @@ function splitOwn(k, nSplits, nFrames) {
  * @param {{startSample?: number, onBlock?: Function, onProgress?: Function}} [opts]
  * @returns {Promise<Float32Array[][]|null>} full stems in STEM_NAMES order when `keep`, else null
  */
-export async function separateSpleeter(sessions, ort, left, right, { startSample = 0, onBlock, onProgress, keep = false, profile = null } = {}) {
+export async function separateSpleeter(sessions, ort, left, right, { startSample = 0, onBlock, onProgress, between, keep = false, profile = null } = {}) {
   const tic = () => performance.now();
   const prof = (k, t) => { if (profile) profile[k] = (profile[k] ?? 0) + performance.now() - t; };
   const n = left.length;
@@ -224,6 +223,7 @@ export async function separateSpleeter(sessions, ort, left, right, { startSample
   let level = 1;
 
   for (let step = 0; step < order.length; step++) {
+    await between?.();
     const k = order[step];
     const fa = k * SPLIT_STRIDE;
     const fb = Math.min(fa + T, nFrames);

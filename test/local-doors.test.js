@@ -46,7 +46,7 @@ test('agent door: a rebound site name, a page or a wrong token get nothing', asy
     const call = (headers) => ask(port, { method: 'POST', path: '/rpc', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ method: 'get_state', params: { a: 1 } }) });
     assert.equal((await call({ Host: `evil.example:${port}`, 'x-reboxed-token': rpc.token })).status, 403);
     assert.equal((await call({ Origin: 'https://evil.example', 'x-reboxed-token': rpc.token })).status, 403);
-    assert.equal((await call({ 'x-reboxed-token': `${rpc.token.slice(0, -1)}0` })).status, 401);
+    assert.equal((await call({ 'x-reboxed-token': `${rpc.token.slice(0, -1)}${rpc.token.endsWith('0') ? 1 : 0}` })).status, 401);
     const ok = await call({ 'x-reboxed-token': rpc.token });
     assert.equal(ok.status, 200);
     assert.deepEqual(JSON.parse(ok.text), { result: { m: 'get_state', p: { a: 1 } } });

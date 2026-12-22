@@ -2,15 +2,10 @@
 import { tx } from '../../shared/i18n.js';
 import { waveformArrays } from '../analysis/analyzer.js';
 import { PHRASE_COLORS } from '../../shared/dsp/phrase.js';
-import { lerpAt } from '../../shared/dsp/waveform.js';
+import { Pixels, bandMax, paintWave, rgbOf } from '../../shared/wave-paint.js';
 
 /** Stem colours, index = [drums, bass, other(inst), vocals]. Used by waveforms and stem buttons. */
 export const STEM_COLORS = ['#ffa91f', '#3d8dff', '#3ddc84', '#ff4fa3'];
-
-const STYLES = {
-  '3band': { low: '#1d5bff', mid: '#f2971f', high: '#ffffff' },
-  blue: { low: '#1f4fd8', mid: '#3a8cff', high: '#c8e4ff' },
-};
 
 /** Theme colours used on the canvases (read from the CSS variables, refreshed on theme change). */
 const themeColor = { bg: '#0b0c0e', text: '#3a3f45', version: 0 };
@@ -22,143 +17,25 @@ function readTheme() {
 }
 if (typeof window !== 'undefined') { window.addEventListener('reboxed-theme', readTheme); queueMicrotask(readTheme); }
 
+// Sizes on the page, kept by an observer: read at each frame, they would make the browser lay the
+// page out again each time a text has changed.
+const boxes = new WeakMap();
+const boxWatch = typeof ResizeObserver === 'undefined' ? null
+  : new ResizeObserver((list) => { for (const { target } of list) boxes.set(target, { w: target.clientWidth, h: target.clientHeight }); });
+/** Size of an element, in CSS pixels. */
+export function boxOf(el) {
+  let b = boxes.get(el);
+  if (!b) { b = { w: el.clientWidth, h: el.clientHeight }; boxes.set(el, b); boxWatch?.observe(el); }
+  return b;
+}
+
 function fitCanvas(canvas) {
   const dpr = devicePixelRatio || 1;
-  const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
-  const hgt = Math.max(1, Math.round(canvas.clientHeight * dpr));
+  const box = boxOf(canvas);
+  const w = Math.max(1, Math.round(box.w * dpr));
+  const hgt = Math.max(1, Math.round(box.h * dpr));
   if (canvas.width !== w || canvas.height !== hgt) { canvas.width = w; canvas.height = hgt; }
   return { w, h: hgt, dpr };
-}
-
-/** Max of band values over [a, b) points. */
-function bandMax(arr, a, b) {
-  let m = 0;
-  const end = Math.min(arr.length, Math.max(a + 1, b));
-  for (let i = Math.max(0, a); i < end; i++) if (arr[i] > m) m = arr[i];
-  return m;
-}
-
-/** Draw one column of waveform at x with half-height hh around centre cy. */
-function drawColumn(g, style, x, cy, hh, lo, mi, hi, colW) {
-  if (style === 'rgb') {
-    // Rekordbox-like RGB: lows red, mids green, highs blue, normalised on the strongest band so the
-    // colour stays bright and saturated; a lighter core (mids + highs) gives depth.
-    const mx = Math.max(lo, mi, hi);
-    if (!mx) return;
-    const amp = mx / 255;
-    const c = (v) => Math.round(255 * (v / mx) ** 0.65);
-    const r = c(lo); const gr = c(mi); const bl = c(hi);
-    g.fillStyle = `rgb(${r},${gr},${bl})`;
-    g.fillRect(x, cy - amp * hh, colW, amp * hh * 2);
-    const core = (Math.max(mi, hi) / 255) * hh * 0.55;
-    const lift = (v) => Math.round(v + (255 - v) * 0.55);
-    g.fillStyle = `rgb(${lift(r)},${lift(gr)},${lift(bl)})`;
-    g.fillRect(x, cy - core, colW, core * 2);
-    return;
-  }
-  const c = STYLES[style] ?? STYLES['3band'];
-  // Low band is drawn full, mid and high on top (narrower envelopes), as in a 3-band view.
-  const l = (lo / 255) * hh; const m = (mi / 255) * hh * 0.62; const t = (hi / 255) * hh * 0.38;
-  g.fillStyle = c.low; g.fillRect(x, cy - l, colW, l * 2);
-  g.fillStyle = c.mid; g.fillRect(x, cy - m, colW, m * 2);
-  g.fillStyle = c.high; g.fillRect(x, cy - t, colW, t * 2);
-}
-
-/**
- * Zoomed-in column: the real wave (up / down = its top and bottom, 0..1), coloured by the bands
- * at that instant. The band layers follow the wave's shape.
- */
-function drawWave(g, style, x, cy, hh, up, down, lo, mi, hi, colW) {
-  const mx = Math.max(lo, mi, hi);
-  if (!mx || (up <= 0 && down <= 0)) return;
-  const layer = (k) => g.fillRect(x, cy - up * hh * k, colW, (up + down) * hh * k);
-  if (style === 'rgb') {
-    const c = (v) => Math.round(255 * (v / mx) ** 0.65);
-    const r = c(lo); const gr = c(mi); const bl = c(hi);
-    g.fillStyle = `rgb(${r},${gr},${bl})`;
-    layer(1);
-    const lift = (v) => Math.round(v + (255 - v) * 0.55);
-    g.fillStyle = `rgb(${lift(r)},${lift(gr)},${lift(bl)})`;
-    layer((Math.max(mi, hi) / mx) * 0.55);
-    return;
-  }
-  const c = STYLES[style] ?? STYLES['3band'];
-  g.fillStyle = c.low; layer(1); // the whole wave, mids and highs inside it
-  g.fillStyle = c.mid; layer((mi / mx) * 0.62);
-  g.fillStyle = c.high; layer((hi / mx) * 0.38);
-}
-
-/**
- * Waveform body for columns [0, w) starting at time t0: band columns zoomed out, the real wave
- * zoomed in, stem colours when parts are muted. Static in time, so it is drawn once into a strip.
- */
-function paintWave(g, deck, wf, opts, t0, secPerPx, w, h, dpr) {
-  g.fillStyle = themeColor.bg;
-  g.fillRect(0, 0, w, h);
-  const cy = h / 2;
-  const hh = h / 2 - 2 * dpr;
-  const showStems = stemsShown(deck, opts);
-  // Before the start and past the end (the play head can go there): a flat line, the edge marked.
-  const xs = (0 - t0) / secPerPx; const xe = (deck.duration - t0) / secPerPx;
-  if (xs > 0 || xe < w) {
-    g.fillStyle = 'rgba(255,255,255,0.28)';
-    if (xs > 0) g.fillRect(0, Math.round(cy), Math.min(w, xs), Math.max(1, dpr));
-    if (xe < w) g.fillRect(Math.max(0, xe), Math.round(cy), w - Math.max(0, xe), Math.max(1, dpr));
-    g.fillStyle = 'rgba(255,255,255,0.5)';
-    if (xs > 0 && xs < w) g.fillRect(Math.round(xs) - dpr, 0, Math.max(1, dpr), h);
-    if (xe > 0 && xe < w) g.fillRect(Math.round(xe), 0, Math.max(1, dpr), h);
-  }
-  if (wf) {
-    const step = Math.max(1, Math.round(dpr));
-    if (showStems) g.globalAlpha = 0.22;
-    // Zoomed in (a band point spans more than a column): the real wave from the fine peaks, with
-    // the band colours interpolated. Zoomed out: band peaks per column (simplified view).
-    const fine = deck.fine;
-    const pointsPerCol = secPerPx * step * wf.pps;
-    for (let x = 0; x < w; x += step) {
-      const ta = t0 + x * secPerPx;
-      if (ta < 0 || ta > deck.duration) continue;
-      const tb = ta + secPerPx * step;
-      if (pointsPerCol < 1.5) {
-        const at = ((ta + tb) / 2) * wf.pps;
-        const lo = lerpAt(wf.low, at); const mi = lerpAt(wf.mid, at); const hi = lerpAt(wf.high, at);
-        if (fine) {
-          const fa = Math.floor(ta * fine.pps);
-          const fb = Math.min(fine.max.length, Math.max(fa + 1, Math.floor(tb * fine.pps)));
-          let top = 0; let bottom = 0;
-          for (let i = fa; i < fb; i++) { if (fine.max[i] > top) top = fine.max[i]; if (fine.min[i] < bottom) bottom = fine.min[i]; }
-          drawWave(g, opts.style, x, cy, hh, top / 127, -bottom / 127, lo, mi, hi, step);
-        } else {
-          drawColumn(g, opts.style, x, cy, hh, lo, mi, hi, step);
-        }
-        continue;
-      }
-      const pa = Math.floor(ta * wf.pps);
-      const pb = Math.floor(tb * wf.pps);
-      drawColumn(g, opts.style, x, cy, hh, bandMax(wf.low, pa, pb), bandMax(wf.mid, pa, pb), bandMax(wf.high, pa, pb), step);
-    }
-    g.globalAlpha = 1;
-  }
-  if (showStems) {
-    const pps = deck.stemEnvPps ?? 150;
-    const step = Math.max(1, Math.round(dpr));
-    // Draw loud parts first so quieter ones stay visible on top: drums, bass, other, vocals.
-    for (const st of [0, 1, 2, 3]) {
-      const env = deck.stemEnv[st];
-      const gain = deck.stemGains[st];
-      g.fillStyle = gain === 0 ? 'rgba(90,90,96,0.55)' : STEM_COLORS[st];
-      g.globalAlpha = gain === 0 ? 1 : 0.35 + 0.55 * gain;
-      for (let x = 0; x < w; x += step) {
-        const ta = t0 + x * secPerPx;
-        if (ta < 0 || ta > deck.duration) continue;
-        const smooth = secPerPx * step * pps < 1.5; // zoomed in: interpolate instead of steps
-        const v = (smooth ? lerpAt(env, (ta + secPerPx * step / 2) * pps) : bandMax(env, Math.floor(ta * pps), Math.floor((ta + secPerPx * step) * pps))) / 255;
-        const hgt = Math.min(1, v * 1.6) * hh;
-        if (hgt > 0.5) g.fillRect(x, cy - hgt, step, hgt * 2);
-      }
-    }
-    g.globalAlpha = 1;
-  }
 }
 
 /** Stem-coloured waveform: shows what each part does and which parts are muted. */
@@ -167,25 +44,56 @@ function stemsShown(deck, opts) {
   return !!deck.stemEnv && mode !== 'off' && (mode === 'always' || deck.stemGains.some((x) => x < 1));
 }
 
-/**
- * The waveform body is cached in a strip three screens wide (one either side of the view). Each
- * frame copies the visible part; the strip is redrawn only when the view leaves it or something it
- * shows changes (track, zoom / tempo, size, colours, stems). Saves most of the drawing per frame.
- */
-function stripFor(canvas, deck, wf, opts, t0, secPerPx, w, h, dpr) {
-  const st = canvas._strip ?? (canvas._strip = { el: document.createElement('canvas'), key: '' });
-  const showStems = stemsShown(deck, opts);
-  const key = [deck.track?.id, deck.duration, w, h, dpr, secPerPx.toPrecision(9), opts.style, themeColor.version, !!wf, !!deck.fine,
-    showStems ? `${deck.stemGains.join()}|${(deck.stemRanges ?? []).length}|${deck.stemCoverage?.().toFixed(4)}` : '-'].join('|');
-  const sw = w * 3;
-  const inside = st.key === key && t0 >= st.t0 && t0 + w * secPerPx <= st.t0 + sw * secPerPx;
-  if (!inside || st.wf !== wf || st.fine !== deck.fine || st.env !== deck.stemEnv) {
-    if (st.el.width !== sw || st.el.height !== h) { st.el.width = sw; st.el.height = h; }
-    st.t0 = t0 - w * secPerPx;
-    st.key = key; st.wf = wf; st.fine = deck.fine; st.env = deck.stemEnv;
-    paintWave(st.el.getContext('2d'), deck, wf, opts, st.t0, secPerPx, sw, h, dpr);
+// The body of the scrolling waveform is made of small pictures (tiles) laid side by side. Each frame
+// shows those in view and prepares at most one more ahead of the play head: nothing big ever has to
+// be drawn between two frames, which made the view jerk every few seconds and at each tempo move.
+const TILE = 240; // px, a multiple of every column width
+const REST_MS = 140; // a tempo that moves stretches the tiles; painted again once it rests
+const PAINT_MS = 2.5; // most of the time spent painting in one frame, per deck
+const picture = { px: null, data: null }; // shared: the last tile painted
+
+function paintTile(st, k) {
+  const el = st.free.pop() ?? document.createElement('canvas');
+  if (el.width !== TILE || el.height !== st.h) { el.width = TILE; el.height = st.h; }
+  if (picture.px?.h !== st.h) { picture.px = new Pixels(TILE, st.h); picture.data = new ImageData(picture.px.data, TILE, st.h); }
+  paintWave(picture.px, st.src, { t0: k * TILE * st.spp, spp: st.spp, dpr: st.dpr, style: st.style, bg: st.bg });
+  el.getContext('2d').putImageData(picture.data, 0, 0);
+  st.map.set(k, el);
+  return el;
+}
+
+function drawBody(g, canvas, deck, wf, opts, { t0, spp, w, h, dpr }) {
+  const st = canvas._tiles ??= { map: new Map(), free: [], key: '' };
+  const now = performance.now();
+  const drop = () => { for (const el of st.map.values()) if (st.free.length < 24) st.free.push(el); st.map.clear(); };
+  const stems = stemsShown(deck, opts);
+  const key = `${deck.track?.id}|${deck.duration}|${h}|${dpr}|${opts.style}|${themeColor.version}|${stems ? `${deck.stemGains.join()}|${(deck.stemRanges ?? []).length}|${deck.stemCoverage?.().toFixed(4)}` : '-'}`;
+  if (st.key !== key || st.wf !== wf || st.fine !== deck.fine || st.env !== deck.stemEnv) {
+    drop();
+    Object.assign(st, { key, wf, fine: deck.fine, env: deck.stemEnv, spp, want: spp, h, dpr, style: opts.style, bg: rgbOf(themeColor.bg),
+      src: { duration: deck.duration, wf, fine: deck.fine, stems: stems ? { env: deck.stemEnv, gains: [...deck.stemGains], pps: deck.stemEnvPps ?? 150 } : null } });
+  } else if (st.spp !== spp) {
+    if (st.want !== spp) { st.want = spp; st.wantAt = now; }
+    const stretch = st.spp / spp;
+    if (stretch > 1.25 || stretch < 0.8 || now - st.wantAt > REST_MS) { drop(); st.spp = spp; }
   }
-  return st;
+  const sec = TILE * st.spp;
+  const k0 = Math.floor(t0 / sec + 1e-6); const k1 = Math.floor((t0 + w * spp) / sec - 1e-6);
+  const mid = (k0 + k1) / 2;
+  // missing pieces: from the play head outwards, as many as the time of a frame allows, then the next ones
+  const missing = [];
+  for (let k = k0; k <= k1; k++) if (!st.map.has(k)) missing.push(k);
+  missing.sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid));
+  for (const [i, k] of missing.entries()) { if (i > 1 && performance.now() - now > PAINT_MS) break; paintTile(st, k); }
+  if (!missing.length && deck.playing) { const next = [k1 + 1, k1 + 2, k0 - 1].find((k) => !st.map.has(k)); if (next !== undefined) paintTile(st, next); }
+  for (const k of st.map.keys()) if (k < k0 - 2 || k > k1 + 4) { st.free.push(st.map.get(k)); st.map.delete(k); }
+
+  const xOf = (k) => Math.round((k * sec - t0) / spp);
+  for (let k = k0; k <= k1; k++) {
+    const x = xOf(k); const x1 = xOf(k + 1); const el = st.map.get(k);
+    if (el) g.drawImage(el, 0, 0, TILE, h, x, 0, x1 - x, h);
+    else { g.fillStyle = themeColor.bg; g.fillRect(x, 0, x1 - x, h); }
+  }
 }
 
 /**
@@ -206,15 +114,18 @@ export function drawDetail(canvas, deck, opts) {
     g.fillText(deck.loading ? tx('Loading…') : tx`Deck ${deck.index + 1} — drop a track`, cx, h / 2 + 4 * dpr);
     return;
   }
-  const pos = deck.position();
+  const pos = deck.shownPosition();
   const span = opts.spanSec;
   const secPerPx = span / w;
-  // Whole device pixels: the strip copy stays sharp (no resampling) and the view moves smoothly.
+  // Nothing moved: a deck at rest is drawn 20 times a second (its cues, its grid may change).
+  const still = `${pos}|${span}|${w}|${h}`;
+  const now = performance.now();
+  if (canvas._still === still && now - canvas._at < 50) return;
+  canvas._still = still; canvas._at = now;
+  // Whole device pixels: the picture stays sharp (no resampling).
   const t0 = Math.round((pos - cx * secPerPx) / secPerPx) * secPerPx;
 
-  // Waveform body from the cached strip.
-  const strip = stripFor(canvas, deck, wf, opts, t0, secPerPx, w, h, dpr);
-  g.drawImage(strip.el, Math.round((t0 - strip.t0) / secPerPx), 0, w, h, 0, 0, w, h);
+  drawBody(g, canvas, deck, wf, opts, { t0, spp: secPerPx, w, h, dpr });
 
   if (!wf) {
     g.fillStyle = themeColor.text; g.font = `${11 * dpr}px system-ui`; g.textAlign = 'center';
@@ -306,7 +217,7 @@ export function drawDetail(canvas, deck, opts) {
     g.beginPath(); g.moveTo(x - 5 * dpr, 0); g.lineTo(x + 5 * dpr, 0); g.lineTo(x, 7 * dpr); g.fill();
   }
   // Slip ghost play head
-  const slip = deck.slipPosition();
+  const slip = deck.slipPosition(deck.engine.shownTime);
   if (slip !== null) {
     g.fillStyle = 'rgba(80,200,255,0.8)';
     g.fillRect(Math.round((slip - t0) / secPerPx), 0, dpr, h);
@@ -391,23 +302,32 @@ export class Overview {
   draw(style) {
     const { canvas, deck } = this;
     const { w, h, dpr } = fitCanvas(canvas);
-    const g = canvas.getContext('2d');
     const wf = waveformArrays(deck.analysis);
     const key = `${deck.track?.id}|${w}|${h}|${style}|${!!wf}|${themeColor.version}`;
+    // The play head crosses a pixel here a few times a second: nothing to draw in between (its cues
+    // and its loop are looked at ten times a second).
+    const pos = deck.shownPosition();
+    const at = deck.loaded ? Math.round((pos / deck.duration) * w) : 0;
+    const now = performance.now();
+    if (key === this.cacheKey && at === this.at && now - this.drawn < 100) return;
+    this.at = at; this.drawn = now;
+    const g = canvas.getContext('2d');
     if (key !== this.cacheKey) {
       this.cacheKey = key;
       this.image = document.createElement('canvas');
       this.image.width = w; this.image.height = h;
       const ig = this.image.getContext('2d');
-      ig.fillStyle = themeColor.bg; ig.fillRect(0, 0, w, h);
+      const px = new Pixels(w, h);
+      px.clear(rgbOf(themeColor.bg));
       if (wf && deck.duration) {
         const n = wf.low.length;
         for (let x = 0; x < w; x++) {
           const a = Math.floor((x / w) * n); const b = Math.floor(((x + 1) / w) * n);
           // Overview drawn from the baseline up, like a CDJ overview.
-          drawColumn(ig, style, x, h, h - 1, bandMax(wf.low, a, b), bandMax(wf.mid, a, b), bandMax(wf.high, a, b), 1);
+          px.column(style, x, 1, h, h - 1, bandMax(wf.low, a, b), bandMax(wf.mid, a, b), bandMax(wf.high, a, b));
         }
       }
+      ig.putImageData(new ImageData(px.data, w, h), 0, 0);
     }
     g.drawImage(this.image, 0, 0);
     if (!deck.loaded) return;
@@ -425,7 +345,6 @@ export class Overview {
       g.fillStyle = '#25e6d6';
       for (const [a, b] of deck.stemRanges) g.fillRect(px(a / 44100), h - 4 * dpr, Math.max(dpr, px(b / 44100) - px(a / 44100)), 4 * dpr);
     }
-    const pos = deck.position();
     g.fillStyle = 'rgba(0,0,0,0.45)';
     g.fillRect(0, 0, px(pos), h);
     // Saved loops: a tinted band, wide enough to see even when it lasts a few beats.

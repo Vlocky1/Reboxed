@@ -5,11 +5,13 @@
 // cache of older versions: <app folder>/stems/<trackId>/<quality>/ (.pcm stays readable).
 //   fast : Spleeter 4stems ONNX (4 x 19.7 MB, Apache-2.0 export of Deezer's MIT weights)
 //   hq   : HT-Demucs v4 ONNX (166 MB, MIT)
-import { utilityProcess, net } from 'electron';
+import { utilityProcess, net, powerSaveBlocker } from 'electron';
 import { createWriteStream } from 'node:fs';
-import { access, copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { constants as osConstants, setPriority } from 'node:os';
+import { StemLine } from './stem-line.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HF = 'https://huggingface.co';
@@ -33,6 +35,10 @@ const safe = (id) => String(id).replace(/[^\w-]/g, '_');
 export const STEMS_META = 'reboxed-stems.json';
 const META_FILES = [STEMS_META, 'rbclone-stems.json', 'meta.json'];
 const trackName = (p) => basename(p, extname(p));
+const SLICE = 1 << 16; // samples of a track sent at once to the stem process
+const SILENT_MS = 5 * 60e3; // a stem process that says nothing for that long is stuck
+/** Which stem process a job runs in. */
+const kindOf = (job) => (job.ep === 'cuda' ? 'cuda' : 'ort');
 
 export class StemService {
   /**
@@ -46,12 +52,26 @@ export class StemService {
     this.modelDir = join(appDir, 'models');
     this.overrides = {};            // quality -> dir/file (dev & smoke tests)
     this.root = join(appDir, 'stems'); // legacy cache by track id
-    this.queue = [];
-    this.busy = false;
+    this.line = new StemLine({
+      start: (job) => this.startJob(job).catch((err) => this.over(job, () => job.reject(err))),
+      hold: (job) => this.tell(job, 'hold'),
+      go: (job) => { this.heard = Date.now(); this.calm(job); this.tell(job, 'go'); },
+    });
+    this.keys = 0;
+    this.awake = null;              // id of the blocker that keeps the computer from sleeping
     /** Stem processes: 'ort' (bundled onnxruntime: CPU, WebGPU, DirectML) and 'cuda' (NVIDIA engine). */
     this.children = {};
     this.nvidia = null;             // NvidiaEngine, set by main.js
     this.download = null;           // {quality, received, total}
+    this.fed = new Map();           // id -> {left, right}: tracks coming in from the page, piece by piece
+    this.heard = 0;
+    // a driver can hang without crashing: the process is stopped, the job goes on like after a crash
+    setInterval(() => {
+      const job = this.line.current;
+      if (!job?.sent || Date.now() - this.heard < SILENT_MS) return;
+      console.warn('stems: no news from the engine, stopped', job.ep, job.quality);
+      this.children[kindOf(job)]?.kill();
+    }, 30e3).unref();
   }
 
   modelPath(quality, file) {
@@ -70,8 +90,8 @@ export class StemService {
     return {
       models: { fast: await this.hasModel('fast'), hq: await this.hasModel('hq') },
       downloading: this.download,
-      queue: this.queue.length + (this.busy ? 1 : 0),
-      current: this.current ? { id: this.current.id, quality: this.current.quality } : null,
+      queue: this.line.size,
+      current: this.line.current ? { id: this.line.current.id, quality: this.line.current.quality } : null,
     };
   }
 
@@ -86,14 +106,19 @@ export class StemService {
         try { if ((await stat(dest)).size === f.size) { this.download.received += f.size; continue; } } catch { /* fetch it */ }
         await mkdir(dirname(dest), { recursive: true });
         const part = `${dest}.part`;
-        const res = await net.fetch(f.url);
-        if (!res.ok) throw new Error(`HTTP ${res.status} for ${f.name}`);
+        // a connection that dies without a word: the download fails after a minute instead of waiting for ever
+        const stop = new AbortController();
+        let alive = setTimeout(() => stop.abort(), 60e3);
+        const res = await net.fetch(f.url, { signal: stop.signal });
+        if (!res.ok) { clearTimeout(alive); throw new Error(`HTTP ${res.status} for ${f.name}`); }
         const out = createWriteStream(part);
         const reader = res.body.getReader();
         let last = 0;
         for (;;) {
           const { done, value } = await reader.read();
+          clearTimeout(alive);
           if (done) break;
+          alive = setTimeout(() => stop.abort(), 60e3);
           if (!out.write(value)) await new Promise((r) => out.once('drain', r));
           this.download.received += value.length;
           if (this.download.received - last > 1_000_000) { last = this.download.received; this.send('stems:download', quality, this.download.received, total); }
@@ -246,17 +271,74 @@ export class StemService {
   /** Clear the legacy hidden cache; stems in the database / music folders are the DJ's files and stay. */
   async removeAll() { await rm(this.root, { recursive: true, force: true }); }
 
+  /** Free space where the stems of a track go (bytes), null when the drive does not say. */
+  async space(trackPath) {
+    for (let dir = this.storage.stemsRoot ?? (trackPath ? this.besideDir(trackPath) : this.root); ; dir = dirname(dir)) {
+      try { const s = await statfs(dir); return s.bavail * s.bsize; } catch { if (dir === dirname(dir)) return null; } // not made yet: its parent
+    }
+  }
+
   /**
-   * Queue a separation. left/right: 44.1 kHz Float32Arrays. Blocks are streamed to the renderer
-   * as 'stems:block' while the job runs. `urgent` jobs (a deck asked for stems) go first.
+   * One piece of a track on its way to `separate` (44.1 kHz). A track is 80 MB: copied in one go from
+   * one process to the next, it held the window for 50 to 150 ms, in the middle of a mix.
    */
-  separate(id, left, right, { quality = 'fast', ep = 'cpu', startSample = 0, urgent = false, trackPath = null, format = 'mp3', kbps = 256 } = {}) {
+  feed(id, length, at, left, right) {
+    let t = this.fed.get(id);
+    if (!t || at === 0) { t = { left: new Float32Array(length), right: new Float32Array(length) }; this.fed.set(id, t); }
+    t.left.set(left, at); t.right.set(right, at);
+  }
+
+  /**
+   * Queue a separation of the track received by `feed`. Blocks are streamed to the renderer as
+   * 'stems:block' while the job runs (`quiet`: only the progress, no deck holds the track).
+   * `urgent`: a deck asked, it goes first; `background`: after everything else, at low priority.
+   */
+  separate(id, { quality = 'fast', ep = 'cpu', startSample = 0, urgent = false, background = false, quiet = false, trackPath = null, format = 'mp3', kbps = 256 } = {}) {
+    const { left, right } = this.fed.get(id) ?? {};
+    this.fed.delete(id);
+    if (!left) return Promise.reject(new Error('no sound received'));
     return new Promise((resolve, reject) => {
-      const job = { id, left, right, quality, ep, startSample, trackPath, format, kbps, resolve, reject };
-      if (urgent) this.queue.unshift(job); else this.queue.push(job);
-      this.pump();
+      this.line.add({ key: ++this.keys, id, left, right, quality, ep, startSample, urgent, background, canHold: true, quiet, trackPath, format, kbps, resolve, reject });
     });
   }
+
+  /** The background stands aside (paused, or a deck plays), or goes on. */
+  hush(on) { this.line.hush(on); this.keepAwake(); }
+
+  /** A computer that goes to sleep stops the separation: not while there is work. */
+  keepAwake() {
+    const on = !!this.line.current;
+    if (on && this.awake === null) this.awake = powerSaveBlocker.start('prevent-app-suspension');
+    else if (!on && this.awake !== null) { powerSaveBlocker.stop(this.awake); this.awake = null; }
+  }
+
+  /** The background works with what the computer has left; what a deck asks comes at full speed. */
+  calm(job) {
+    const child = this.children[kindOf(job)];
+    const { PRIORITY_LOW, PRIORITY_BELOW_NORMAL, PRIORITY_NORMAL } = osConstants.priority;
+    const level = !job.background ? PRIORITY_NORMAL : job.ep === 'cpu' ? PRIORITY_LOW : PRIORITY_BELOW_NORMAL;
+    const set = () => { try { setPriority(child.pid, level); } catch { /* not allowed: as it is */ } };
+    if (child?.pid) set(); else child?.once('spawn', set);
+  }
+
+  tell(job, type) { this.children[kindOf(job)]?.postMessage({ type, key: job.key }); }
+
+  /**
+   * A deck took the track of a quiet job: it gets the sound of the blocks still to come. `wanted`: it
+   * asks for the stems, the job is no longer one of the background.
+   */
+  listen(id, wanted = false) {
+    for (const j of this.jobsOf(id)) {
+      j.quiet = false;
+      if (j.sent) this.tell(j, 'listen');
+      if (!wanted || j.urgent) continue;
+      Object.assign(j, { urgent: true, background: false });
+      this.calm(j);
+      if (this.line.queue.includes(j)) { this.line.queue = this.line.queue.filter((x) => x !== j); this.line.add(j); } else this.line.pump();
+    }
+  }
+
+  jobsOf(id) { return [this.line.current, this.line.aside, ...this.line.queue].filter((j) => j?.id === id); }
 
   /**
    * The stem process for an engine. The NVIDIA engine has its own process: it loads another
@@ -270,22 +352,20 @@ export class StemService {
     this.children[kind] = child;
     child.on('message', (m) => this.onChild(m));
     child.on('exit', (code) => {
-      const job = this.current;
       this.children[kind] = null;
-      if (!job || (job.ep === 'cuda' ? 'cuda' : 'ort') !== kind) return;
-      this.current = null;
-      this.busy = false;
-      if (job.cancelled) {
-        job.reject(new Error('cancelled'));
-      } else if (job.bench) {
-        job.resolve({ crashed: true, code }); // this engine crashes on this computer: Auto avoids it
-      } else if (job.ep !== 'cpu') {
-        this.send('stems:fallback', job.id, job.ep, job.quality); // GPU provider crashed natively: retry on CPU
-        this.queue.unshift({ ...job, ep: 'cpu' });
-      } else {
-        job.reject(new Error(`Stem process exited (${code})`));
+      const { aside, current: job } = this.line;
+      if (aside && kindOf(aside) === kind) { // it stood aside in that process: it starts again, in front of its kind
+        this.line.aside = null;
+        if (aside.cancelled) aside.reject(new Error('cancelled')); else this.line.add({ ...aside }, { first: true });
       }
-      this.pump();
+      if (!job || kindOf(job) !== kind) { this.line.pump(); return; }
+      if (job.cancelled) this.over(job, () => job.reject(new Error('cancelled')));
+      else if (job.bench) this.over(job, () => job.resolve({ crashed: true, code })); // this engine crashes on this computer: Auto avoids it
+      else if (job.ep !== 'cpu') {
+        this.send('stems:fallback', job.id, job.ep, job.quality); // GPU provider crashed natively: retry on CPU
+        this.line.current = null;
+        this.line.add({ ...job, ep: 'cpu' }, { first: true });
+      } else this.over(job, () => job.reject(new Error(`Stem process exited (${code})`)));
     });
     return child;
   }
@@ -304,9 +384,7 @@ export class StemService {
     for (const dir of dirs.values()) {
       try {
         const r = await new Promise((resolve, reject) => {
-          const job = { id: `convert:${dir}`, quality: 'convert', ep: 'cpu', convert: { dir, kbps }, resolve, reject };
-          this.queue.push(job);
-          this.pump();
+          this.line.add({ key: ++this.keys, id: `convert:${dir}`, quality: 'convert', ep: 'cpu', convert: { dir, kbps }, resolve, reject });
         });
         report.converted++; report.freed += r.freed;
       } catch { report.failed++; }
@@ -321,8 +399,7 @@ export class StemService {
    */
   bench(quality, ep, seconds) {
     return new Promise((resolve) => {
-      this.queue.push({ id: `bench:${quality}:${ep}`, bench: true, quality, ep, seconds, resolve, reject: (err) => resolve({ error: err.message }) });
-      this.pump();
+      this.line.add({ key: ++this.keys, id: `bench:${quality}:${ep}`, bench: true, quality, ep, seconds, resolve, reject: (err) => resolve({ error: err.message }) });
     });
   }
 
@@ -331,49 +408,69 @@ export class StemService {
    * again for the next job). The job's promise fails with 'cancelled'.
    */
   cancel(id) {
-    const i = this.queue.findIndex((j) => j.id === id && !j.bench && !j.convert);
-    if (i >= 0) { const [job] = this.queue.splice(i, 1); job.reject(new Error('cancelled')); return true; }
-    const job = this.current;
-    if (!job || job.id !== id || job.bench || job.convert) return false;
-    job.cancelled = true;
-    this.children[job.ep === 'cuda' ? 'cuda' : 'ort']?.kill();
-    return true;
+    const jobs = this.jobsOf(id).filter((j) => !j.bench && !j.convert && !j.cancelled);
+    for (const job of jobs) {
+      job.cancelled = true;
+      if (this.line.queue.includes(job)) { this.over(job, () => job.reject(new Error('cancelled'))); continue; }
+      if (!job.sent) continue; // on its way to the engine: startJob sees it
+      // alone in its process: stopped at once; else it leaves at its next step and the other one goes on
+      const other = job === this.line.current ? this.line.aside : this.line.current;
+      if (job === this.line.aside || (other && kindOf(other) === kindOf(job))) this.tell(job, 'drop');
+      else this.children[kindOf(job)]?.kill();
+    }
+    return jobs.length > 0;
   }
 
-  async pump() {
-    if (this.busy || !this.queue.length) return;
-    const job = this.queue.shift();
+  /** Nobody is there any more to hear the answers (the page died). */
+  cancelAll() { for (const j of [...this.line.queue, this.line.aside, this.line.current]) if (j) this.cancel(j.id); }
+
+  /** End of a job: its answer, then the next one starts. */
+  over(job, answer) {
+    answer();
+    this.line.out(job);
+    this.keepAwake();
+  }
+
+  async startJob(job) {
+    this.heard = Date.now();
+    this.keepAwake();
     if (job.ep === 'cuda' && !(await this.nvidia?.installed())) {
-      if (job.bench) { job.resolve({ error: 'NVIDIA engine not installed' }); this.pump(); return; }
+      if (job.bench) { this.over(job, () => job.resolve({ error: 'NVIDIA engine not installed' })); return; }
       job.ep = 'cpu'; // not installed (or removed): the CPU does it
     }
     if (job.bench) {
-      if (!(await this.hasModel(job.quality))) { job.resolve({ error: 'model not downloaded' }); this.pump(); return; }
-      this.busy = true;
-      this.current = job;
-      this.ensureChild(job.ep).postMessage({
-        type: 'bench', id: job.id, quality: job.quality, ep: job.ep, seconds: job.seconds,
+      if (!(await this.hasModel(job.quality))) { this.over(job, () => job.resolve({ error: 'model not downloaded' })); return; }
+      const child = this.ensureChild(job.ep);
+      this.calm(job);
+      this.line.sent(job);
+      child.postMessage({
+        type: 'bench', key: job.key, id: job.id, quality: job.quality, ep: job.ep, seconds: job.seconds,
         modelDir: this.overrides.fast ?? join(this.modelDir, 'spleeter'), model: this.overrides.hq ?? join(this.modelDir, MODELS.hq.files[0].name),
       });
       return;
     }
     if (job.convert) {
-      this.busy = true;
-      this.current = job;
-      this.ensureChild('cpu').postMessage({ type: 'convert', id: job.id, quality: job.quality, ...job.convert, metaFile: STEMS_META });
+      const child = this.ensureChild('cpu');
+      this.calm(job);
+      this.line.sent(job);
+      child.postMessage({ type: 'convert', key: job.key, id: job.id, quality: job.quality, ...job.convert, metaFile: STEMS_META });
       return;
     }
-    if (!(await this.hasModel(job.quality))) {
-      job.reject(new Error(`${MODELS[job.quality].label} model not downloaded (Preferences > Stems)`));
-      this.pump();
-      return;
-    }
-    this.busy = true;
-    this.current = job;
+    if (!(await this.hasModel(job.quality))) throw new Error(`${MODELS[job.quality].label} model not downloaded (Preferences > Stems)`);
     job.outDir = await this.outDirFor(job);
+    if (job.cancelled) throw new Error('cancelled');
     const fastDir = this.overrides.fast ?? join(this.modelDir, 'spleeter');
-    this.ensureChild(job.ep).postMessage({
-      type: 'separate', id: job.id, quality: job.quality, left: job.left, right: job.right, ep: job.ep, startSample: job.startSample,
+    const child = this.ensureChild(job.ep);
+    this.calm(job);
+    for (let at = 0; at < job.left.length; at += SLICE) {
+      child.postMessage({ type: 'feed', key: job.key, length: job.left.length, at, left: job.left.slice(at, at + SLICE), right: job.right.slice(at, at + SLICE) });
+      if ((at / SLICE) % 4 === 3) await new Promise((r) => setImmediate(r));
+      if (this.line.current !== job) return; // its process died meanwhile: 'exit' took care of the job
+      if (job.cancelled) throw new Error('cancelled');
+    }
+    this.line.sent(job);
+    child.postMessage({
+      type: 'separate', key: job.key, id: job.id, quality: job.quality, quiet: job.quiet, ep: job.ep, startSample: job.startSample,
       modelDir: fastDir, model: this.overrides.hq ?? join(this.modelDir, MODELS.hq.files[0].name), outDir: job.outDir, trackPath: job.trackPath,
       format: job.format, kbps: job.kbps,
     });
@@ -381,19 +478,20 @@ export class StemService {
   }
 
   onChild(m) {
-    const job = this.current;
-    if (!job || m.id !== job.id) return;
+    this.heard = Date.now();
+    const job = [this.line.current, this.line.aside].find((j) => j && j.key === m.key);
+    if (!job) return;
+    if (m.type === 'held') { this.line.held(job); return; }
     if (m.type === 'block') {
       this.send('stems:block', m.id, m.quality, m.start, m.length, m.pcm, m.env, m.done, m.total);
       return;
     }
     if (m.type === 'saving') { this.send('stems:job', m.id, m.quality, 'saving', m.done, m.total); return; }
-    this.current = null;
-    this.busy = false;
-    if (job.bench) job.resolve(m.type === 'done' ? { speed: m.speed } : { error: m.error });
-    else if (m.type === 'done') job.resolve(job.convert ? m : { ...m.meta, dir: job.outDir });
-    else job.reject(new Error(m.error));
-    if (!job.convert && !job.bench) this.send('stems:job', job.id, job.quality, m.type);
-    this.pump();
+    this.over(job, () => {
+      if (job.bench) job.resolve(m.type === 'done' ? { speed: m.speed } : { error: m.error });
+      else if (m.type === 'done') job.resolve(job.convert ? m : { ...m.meta, dir: job.outDir });
+      else job.reject(new Error(job.cancelled ? 'cancelled' : m.error));
+      if (!job.convert && !job.bench) this.send('stems:job', job.id, job.quality, m.type);
+    });
   }
 }

@@ -56,8 +56,10 @@ export function themeVars(settings = {}) {
 export function animMode(settings = {}) {
   const forced = document.documentElement.dataset.animForce;
   if (forced) return forced;
-  if (settings.animations) return settings.animations;
-  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'off' : 'full';
+  const wanted = settings.animations || (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'off' : 'full');
+  // a computer too busy to draw them (renderer/guard.js): one step less until it goes better
+  if (document.documentElement.hasAttribute('data-anim-less')) return wanted === 'full' ? 'light' : 'off';
+  return wanted;
 }
 
 /** Apply theme, accent, size and top bar style to the page. */

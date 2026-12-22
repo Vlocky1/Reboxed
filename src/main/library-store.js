@@ -1,4 +1,4 @@
-import { access, copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { rebasePaths } from '../shared/portable-paths.js';
@@ -21,18 +21,54 @@ export class LibraryStore {
   }
 
   async load() {
+    await writing.get(this.libraryFile)?.catch(() => {}); // a save on its way: the file as it will be
     try {
-      const data = JSON.parse(await readFile(this.libraryFile, 'utf8'));
+      const raw = JSON.parse(await readFile(this.libraryFile, 'utf8'));
       // The database folder moved (or its removable drive got another letter): paths follow.
-      return rebasePaths(data, data.dbDir ?? this.legacyDir, this.dir);
+      const data = rebasePaths(raw, raw.dbDir ?? this.legacyDir, this.dir);
+      this.keep(data);
+      this.tidy().catch(() => {});
+      return data;
     } catch (err) {
       if (err.code === 'ENOENT') return { version: LIBRARY_VERSION, tracks: [], playlists: [], settings: {} };
       throw err;
     }
   }
 
-  async save(data) {
-    await this.writeAtomic(this.libraryFile, JSON.stringify({ ...data, version: LIBRARY_VERSION, dbDir: this.dir }));
+  async save({ tracks = [], ...rest }) {
+    this.keep({ tracks });
+    await this.write(rest);
+  }
+
+  /**
+   * What changed since the last save: `tracks` new or changed, `gone` removed ids, `count` how many
+   * there must be then. Copying and writing out a whole collection for each change held the window
+   * for a moment. false: this is not the collection known here, the page must send it whole.
+   */
+  async saveChanges({ tracks, gone, count, ...rest }) {
+    if (!this.texts) return false;
+    for (const id of gone) this.texts.delete(id);
+    for (const t of tracks) this.texts.set(t.id, JSON.stringify(t));
+    if (this.texts.size !== count) { this.texts = null; return false; }
+    await this.write(rest);
+    return true;
+  }
+
+  /** The tracks as the file has them, each one ready to be written. */
+  keep({ tracks }) { this.texts = new Map((tracks ?? []).map((t) => [t.id, JSON.stringify(t)])); }
+
+  write(rest) {
+    const tail = JSON.stringify({ ...rest, version: LIBRARY_VERSION, dbDir: this.dir });
+    return this.writeAtomic(this.libraryFile, `{"tracks":[${[...this.texts.values()].join(',')}],${tail.slice(1)}`);
+  }
+
+  /** Saves cut short (computer switched off, Reboxed killed) leave a temporary file: useless once the library was read. */
+  async tidy() {
+    for (const name of await readdir(this.dir)) {
+      if (!/^library\.json\.\d+-\d+\.tmp$/.test(name)) continue;
+      const file = join(this.dir, name);
+      if (Date.now() - (await stat(file)).mtimeMs > 3600e3) await rm(file, { force: true });
+    }
   }
 
   /** One copy of the library as it was, before a change that goes over the whole collection. */

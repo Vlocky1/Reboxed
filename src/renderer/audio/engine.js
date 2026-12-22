@@ -2,10 +2,11 @@
 // -> crossfader -> master (FX insert, level, limiter, meters) -> output; cue bus -> headphones.
 import { Deck } from './deck.js';
 import { BeatFxUnit } from './fx.js';
+import { DEFAULT_TARGET, normalizeDb } from '../../shared/normalize.js';
+import { SOUND_BUFFERS, engineRate } from '../../shared/recovery.js';
 
 const XOVER_LOW = 250;
 const XOVER_HIGH = 2500;
-const AUTO_GAIN_TARGET_DB = -14;
 
 function lr4(ctx, type, freq) {
   // Linkwitz-Riley 4th order = two cascaded Butterworth 2nd-order sections.
@@ -18,7 +19,16 @@ function lr4(ctx, type, freq) {
 /** dB knob value (-inf..+6) -> linear gain; values <= -40 are a full kill. */
 export const dbToGain = (db) => (db <= -40 ? 0 : 10 ** (db / 20));
 
-/** Fader curve: 0..1 position -> gain. */
+/**
+ * EQ knob position (0..1) -> dB, DJM style: centre = 0 dB (flat), right = +6 dB, left = kill (-40 dB).
+ * The cut side is steeper near the bottom so the first half-turn stays musical.
+ */
+export function eqDb(p) {
+  if (p >= 0.5) return (p - 0.5) * 12;
+  const x = 1 - p / 0.5; // 0 at centre, 1 fully left
+  return -40 * x ** 1.6;
+}
+
 /**
  * COLOR knob as a filter (-1..1, 0 = off): left a low-pass down to about 120 Hz, right a high-pass up
  * to about 5 kHz. The ends keep a thin sound (bass, or hats) rather than silence, the cutoff moves
@@ -34,6 +44,7 @@ export function colorFilter(v) {
   };
 }
 
+/** Fader curve: 0..1 position -> gain. */
 export function faderGain(v, curve = 'linear') {
   if (v <= 0) return 0;
   if (curve === 'exp') return v ** 3;
@@ -144,8 +155,8 @@ class ChannelStrip {
   /** The chain the COLOR knob works on: the selected parts with FX PART SELECT, else the channel. */
   get colorChain() { return this.partMode && this.twin ? this.twin : this; }
 
-  setAutoGainDb(db) {
-    for (const c of [this, this.twin]) c.autoGain.gain.setTargetAtTime(10 ** (db / 20), this.ctx.currentTime, 0.05);
+  setAutoGainDb(db, glide = 0.05) {
+    for (const c of [this, this.twin]) c.autoGain.gain.setTargetAtTime(10 ** (db / 20), this.ctx.currentTime, glide);
   }
 
   setTrim(db) {
@@ -266,17 +277,28 @@ function peakLevel(analyser, buf) {
   return m;
 }
 
+/** The sound engine's clock and rate (see engineRate). @param {'short'|'medium'|'long'} [buffer] */
+function openContext(buffer) {
+  const latencyHint = SOUND_BUFFERS[buffer] ?? 'interactive';
+  const ctx = new AudioContext({ latencyHint });
+  const sampleRate = engineRate(ctx.sampleRate);
+  if (sampleRate === ctx.sampleRate) return ctx;
+  ctx.close().catch(() => {});
+  return new AudioContext({ latencyHint, sampleRate });
+}
+
 export class AudioEngine extends EventTarget {
-  constructor() {
+  /** @param {{buffer?: 'short'|'medium'|'long'}} [o] buffer: length of the sound buffer (Preferences > Audio) */
+  constructor({ buffer } = {}) {
     super();
-    this.ctx = new AudioContext({ latencyHint: 'interactive' });
+    this.ctx = openContext(buffer);
     this.decks = [];
     this.channels = [];
     this.masterDeckIndex = null;
     this.crossfader = 0;
     this.crossfaderCurve = 'smooth';
     this.faderCurve = 'linear';
-    this.autoGainOn = true;
+    this.normalize = { mode: 'lufs', target: DEFAULT_TARGET, safe: true };
     this.meterBuf = new Float32Array(512);
   }
 
@@ -360,8 +382,25 @@ export class AudioEngine extends EventTarget {
     this.fx?.refresh();
   }
 
-  tick() {
+  tick(now = performance.now()) {
+    this.shownTime = this.smoothTime(now);
     for (const d of this.decks) { d.syncTick(); d.keySyncTick(); }
+  }
+
+  /**
+   * The time of the sound, for the eyes. ctx.currentTime moves by jumps of one sound buffer (about
+   * 10 ms): whatever follows it on screen shakes, even on a fast computer. So: the clock of the
+   * frames, kept in step with the sound.
+   */
+  smoothTime(now) {
+    const sound = this.ctx.currentTime;
+    const gap = sound - now / 1000;
+    const c = this.clock ??= { gap, at: now };
+    // stopped, another sound card, the computer was asleep: start again from the sound
+    if (this.ctx.state !== 'running' || Math.abs(gap - c.gap) > 0.08) c.gap = gap;
+    else c.gap += (gap - c.gap) * Math.min(1, Math.max(0, now - c.at) / 400);
+    c.at = now;
+    return now / 1000 + c.gap;
   }
 
   // ---- mixer ---------------------------------------------------------------------------------
@@ -387,11 +426,20 @@ export class AudioEngine extends EventTarget {
   /** 0 = cue only, 1 = master only. */
   setPhonesMix(v) { this.cueMaster.gain.value = v; this.cueBus.gain.value = 1 - v; }
 
-  setAutoGain(i, loudness) {
+  /** Volume normalisation of the track on a deck (shared/normalize.js); a playing one glides to it. */
+  setLevel(i, analysis) {
     const ch = this.channels[i];
-    const db = this.autoGainOn && Number.isFinite(loudness) ? Math.max(-12, Math.min(12, AUTO_GAIN_TARGET_DB - loudness)) : 0;
+    const db = normalizeDb(analysis, this.normalize);
+    if (db === ch.autoGainDb) return;
     ch.autoGainDb = db;
-    ch.setAutoGainDb(db);
+    ch.setAutoGainDb(db, this.decks[i]?.playing ? 0.4 : 0.05);
+    this.dispatchEvent(new CustomEvent('level', { detail: { deck: i, db } }));
+  }
+
+  /** @param {{mode: string, target: number, safe: boolean}} how applied to the tracks already loaded too */
+  setNormalize(how) {
+    this.normalize = how;
+    this.decks.forEach((d, i) => { if (d.loaded) this.setLevel(i, d.analysis); });
   }
 
   levels() {
@@ -479,7 +527,22 @@ export class AudioEngine extends EventTarget {
     return all.filter((d) => d.kind === 'audiooutput');
   }
 
-  async setMasterDevice(id) { if (this.ctx.setSinkId) await this.ctx.setSinkId(id || ''); }
+  async setMasterDevice(id) { if (this.ctx.setSinkId) await this.changeSink(id || ''); }
+
+  /**
+   * One change of output at a time, a moment apart: closed and opened again at once, the browser's sound
+   * clock stays stopped for good (measured: 6 times out of 6, none with this pause).
+   */
+  changeSink(id) {
+    const { ctx } = this;
+    this.sinking = (this.sinking ?? Promise.resolve()).catch(() => {}).then(async () => {
+      if (typeof id === 'string' && ctx.sinkId === id) return;
+      const rest = 250 - (performance.now() - (this.sinkAt ?? -1000));
+      if (rest > 0) await new Promise((r) => setTimeout(r, rest));
+      try { await ctx.setSinkId(id); } finally { this.sinkAt = performance.now(); }
+    });
+    return this.sinking;
+  }
 
   async setPhonesDevice(id) {
     if (!id) { this.phonesEl.pause(); return; }
@@ -511,7 +574,7 @@ export class AudioEngine extends EventTarget {
    * @returns {Promise<string>} destination path
    */
   async startRecording(name) {
-    const { id, path } = await window.rb.recStart(name);
+    const { id, path } = await window.rb.recStart(name, this.ctx.sampleRate);
     const node = new AudioWorkletNode(this.ctx, 'recorder-processor', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
     const sink = this.ctx.createGain(); sink.gain.value = 0; // keeps the node pulled by the graph
     this.limiter.connect(node); node.connect(sink); sink.connect(this.ctx.destination);
@@ -536,7 +599,7 @@ export class AudioEngine extends EventTarget {
     r.node.disconnect(); r.sink.disconnect();
     this.recorder = null;
     await Promise.all(r.writes);
-    return window.rb.recStop(r.id, this.ctx.sampleRate, 2);
+    return window.rb.recStop(r.id);
   }
 
   get recording() { return !!this.recorder; }

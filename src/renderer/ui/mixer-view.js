@@ -1,6 +1,7 @@
 import { tx } from '../../shared/i18n.js';
 import { h, knob, fader } from './dom.js';
 import { BEAT_FX, stepFxBeats } from '../audio/fx.js';
+import { eqDb } from '../audio/engine.js';
 
 /** On-screen order of the decks (indices): 2 decks 1 2, 4 decks 3 1 2 4 (like a 4-deck controller's mixer). */
 export const deckOrder = (n) => (n === 4 ? [2, 0, 1, 3] : [0, 1].slice(0, n));
@@ -9,29 +10,24 @@ import { icon } from './icons.js';
 const dbFmt = (v) => (v <= -40 ? 'KILL' : `${v > 0 ? '+' : ''}${v.toFixed(0)}`);
 const fmtBeats = (b) => (b >= 1 ? String(b) : `1/${Math.round(1 / b)}`);
 
-/** Meter bar (0..1 peak, logarithmic display) with peak-hold. */
+/**
+ * Meter bar (0..1 peak, logarithmic display) with peak-hold. The scale never moves: a cover slides
+ * over it (a transform: nothing to lay out or to paint again at each frame).
+ */
 function meter() {
-  const fill = h('div.meter-fill');
-  const el = h('div.meter', {}, fill);
-  let hold = 0;
-  el.set = (peak) => {
+  const cover = h('div.meter-cover');
+  const el = h('div.meter', {}, h('div.meter-fill'), cover);
+  let hold = 0; let at = 0; let shown = -1; let clip = false;
+  el.set = (peak, now = performance.now()) => {
     const db = 20 * Math.log10(peak + 1e-9);
     const t = Math.max(0, Math.min(1, (db + 48) / 51));
-    hold = Math.max(t, hold - 0.015);
-    fill.style.height = `${hold * 100}%`;
-    el.classList.toggle('clip', peak >= 0.99);
+    hold = Math.max(t, hold - 0.0009 * Math.min(100, now - at)); // falls in about a second, at any frame rate
+    at = now;
+    const step = Math.round(hold * 200);
+    if (step !== shown) { shown = step; cover.style.transform = `scaleY(${1 - step / 200})`; }
+    if (clip !== peak >= 0.99) { clip = !clip; el.classList.toggle('clip', clip); }
   };
   return el;
-}
-
-/**
- * EQ knob position (0..1) -> dB, DJM style: centre = 0 dB (flat), right = +6 dB, left = kill (-40 dB).
- * The cut side is steeper near the bottom so the first half-turn stays musical.
- */
-export function eqDb(p) {
-  if (p >= 0.5) return (p - 0.5) * 12;
-  const x = 1 - p / 0.5; // 0 at centre, 1 fully left
-  return -40 * x ** 1.6;
 }
 
 export const COLOR_FX = ['FILTER', 'SPACE', 'DUB ECHO', 'NOISE', 'CRUSH'];
@@ -99,8 +95,17 @@ export class MixerView {
         });
       };
       deck?.addEventListener('change', (e) => { if (e.detail === 'iso') syncIso(); });
+      // what the volume normalisation does to the track loaded here
+      const norm = h('small.norm-db', { hidden: true });
+      const num = h('div.strip-num', {}, String(n), norm);
+      engine.addEventListener('level', ({ detail }) => {
+        if (detail.deck !== i) return;
+        const db = `${detail.db > 0 ? '+' : ''}${detail.db.toFixed(1)}`;
+        norm.hidden = !detail.db; norm.textContent = db;
+        num.title = detail.db ? tx`Volume normalisation of this track: ${db} dB (Preferences > Decks & Mixer)` : '';
+      });
       return h(`div.strip.ch${n}`, {},
-        h('div.strip-num', {}, String(n)),
+        num,
         mk(`ch${n}.trim`, `CH${n} Trim`, { label: 'TRIM', min: -12, max: 12, value: 0, reset: 0, size: 'sm', format: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}`, onInput: (v) => ch.setTrim(v) }),
         ...eqKnobs, isoBtn,
         mk(`ch${n}.color`, `CH${n} Color FX`, { label: 'COLOR', min: -1, max: 1, value: 0, reset: 0, size: 'sm', onInput: (v) => ch.setFilter(v), format: (v) => (Math.abs(v) < 0.04 ? 'OFF' : v < 0 ? 'L' : 'R') }),
@@ -151,8 +156,9 @@ export class MixerView {
 
   frame() {
     const lv = this.engine.levels();
-    for (const i of this.shown ?? deckOrder(this.deckCount)) this.meters[i].set(lv.channels[i]);
-    this.masterMeter.set(lv.master);
+    const now = performance.now();
+    for (const i of this.shown ?? deckOrder(this.deckCount)) this.meters[i].set(lv.channels[i], now);
+    this.masterMeter.set(lv.master, now);
   }
 }
 

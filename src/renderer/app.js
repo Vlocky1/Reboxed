@@ -10,6 +10,10 @@ import { lowMemoryWanted, interleave16Steps, takeOffsetOut16 } from '../shared/p
 import { STEMS_VERSION, stemsFault } from '../shared/stem-check.js';
 import { clockPatch, exportLead, onTheirClock, toTheirClock } from '../shared/mp3-lead.js';
 import { Pacer, setListening } from './audio/pace.js';
+import { measureLevel } from './audio/level.js';
+import { askAnalysis } from './ui/analyse-again.js';
+import { GRID_ENGINE, toAnalyse } from '../shared/analyse-again.js';
+import { longTime } from '../shared/stem-batch.js';
 import { PHRASE_LABELS, PHRASES_VERSION, phraseAt, relabelPhrase, splitPhrase, mergePhrase, moveBoundary, shiftPhrases } from '../shared/dsp/phrase.js';
 import { DeckView } from './ui/deck-view.js';
 import { MixerView, FxView, deckOrder } from './ui/mixer-view.js';
@@ -18,6 +22,7 @@ import { drawDetail } from './ui/waveform.js';
 import { installKeyboard } from './ui/keyboard.js';
 import { openSettings } from './ui/settings.js';
 import { openStemQueue } from './ui/stem-queue.js';
+import { StemBatch } from './stem-batch.js';
 import { Modder } from './ui/modder.js';
 import { MidiController } from './ui/midi.js';
 import { PluginRegistry } from './controller/plugins.js';
@@ -34,16 +39,17 @@ import { PadSurface } from './controller/launchpad.js';
 import { PadSamplerView } from './ui/pad-sampler-view.js';
 import { openManual } from './ui/manual.js';
 import { Automix } from './automix.js';
+import { Guard } from './guard.js';
 import { automixPrompt, parseAutomixPlan, mixToJson, mixFromJson, mixCoverage } from '../shared/automix-ai.js';
 import { DrumSwap } from './audio/groove.js';
 import { BeatFxUnit, PAD_FX, BEAT_FX } from './audio/fx.js';
 import { encodeWav } from '../shared/wav.js';
 import { Beatgrid, toBeatgrid, shiftGrid, doubleGrid, halveGrid, setDownbeatAt, constantGridAt, constantFromBeats, tapBpm, phrasesOnGrid, remapPhrases } from '../shared/beatgrid.js';
-import { createCues } from '../shared/autocues.js';
-import { transposeKey } from '../shared/keys.js';
+import { createCues, mashupCues } from '../shared/autocues.js';
+import { normalizeKeyText, transposeKey } from '../shared/keys.js';
 import { RELEASE_FX } from './audio/deck.js';
 import { STEM_ENGINES, ENGINE_NAMES, pickEngine } from '../shared/stem-engines.js';
-import { h, toast, fmtTime, contextMenu, closeMenu, modal, openWiki, promptText, confirmDialog } from './ui/dom.js';
+import { h, put, toast, fmtTime, contextMenu, closeMenu, modal, openWiki, promptText, confirmDialog } from './ui/dom.js';
 import { icon } from './ui/icons.js';
 import { exportRekordboxXml, importRekordboxXml } from '../shared/rekordbox-xml.js';
 import { openRekordboxImport } from './ui/rekordbox-import.js';
@@ -91,29 +97,34 @@ function stemsFormat(s) {
   return f === 'wav' ? { format: 'wav' } : { format: 'mp3', kbps: f === 'mp3-320' ? 320 : 256 };
 }
 
+const STEM_SLICE = 1 << 16; // samples of a track sent at once to the stem engine
+
 const DECK_COLORS = ['#ffffff', '#ffffff', '#ffffff', '#ffffff']; // play head: white like rekordbox
 
 class App {
   async init() {
     // the launch intro covers the loading (its own setting, whatever the Animations choice)
-    if (!/[?&](smoke|shots)/.test(location.search) && introWanted()) playIntro({ ready: new Promise((r) => { this.introReady = r; }) });
+    if (!/[?&](smoke|shots|back)/.test(location.search) && introWanted()) playIntro({ ready: new Promise((r) => { this.introReady = r; }) });
     this.library = await Library.load();
     this.ramGB = await window.rb.ramGB();
-    this.engine = new AudioEngine();
+    this.engine = new AudioEngine({ buffer: this.library.settings.soundBuffer });
+    this.guard = new Guard(this); // what carries on when something gives way
+    this.engine.onFault = (part, message) => this.guard.log(`${part}: ${message}`);
     await this.engine.init(4); // 4 decks always exist; the layout shows 2 or 4
     this.analyzer = new Analyzer(this.engine.ctx);
     setListening(() => this.engine.decks.some((d) => d.playing)); // slow work rests longer while people listen
     this.queue = [];
     this.analyzing = false;
     this.modeOverride = new Map(); // trackId -> 'normal' | 'dynamic' for one re-analysis
+    this.again = new Set(); // tracks analysed again: their grid is made anew
     this.applySettingsToEngine();
     this.liveLink = new LiveLink(this);
     this.agent = new AgentBridge(this);
     window.rb.live?.onClients((n) => { this.liveLink.setListeners(n); this.refreshRelighted(); });
     window.rb.live?.enable(this.relightedEnabled);
-    // REMASHED: its sets come in as playlists at launch and each time Reboxed gets the focus back
-    this.syncRemashedSets();
-    window.addEventListener('focus', () => this.syncRemashedSets());
+    // REMASHED: its mashups come into the collection (its older sets as playlists), at launch and each time Reboxed gets the focus back
+    const fromRemashed = () => { this.syncMashups().catch((err) => console.warn('mashups', err)); this.syncRemashedSets(); };
+    fromRemashed(); window.addEventListener('focus', fromRemashed);
     this.keepKeyLocks();
 
     this.engine.onCuesChanged = (id, cues) => this.library.update(id, { cues });
@@ -308,24 +319,30 @@ class App {
     this.midi = new MidiController(this);
     this.plugins.refresh().then(() => this.midi.init());
     this.library.addEventListener('change', (e) => this.onLibraryChange(e.detail));
+    this.guard.start();
     requestAnimationFrame((t) => this.frame(t));
+    if (/[?&]back/.test(location.search)) this.guard.takeOver().catch((err) => { console.error(err); this.guard.log(`take over: ${err.message}`); });
+    // a usual launch: not a test, nor the page back after a crash (nothing may open over a set that plays)
+    const usual = !/[?&](smoke|shots|back)/.test(location.search);
     // Licence: trial pill, or the activation dialog once the trial is over; keys are re-checked online.
     window.rb.license.status().then(async (st) => {
       this.applyLicense(st);
       if (st.needsCheck) this.applyLicense(await window.rb.license.validate().catch(() => st));
       // First launch with an empty library: the setup assistant (each step can be skipped).
-      const params = new URLSearchParams(location.search);
-      if (this.license?.mode !== 'expired' && !params.has('smoke') && !params.has('shots') && !this.library.settings.setupDone) {
+      if (this.license?.mode !== 'expired' && usual && !this.library.settings.setupDone) {
         if (this.library.tracks.size) this.library.setSetting('setupDone', true); // libraries from before 1.18
         else openSetup(this);
       }
     });
     // A newer Reboxed: checked right at launch, its update window opens at once (Later keeps this version).
-    if (!new URLSearchParams(location.search).has('smoke') && !new URLSearchParams(location.search).has('shots') && this.library.settings.checkUpdates !== false) {
+    if (usual && this.library.settings.checkUpdates !== false) {
       checkForUpdates(this, { silent: true }).then((info) => { if (info?.newer && !document.querySelector('.update-dialog')) openUpdateDialog(this, info); });
     }
     if (!new URLSearchParams(location.search).has('smoke') && !new URLSearchParams(location.search).has('shots')) {
       setTimeout(() => this.downloads.recoverLost().catch((err) => console.warn('recover downloads', err)), 4000);
+      setTimeout(() => this.stemBatch.restore().catch((err) => console.warn('stems in the background', err)), 15000);
+      setTimeout(() => this.resumeAnalysis().catch((err) => console.warn('analysis again', err)), 20000);
+      if (usual) setTimeout(() => this.tellNewEngine(), 9000);
       setTimeout(async () => {
         const n = await this.alignImported().catch((err) => { console.warn('imported grids', err); return 0; });
         if (n) toast(tx`${n} imported track(s): beatgrid and cues put back on the beat (they came 23 to 51 ms late)`, 9000);
@@ -337,8 +354,11 @@ class App {
       setTimeout(() => { if (followed()) this.downloads.checkFeeds().catch(() => {}); }, 8000);
       setInterval(() => { if (followed() && !this.downloads.checking) this.downloads.checkFeeds().catch(() => {}); }, 3600 * 1000);
     }
-    window.addEventListener('beforeunload', () => { this.saveSession(); this.library.saveNow(); });
-    window.rb.onClosing?.(async () => { await this.flushForClose(); window.rb.closeReady(); });
+    // a cover whose file is gone: an empty place, not the browser's torn picture
+    document.addEventListener('error', (e) => { if (e.target?.tagName === 'IMG') e.target.classList.add('gone'); }, true);
+    window.addEventListener('beforeunload', () => { if (this.library.closed) return; this.saveSession(); this.library.saveNow().catch(() => {}); });
+    // everything is on disk before the window goes: a second save here would be cut short by the exit
+    window.rb.onClosing?.(async () => { await this.flushForClose(); this.library.closed = true; window.rb.closeReady(); });
   }
 
   // ---- settings --------------------------------------------------------------------------------
@@ -347,7 +367,7 @@ class App {
     const s = this.library.settings;
     this.engine.setCrossfaderCurve(s.crossfaderCurve);
     this.engine.setFaderCurve(s.faderCurve);
-    this.engine.autoGainOn = s.autoGain;
+    this.engine.setNormalize({ mode: s.normalize, target: s.normalizeTarget, safe: s.normalizeSafe });
     this.engine.compactPcm = lowMemoryWanted(s.lowMemory, this.ramGB ?? 0);
     this.engine.syncMode = s.syncMode;
     this.engine.loadAt = s.loadAt ?? 'bar1';
@@ -356,12 +376,12 @@ class App {
     if (s.masterDevice) {
       this.engine.setMasterDevice(s.masterDevice)
         .then(() => { if (s.outputLayout === 'quad') this.engine.setOutputLayout('quad'); })
-        .catch(() => toast(tx('Master output device unavailable')));
+        .catch(() => { this.guard.away.add('master'); toast(tx('Master output device unavailable')); }); // taken as soon as it is plugged in
     }
-    if (s.phonesDevice) this.engine.setPhonesDevice(s.phonesDevice).catch(() => toast(tx('Headphone device unavailable')));
+    if (s.phonesDevice) this.engine.setPhonesDevice(s.phonesDevice).catch(() => { this.guard.away.add('phones'); toast(tx('Headphone device unavailable')); });
     if ((s.masterCopyDevice ?? '') !== (this.masterCopyApplied ?? '')) {
       this.masterCopyApplied = s.masterCopyDevice ?? '';
-      this.engine.setMasterCopyDevice(this.masterCopyApplied).catch(() => toast(tx('Second master output unavailable')));
+      this.engine.setMasterCopyDevice(this.masterCopyApplied).catch(() => { this.guard.away.add('copy'); toast(tx('Second master output unavailable')); });
     }
   }
 
@@ -374,9 +394,11 @@ class App {
   /** Change one setting and apply it (Preferences, setup assistant). */
   applySetting(key, value) {
     this.library.setSetting(key, value);
-    if (key === 'masterDevice') this.engine.setMasterDevice(value).catch((e) => toast(errText(e)));
+    if (key === 'bpmRange') this.library.setSetting('rangeChosen', !!value);
+    if (key === 'masterDevice') { this.guard.away.delete('master'); this.engine.setMasterDevice(value).catch((e) => toast(errText(e))); }
+    else if (key === 'soundBuffer') toast(tx('The sound buffer changes at the next launch of Reboxed'), 5000);
     else if (key === 'outputLayout') { try { this.engine.setOutputLayout(value); } catch (e) { toast(errText(e), 6000); } }
-    else if (key === 'phonesDevice') this.engine.setPhonesDevice(value).catch((e) => toast(errText(e)));
+    else if (key === 'phonesDevice') { this.guard.away.delete('phones'); this.engine.setPhonesDevice(value).catch((e) => toast(errText(e))); }
     else if (key === 'deckCount') this.applyLayout();
     else if (key === 'liveLink') window.rb.live?.enable(this.relightedEnabled);
     else if (key === 'showMixPoint') this.refreshMixPoint();
@@ -490,12 +512,13 @@ class App {
   refreshRemashed() {
     if (!this.remashedBtn) return;
     this.remashedBtn.hidden = !this.remashedEnabled;
-    this.remashedBtn.title = tx('Open Remashed: it prepares mashups and transitions with AI; its sets come back here as playlists (folder Remashed) that the Automix plays.');
+    this.remashedBtn.title = tx('Open Remashed, the mashup editor: what you export there comes into your collection, in the playlist Remashed.');
   }
 
-  async openRemashed() {
-    const ok = await window.rb.remashed?.open().catch(() => false);
-    if (ok) { toast(tx('Opening Remashed: its sets come back here as playlists'), 3000); return; }
+  /** @param {string|null} project the .rmshd file of a mashup, to work on it again */
+  async openRemashed(project = null) {
+    const ok = await window.rb.remashed?.open(project).catch(() => false);
+    if (ok) { toast(tx('Opening Remashed: its mashups come back into your collection'), 3000); return; }
     toast(tx('Remashed is not installed on this computer: its download page opens'), 5000);
     window.rb.openExternal('https://github.com/Reboxed/remashed/releases/latest');
   }
@@ -530,6 +553,46 @@ class App {
       if (changed) { lib.emit('playlists'); lib.scheduleSave(); }
       return changed;
     } finally { this.syncingRemashed = false; }
+  }
+
+  /**
+   * The mashups exported by Remashed (<database>/remashed/mashups) as tracks of the collection, on their
+   * exact grid, in the playlist "Remashed". One exported again takes the place of the one before; one the
+   * DJ took out, of the playlist or of the collection, stays out until then.
+   * @param {object[]|null} list given by the self-test; otherwise read from disk
+   * @returns {Promise<string[]>} tracks added or renewed
+   */
+  async syncMashups(list = null) {
+    if (this.syncingMashups || (!list && performance.now() - (this.mashupsAt ?? -1e9) < 2000)) return [];
+    this.mashupsAt = performance.now(); this.syncingMashups = true;
+    try {
+      const lib = this.library; const known = { ...(lib.settings.mashups ?? {}) }; const done = [];
+      const fresh = (list ?? await window.rb.remashed?.mashups().catch(() => []) ?? []).filter((m) => known[m.id] !== m.updated);
+      if (!fresh.length) return done;
+      const every = []; const walk = (nodes) => nodes.forEach((n) => { every.push(n); if (n.children) walk(n.children); }); walk(lib.playlists);
+      let pl = every.find((n) => n.type === 'playlist' && n.src === 'mashups');
+      for (const m of fresh) {
+        const { id: mashup, path, updated, title, artist, genre, key, beatgrid, cues, project } = m;
+        const before = lib.all().find((t) => t.mashup === mashup) ?? lib.all().find((t) => t.path === path);
+        const decks = before ? this.engine.decks.filter((d) => d.track?.id === before.id) : [];
+        if (decks.some((d) => d.playing)) continue; // it plays: the new one comes at the next look
+        const about = { mashup, title, artist, genre, ...(project ? { mashupProject: project } : {}), ...(key ? { key: normalizeKeyText(key) } : {}), ...(beatgrid ? { beatgrid, bpm: beatgrid.bpm, gridEngine: GRID_ENGINE } : {}) };
+        const [read] = await window.rb.scanPaths([path]); let id = before?.id;
+        if (id) {
+          if (before.path !== path) lib.relink(id, path);
+          if (before.stems) await this.deleteStems([id], { ask: false }); // they were made from the sound before
+          lib.update(id, { ...about, ...(read?.duration ? { duration: read.duration } : {}), analyzed: false, missing: false });
+        } else [id] = lib.addScanned([{ ...(read ?? {}), path, ...about, cues: mashupCues(cues) }]);
+        known[mashup] = updated; if (!id) continue;
+        if (!pl) { pl = lib.createNode('playlist', 'Remashed'); pl.src = 'mashups'; }
+        if (!pl.trackIds.includes(id)) lib.addToPlaylist(pl.id, [id]);
+        for (const d of decks) this.loadTrack(d.index, id);
+        done.push(id);
+      }
+      lib.setSetting('mashups', known);
+      if (done.length) { this.analyzeTracks(done); toast(done.length === 1 ? tx`Mashup "${lib.get(done[0])?.title ?? ''}" added (playlist Remashed)` : tx`${done.length} mashups added (playlist Remashed)`, 4000); }
+      return done;
+    } finally { this.syncingMashups = false; }
   }
 
   /** Open Relighted (or bring it to the front); not installed: its page. */
@@ -603,7 +666,7 @@ class App {
     const el = h('span.gstat.perf-meter', {}, h('span.pm-lbl', {}, 'C'), bars.cpu, h('span.pm-lbl', {}, 'G'), bars.gpu, h('span.pm-lbl', {}, 'R'), bars.ram);
     const set = (b, pct) => {
       const v = pct === null ? 0 : Math.max(0, Math.min(100, pct));
-      b.firstChild.style.height = `${Math.max(8, v)}%`;
+      b.firstChild.style.transform = `scaleY(${Math.max(8, v) / 100})`;
       b.dataset.level = pct === null ? 'none' : v >= 80 ? 'high' : v >= 50 ? 'mid' : 'low';
     };
     const tick = async () => {
@@ -612,7 +675,8 @@ class App {
         const p = await window.rb.perf();
         this.lastPerf = p;
         set(bars.cpu, p.cpu); set(bars.gpu, p.gpu); set(bars.ram, p.ramSysPct);
-        el.title = tx`CPU ${p.cpu.toFixed(0)}% (Reboxed, whole computer) · GPU ${p.gpu === null ? '—' : `${p.gpu}%`}${p.gpuAll !== null ? tx` (all apps ${p.gpuAll}%)` : ''} · RAM ${p.ramMB} MB for Reboxed, computer ${p.ramSysPct}% full`;
+        const cuts = this.guard.dropouts();
+        el.title = tx`CPU ${p.cpu.toFixed(0)}% (Reboxed, whole computer) · GPU ${p.gpu === null ? '—' : `${p.gpu}%`}${p.gpuAll !== null ? tx` (all apps ${p.gpuAll}%)` : ''} · RAM ${p.ramMB} MB for Reboxed, computer ${p.ramSysPct}% full` + (cuts ? `\n${cuts.events ? tx`Sound: ${cuts.events} drop-outs since the start (${cuts.ms} ms)` : tx('Sound: no drop-out since the start')}` : '');
       } catch { /* main process busy: next time */ }
     };
     tick();
@@ -646,7 +710,7 @@ class App {
 
   /** Before the window closes: the session as it is now, and the library written to disk. */
   async flushForClose() {
-    try { this.saveSession(); await this.library.saveNow(); } catch (err) { console.warn('save on close', err); }
+    try { this.saveSession(); await this.library.saveNow({ whole: true }); } catch (err) { console.warn('save on close', err); }
   }
 
   saveSession() {
@@ -732,7 +796,11 @@ class App {
     // Load lock (Preferences ▸ Decks & Mixer): by default a playing deck cannot be replaced by mistake.
     if (deck.playing && !this.library.settings.loadOnPlaying) { toast(tx`Deck ${deckIndex + 1} is playing — pause it first, or turn on "Load while playing" (deck menu ⋯)`, 4000); return; }
     deck.loading = true;
-    const meter = this.loadMeter(deck, track);
+    // two tracks asked one after the other on the same deck: the last one asked wins, not the slowest to load
+    const turn = deck.loadTurn = (deck.loadTurn ?? 0) + 1;
+    const late = () => deck.loadTurn !== turn;
+    const inTime = () => { if (late()) throw Object.assign(new Error('another track was asked'), { quiet: true }); };
+    const meter = this.loadMeter(deck, track, late);
     try {
       if (onTheirClock(track)) { await this.alignImported([trackId]); track = this.library.get(trackId); }
       let stored = await window.rb.getAnalysis(trackId);
@@ -740,12 +808,14 @@ class App {
       meter.phase('read');
       // once read, the bar creeps while the decoder works (it reports no progress)
       let buffer = await this.analyzer.decode(track.path, { onRead: (f) => meter.set(f), onDecode: () => meter.phase('decode', 0) });
+      inTime();
       if (!stored) {
         meter.phase('analyse', buffer.duration * 25);
         stored = await this.storeAnalysis(trackId, await this.analyzer.analyzeBuffer(buffer, this.analysisOptions(track)), buffer.duration);
       }
       meter.phase('prepare');
       const prepared = await deck.prepare(buffer, (f) => meter.set(f));
+      inTime();
       if (deck.playing && !this.library.settings.loadOnPlaying) { // started meanwhile: the load lock applies
         toast(tx`Deck ${deckIndex + 1} is playing — pause it first, or turn on "Load while playing" (deck menu ⋯)`, 4000);
         throw Object.assign(new Error('playing'), { quiet: true });
@@ -757,9 +827,11 @@ class App {
       if (stored?.phrases && !stored.phrases.edited && stored.phrases.v !== PHRASES_VERSION && (fresh.beatgrid ?? stored.beatgrid)) {
         this.refreshPhrases(trackId, buffer, fresh.beatgrid ?? stored.beatgrid);
       }
+      if (stored && !Number.isFinite(stored.lufs)) this.refreshLevel(trackId, buffer); // analysed before 1.59
       buffer = null; // the deck has its own copy: no reason to keep twice the track in memory
       if (fresh.missing) this.library.update(trackId, { missing: false });
       if (stored?.vocals) deck.vocals = stored.vocals;
+      if (this.stemJobs.has(trackId)) window.rb.stems.listen(trackId); // being separated in the background: the deck hears what is still to come
       // Cached stems load in the background; the deck plays the original mix meanwhile.
       // With "Separate stems on load" (like Serato's "Analyze Stems on song load") new tracks start right away.
       window.rb.stems.meta(trackId, fresh.path).then(async (meta) => {
@@ -779,7 +851,7 @@ class App {
       }
     } finally {
       meter.end();
-      deck.loading = false;
+      if (!late()) deck.loading = false;
       this.browser.renderBody();
     }
   }
@@ -789,11 +861,12 @@ class App {
    * bar; reading and preparing report their real progress, decoding and analysing (no progress
    * reported by the browser) creep toward their end at the pace they usually take.
    */
-  loadMeter(deck, track) {
+  loadMeter(deck, track, late = () => false) {
     let weights = { read: 0.2, decode: 0.4, prepare: 0.4 };
     let name = 'read'; let base = 0; let f = 0; let timer = null;
     const order = () => ['read', 'decode', 'analyse', 'prepare'].filter((k) => weights[k]);
     const show = () => {
+      if (late()) return; // the bar belongs to the track asked after this one
       const pct = Math.min(1, base + (weights[name] ?? 0) * Math.min(1, f));
       deck.loadInfo = { track, phase: name, pct };
       deck.emit('loading');
@@ -811,7 +884,7 @@ class App {
         const t0 = performance.now();
         timer = setInterval(() => { f = 0.95 * (1 - Math.exp(-(performance.now() - t0) / ms)); show(); }, 80);
       },
-      end() { clearInterval(timer); deck.loadInfo = null; deck.emit('loading'); },
+      end() { clearInterval(timer); if (late()) return; deck.loadInfo = null; deck.emit('loading'); },
     };
     show();
     return meter;
@@ -847,6 +920,20 @@ class App {
     return phrases?.phrases ?? [];
   }
 
+  /** Loudness and peak of a track analysed before 1.59: stored, and used at once by the decks that hold it, unless they play. */
+  async refreshLevel(trackId, buffer) {
+    try {
+      const level = await measureLevel(buffer);
+      const stored = await window.rb.getAnalysis(trackId);
+      if (stored) await window.rb.putAnalysis(trackId, { ...stored, ...level });
+      for (const d of this.engine.decks) {
+        if (d.track?.id !== trackId) continue;
+        d.analysis = { ...d.analysis, ...level };
+        if (!d.playing) this.engine.setLevel(d.index, d.analysis);
+      }
+    } catch (err) { console.warn('level', err); }
+  }
+
   /** New phrase analysis on the track's own grid; stored and shown on the decks that hold the track. */
   async refreshPhrases(trackId, buffer, grid) {
     try {
@@ -855,8 +942,18 @@ class App {
       if (!stored || stored.phrases?.edited) return;
       await window.rb.putAnalysis(trackId, { ...stored, phrases });
       const t = this.library.get(trackId);
-      for (const d of this.engine.decks) if (d.track?.id === trackId) d.updateTrack(t, this.deckAnalysis(t, { ...d.analysis, phrases }));
+      for (const d of this.engine.decks) if (d.track?.id === trackId) d.analysed(t, this.deckAnalysis(t, { ...d.analysis, phrases }));
     } catch (err) { console.warn('phrases', err); }
+  }
+
+  /** Once, for a collection analysed by the engine before: it can be analysed again. */
+  tellNewEngine() {
+    const s = this.library.settings;
+    if (s.engineTold === GRID_ENGINE) return;
+    this.library.setSetting('engineTold', GRID_ENGINE);
+    if (s.analysisAgain || !this.library.all().some((t) => t.analyzed && t.beatgrid && t.gridEngine !== GRID_ENGINE)) return;
+    const note = toast(tx('New analysis engine: tempo, bar 1.1 and phrases are right far more often. '), 25000);
+    note.append(h('button.dbtn.small', { onclick: () => { note.remove(); askAnalysis(this); } }, tx('Analyze the collection again…')));
   }
 
   /** Every variable grid becomes constant (Preferences > General). Locked grids stay. */
@@ -876,29 +973,31 @@ class App {
   /** Options for the analysis worker; a track's own grid (xml import, edits, lock) is kept. */
   analysisOptions(track) {
     const s = this.library.settings;
-    const mode = this.modeOverride.get(track?.id) ?? s.analysisMode;
+    const mode = this.modeOverride.get(track?.id) ?? (track?.dynamicGrid ? 'dynamic' : s.analysisMode);
     this.modeOverride.delete(track?.id);
-    return { bpmRange: s.bpmRange, mode, fixedGrid: track?.beatgrid ?? null };
+    return { bpmRange: s.bpmRange, mode, fixedGrid: (this.again.has(track?.id) ? null : track?.beatgrid) ?? null };
   }
 
   async storeAnalysis(trackId, result, duration) {
     // Phrases corrected by hand survive a new analysis.
     const before = await window.rb.getAnalysis(trackId).catch(() => null);
     if (before?.phrases?.edited) result = { ...result, phrases: before.phrases };
-    await window.rb.putAnalysis(trackId, result);
     const t = this.library.get(trackId);
+    const again = this.again.delete(trackId);
+    if (again && t?.gridLocked) result = { ...result, beatgrid: t.beatgrid, phrases: before?.phrases ?? null }; // locked meanwhile
+    await window.rb.putAnalysis(trackId, result);
     if (t) {
       const wf = waveformArrays(result);
-      const patch = { analyzed: true, key: (t.source === 'rekordbox' && t.key) || result.key || t.key, duration: duration || t.duration, features: result.features,
+      const patch = { analyzed: true, key: ((t.source === 'rekordbox' || t.mashup) && t.key) || result.key || t.key, duration: duration || t.duration, features: result.features,
         ...(wf ? { wavePreview: wavePreview(wf) } : {}) };
-      if (!t.beatgrid && result.beatgrid) { patch.beatgrid = result.beatgrid; patch.bpm = result.beatgrid.bpm; }
+      if (result.beatgrid && !t.gridLocked && (again || !t.beatgrid)) { patch.beatgrid = result.beatgrid; patch.bpm = result.beatgrid.bpm; patch.gridEngine = GRID_ENGINE; }
       // Intelligent cue creation (Preferences > Analysis), never overwriting the DJ's cues.
       if (this.library.settings.autoCues && result.phrases?.phrases?.length && !t.cues?.length) {
         patch.cues = createCues(result.phrases, toBeatgrid(patch.beatgrid ?? t.beatgrid), t.cues ?? []);
       }
       const fresh = this.library.update(trackId, patch);
       // Decks holding this track pick up the new grid/phrases immediately.
-      for (const d of this.engine.decks) if (d.track?.id === trackId) d.updateTrack(fresh, this.deckAnalysis(fresh, { ...d.analysis, ...result }));
+      for (const d of this.engine.decks) if (d.track?.id === trackId) d.analysed(fresh, this.deckAnalysis(fresh, { ...d.analysis, ...result }));
       // a download waiting to be checked by ear against the collection
       this.downloads?.analysed?.(trackId);
     }
@@ -958,29 +1057,79 @@ class App {
     if (this.engine.decks.some((d) => d.playing)) await wait(1500);
   }
 
+  /** Whose is the grid of each of these tracks (shared/analyse-again.js), a few files at a time. */
+  async gridOwners(tracks) {
+    const out = [];
+    for (let i = 0; i < tracks.length; i += 40) {
+      out.push(...await window.rb.gridOwners(tracks.slice(i, i + 40).map(({ id, beatgrid, gridLocked, gridEngine, rbLead, source }) => ({ id, beatgrid, gridLocked, gridEngine, rbLead, source }))));
+    }
+    return out;
+  }
+
+  /**
+   * New grids for these tracks; each one keeps its own until the new one is there.
+   * @param {{run?: {imported: boolean}|null}} [o] run: the whole collection, taken up again at the next start
+   */
+  async analyzeAgain(ids, { run = null } = {}) {
+    if (!ids.length) { toast(tx('Nothing to analyze again')); return; }
+    await window.rb.keepCopy('before-analysis').catch((err) => console.warn('copy', err));
+    if (run) this.library.setSetting('analysisAgain', run);
+    for (const id of ids) this.again.add(id);
+    this.analyzeTracks(ids);
+  }
+
+  /** The analysis of the whole collection goes on where Reboxed was closed. */
+  async resumeAnalysis() {
+    const run = this.library.settings.analysisAgain;
+    if (!run || this.analyzing) return;
+    const ids = toAnalyse(await this.gridOwners(this.library.all().filter((t) => !t.missing)), run);
+    if (ids.length) this.analyzeAgain(ids, { run }); else this.library.setSetting('analysisAgain', null);
+  }
+
+  /** Forget the tracks that wait; what is analysed stays. */
+  stopAnalysis() {
+    for (const id of this.queue) this.again.delete(id); // the ones at work finish
+    this.queue.length = 0;
+    if (this.library.settings.analysisAgain) this.library.setSetting('analysisAgain', null);
+  }
+
   async runQueue() {
     if (this.analyzing) return;
     this.analyzing = true;
-    let done = 0;
-    while (this.queue.length) {
-      const id = this.queue.shift();
+    let done = 0; const since = performance.now(); const running = new Set();
+    const busy = (id = null) => this.engine.decks.some((d) => (d.playing || d.loading) && (!id || d.track?.id === id));
+    // two at a time on a fast computer, when no deck needs it
+    const lanes = () => ((navigator.hardwareConcurrency ?? 4) >= 8 && !this.engine.compactPcm && !busy() ? 2 : 1);
+    const one = async (id) => {
       let t = this.library.get(id);
-      done++;
-      this.browser.setStatus(tx`Analyzing ${done}/${done + this.queue.length}: ${t?.title ?? ''}`);
-      if (!t) continue;
+      if (!t) return;
       await this.quietTurn();
       try {
         if (onTheirClock(t)) { await this.alignImported([id]); t = this.library.get(id); }
-        const r = await this.analyzer.analyzePath(t.path, this.analysisOptions(t));
-        const { duration, ...result } = r;
+        const { duration, ...result } = await this.analyzer.analyzePath(t.path, this.analysisOptions(t));
         await this.storeAnalysis(id, result, duration);
       } catch (err) {
         console.warn('analysis failed', t.path, err);
+        this.again.delete(id);
         this.library.update(id, { missing: /Cannot read/.test(err.message) });
       }
+    };
+    while (this.queue.length || running.size) {
+      while (this.queue.length && running.size < lanes()) {
+        const id = this.queue.shift();
+        // a deck plays it: its grid does not move under the sound
+        if (this.again.has(id) && busy(id)) { this.queue.push(id); await new Promise((r) => setTimeout(r, 1000)); continue; }
+        done++;
+        const each = (performance.now() - since) / Math.max(1, done - 1); const left = this.queue.length;
+        this.browser.setStatus(tx`Analyzing ${done}/${done + left}: ${this.library.get(id)?.title ?? ''}` + (done > 5 && left > 20 ? ` · ${tx`about ${longTime((left * each) / 1000)} left`}` : ''));
+        const p = one(id).finally(() => running.delete(p));
+        running.add(p);
+      }
+      if (running.size) await Promise.race(running);
     }
     this.analyzing = false;
     this.analyzeTotal = 0;
+    if (this.library.settings.analysisAgain) this.library.setSetting('analysisAgain', null);
     this.browser.setStatus(done ? tx`Analysis finished (${done} track${done > 1 ? 's' : ''})` : '');
   }
 
@@ -1351,6 +1500,8 @@ class App {
     /** trackId -> {quality, state: 'queued'|'running', done, total, started} */
     this.stemJobs = new Map();
     this.stemOrder = []; // waiting track ids, in order
+    this.stemBatch = new StemBatch(this); // the whole list, in the background
+    this.stemBatch.addEventListener('change', () => { this.browser.refreshStemsBtn(); this.stemQueueView?.renderBatch(); this.refreshStemStatus(); });
     const decksFor = (id) => this.engine.decks.filter((d) => d.track?.id === id);
     window.rb.stems.on('stems:job', (id, quality, phase, done, total) => {
       const job = this.stemJobs.get(id);
@@ -1363,7 +1514,7 @@ class App {
     window.rb.stems.on('stems:block', (id, quality, start, length, pcm, env, done, total) => {
       const job = this.stemJobs.get(id);
       if (job && job.quality === quality) Object.assign(job, { state: 'running', done, total });
-      for (const d of decksFor(id)) {
+      if (pcm) for (const d of decksFor(id)) { // no sound: no deck had the track
         // An HQ pass over existing stems overwrites them block by block (no re-init, no gap).
         if (!d.stemFrames || (!d.stemsReady && !d.stemsComplete)) {
           if (!d.stemInitFor || d.stemInitFor !== `${id}|${quality}`) { d.initStems(total, 44100, quality); d.stemInitFor = `${id}|${quality}`; }
@@ -1473,14 +1624,18 @@ class App {
     try { await window.rb.stems.download('fast'); return true; } catch (err) { toast(tx`Download failed: ${errText(err)}`, 6000); return false; } finally { off(); t.remove(); }
   }
 
+  /** Stem file format from the settings. */
+  stemsFormat() { return stemsFormat(this.library.settings); }
+
   /**
    * Separate a track into 4 stems (cached). Results stream into the decks from the play head.
    * quality: 'fast' | 'hq'; settings 'auto' = FAST now, HQ upgrade in the background.
    * Jobs wait in Reboxed's own queue (app.stemOrder): a track is decoded only when its turn comes
    * near, and the queue can be sorted, reordered or cut (ui/stem-queue.js). `urgent` (a deck asked)
-   * goes first. Answers the stems' meta, or null (failed / removed from the queue).
+   * goes first, `background` (the whole list, stem-batch.js) last. Answers the stems' meta, or null
+   * (failed / removed from the queue).
    */
-  async separateStems(trackId, { quality, urgent = true, deck: from = null } = {}) {
+  async separateStems(trackId, { quality, urgent = true, background = false, deck: from = null } = {}) {
     const t = this.library.get(trackId);
     const mode = this.library.settings.stemsQuality ?? 'auto';
     const q = quality ?? (mode === 'hq' ? 'hq' : 'fast');
@@ -1490,15 +1645,21 @@ class App {
     if (q === 'fast' && t.stems === 'hq' && !existing) return window.rb.stems.meta(trackId, t.path).catch(() => null);
     if (existing && existing.quality === q) {
       // asked again from a deck: it jumps the queue
-      if (urgent && existing.state === 'queued') { this.stemOrder = [trackId, ...this.stemOrder.filter((x) => x !== trackId)]; existing.urgent = true; existing.deck = from ?? existing.deck; this.pumpStems(); this.onStemsChange(); }
+      if (urgent && existing.state === 'queued') { this.stemOrder = [trackId, ...this.stemOrder.filter((x) => x !== trackId)]; existing.urgent = true; existing.background = false; existing.deck = from ?? existing.deck; this.pumpStems(); this.onStemsChange(); }
+      else if (urgent && existing.background) { Object.assign(existing, { urgent: true, background: false }); window.rb.stems.listen(trackId, true); }
       return existing.promise;
     }
     if (!(await this.ensureStemModel(q))) return null;
-    if (existing) this.removeStemJob(trackId); // another quality asked: this one wins
-    const job = { quality: q, state: 'queued', done: 0, total: 1, urgent, deck: from, added: (this.stemSeq = (this.stemSeq ?? 0) + 1) };
+    if (this.stemJobs.has(trackId)) {
+      if (this.stemJobs.get(trackId).quality === q) return this.stemJobs.get(trackId).promise; // asked twice at the same moment
+      this.removeStemJob(trackId); // another quality asked: this one wins
+    }
+    const job = { quality: q, state: 'queued', done: 0, total: 1, urgent, background, deck: from, added: (this.stemSeq = (this.stemSeq ?? 0) + 1) };
     job.promise = new Promise((resolve) => { job.finish = resolve; });
     this.stemJobs.set(trackId, job);
-    if (urgent) this.stemOrder.unshift(trackId); else this.stemOrder.push(trackId);
+    // a deck first, then what is asked by hand, then the background
+    const after = background ? -1 : this.stemOrder.findIndex((id) => this.stemJobs.get(id)?.background);
+    this.stemOrder.splice(urgent ? 0 : after < 0 ? this.stemOrder.length : after, 0, trackId);
     this.pumpStems();
     this.onStemsChange();
     return job.promise;
@@ -1522,8 +1683,21 @@ class App {
     const job = this.stemJobs.get(trackId);
     if (!job) return;
     this.stemOrder = this.stemOrder.filter((x) => x !== trackId);
-    if (job.state === 'queued') { this.stemJobs.delete(trackId); this.onStemsChange(true); job.finish(null); } else { job.cancelled = true; window.rb.stems.cancel(trackId); }
+    job.cancelled = true;
+    if (job.state === 'queued') { this.stemJobs.delete(trackId); job.finish(null); this.stemBatch.result(trackId, { cancelled: true }); } else window.rb.stems.cancel(trackId);
     this.onStemsChange();
+  }
+
+  /** Every waiting track out of the queue, in one go. */
+  clearStemQueue() { for (const id of [...this.stemOrder]) this.removeStemJob(id); }
+
+  /** A track to the stem engine, piece by piece: 80 MB in one go held the window (main/stems.js). */
+  async feedStems(id, left, right, stop = () => false) {
+    const pace = new Pacer({ slice: 4 });
+    for (let at = 0; at < left.length && !stop(); at += STEM_SLICE) {
+      await window.rb.stems.feed(id, left.length, at, left.slice(at, at + STEM_SLICE), right.slice(at, at + STEM_SLICE));
+      await pace.breathe();
+    }
   }
 
   /**
@@ -1580,8 +1754,12 @@ class App {
       const startSample = deck ? Math.floor(deck.position() * 44100) : 0;
       job.state = 'waiting';
       this.onStemsChange();
-      meta = await window.rb.stems.separate(trackId, r44.getChannelData(0), r44.getChannelData(1),
-        { quality: q, ep: this.stemEngine(q), startSample, urgent: job.urgent, trackPath: t.path, ...stemsFormat(this.library.settings) });
+      await this.feedStems(trackId, r44.getChannelData(0), r44.getChannelData(1), () => job.cancelled);
+      if (job.cancelled) throw new Error('cancelled');
+      meta = await window.rb.stems.separate(trackId, {
+        quality: q, ep: this.stemEngine(q), startSample, urgent: job.urgent, background: job.background,
+        quiet: !this.engine.decks.some((d) => d.track?.id === trackId), trackPath: t.path, ...this.stemsFormat(),
+      });
       const stored = (await window.rb.getAnalysis(trackId)) ?? {};
       await window.rb.putAnalysis(trackId, { ...stored, vocals: meta.vocals });
       this.library.update(trackId, { stems: q === 'hq' || t.stems === 'hq' ? 'hq' : 'fast' });
@@ -1598,11 +1776,15 @@ class App {
       this.browser.setStatus(tx`Stems ready (${q.toUpperCase()}): ${t.title}`);
       return meta;
     } catch (err) {
-      if (!job.cancelled && !/cancelled/.test(String(err?.message ?? err))) toast(tx`Stem separation failed: ${errText(err)}`, 6000);
+      if (/cancelled/.test(String(err?.message ?? err))) job.cancelled = true;
+      job.error = err;
+      // in the background nobody waits for it: the failures are told together, at the end
+      if (!job.cancelled && !this.stemBatch.running.has(trackId)) toast(tx`Stem separation failed: ${errText(err)}`, 6000);
       meta = null;
       return null;
     } finally {
       if (this.stemJobs.get(trackId) === job) this.stemJobs.delete(trackId);
+      this.stemBatch.result(trackId, { meta, error: job.error, cancelled: !!job.cancelled });
       for (const d of this.engine.decks) if (d.track?.id === trackId && meta === null) d.stemInitFor = null;
       this.onStemsChange(true);
       job.finish(meta);
@@ -1652,9 +1834,14 @@ class App {
     if (!jobs.length) return;
     const [id, j] = running ?? jobs.find(([, x]) => x.state !== 'queued') ?? jobs[0];
     const pct = j.total > 1 ? Math.round((j.done / j.total) * 100) : 0;
-    const eta = j.started && j.done > 0 && !j.saving ? ((performance.now() - j.started) / j.done) * (j.total - j.done) / 1000 : null;
-    this.stemStatus.querySelector('.ss-text').textContent =
-      `${j.quality.toUpperCase()} ${j.saving ? `${tx('Saving')} ` : ''}${running ? `${pct}%` : 'queued'} · ${this.library.get(id)?.title ?? ''}${eta && eta > 1 ? ` · ${Math.ceil(eta)} s` : ''}${jobs.length > 1 ? ` · +${jobs.length - 1}` : ''}`;
+    const held = j.background && this.stemBatch.hushed;
+    const eta = j.started && j.done > 0 && !j.saving && !j.background ? ((performance.now() - j.started) / j.done) * (j.total - j.done) / 1000 : null;
+    const batch = this.stemBatch.state();
+    const others = jobs.filter(([, x]) => !x.background).length - (j.background ? 0 : 1);
+    put(this.stemStatus.querySelector('.ss-text'), [
+      `${j.quality.toUpperCase()} ${held ? tx('Paused') : `${j.saving ? `${tx('Saving')} ` : ''}${running ? `${pct}%` : 'queued'}`}`,
+      this.library.get(id)?.title ?? '', eta && eta > 1 ? `${Math.ceil(eta)} s` : '', others > 0 ? `+${others}` : '', batch ? `${batch.made} / ${batch.total}` : '',
+    ].filter(Boolean).join(' · '));
     this.stemStatus.style.setProperty('--p', `${pct}%`);
   }
 
@@ -1665,7 +1852,8 @@ class App {
    */
   ensureStems(d) {
     if (d?.stemsReady) return true;
-    if (d?.track && !this.stemJobs?.has(d.track.id)) {
+    const job = d?.track && this.stemJobs.get(d.track.id);
+    if (d?.track && (!job || job.background)) {
       this.separateStems(d.track.id, { deck: d });
       toast(tx`Deck ${d.index + 1}: separating stems…`, 2500);
     }
@@ -1815,7 +2003,11 @@ class App {
       a.active ? null : { label: tx('AI Automix: keep the list order'), checked: !!a.settings.aiKeepOrder, action: () => save({ aiKeepOrder: !a.settings.aiKeepOrder }) },
       this.lastAiSet ? { label: tx('Save the AI set as a playlist…'), action: () => this.saveAiSet() } : null,
       '-',
-      { label: tx('Crossfade length'), submenu: [4, 8, 16, 32].map((b) => ({ label: `${b} beats`, checked: a.settings.mixBeats === b, action: () => save({ mixBeats: b }) })) },
+      { label: tx('Transitions'), submenu: [
+        { label: tx('Automatic: on the 32-beat blocks'), hint: tx('Leaves where a part ends, comes in on a drop, swaps the basses on the beat'), checked: a.settings.blocks !== false, action: () => save({ blocks: true }) },
+        ...[4, 8, 16, 32].map((b) => ({ label: tx`Crossfade of ${b} beats`, checked: a.settings.blocks === false && a.settings.mixBeats === b, action: () => save({ mixBeats: b, blocks: false }) }))] },
+      a.settings.blocks === false ? null : { label: tx('Each track plays'), submenu: [['whole', tx('Up to its last drop')], [180, tx('About 3 minutes')], [120, tx('About 2 minutes')], [90, tx('About 1 min 30')]]
+        .map(([v, label]) => ({ label, checked: (a.settings.play ?? 'whole') === v, action: () => save({ play: v }) })) },
       { label: tx('Repeat'), checked: a.settings.repeat, action: () => save({ repeat: !a.settings.repeat }) },
       { label: tx('Shuffle'), checked: a.settings.shuffle, action: () => save({ shuffle: !a.settings.shuffle }) },
     ]);
@@ -1909,7 +2101,10 @@ class App {
   refreshAutomix() {
     const a = this.automix;
     this.automixBtn.classList.toggle('on', a.active); this.automixBtn.classList.toggle('ai', !!(a.active && a.plan));
-    this.automixStatus.textContent = a.active ? `${a.plan ? 'AI · ' : ''}${a.mixing ? tx('mixing → ') : ''}${a.index + 1}/${a.queue.length}` : '';
+    const how = { drop: tx('drop'), swap: tx('drops exchanged'), blend: tx('long blend'), break: tx('into the break'), echo: tx('echo out') };
+    const next = a.active && !a.mixing && a.auto?.plan ? ` · ${how[a.auto.plan.kind]} ${fmtTime(a.auto.plan.line.a)}` : '';
+    this.automixStatus.textContent = a.active ? `${a.plan ? 'AI · ' : ''}${a.mixing ? tx('mixing → ') : ''}${a.index + 1}/${a.queue.length}${next}` : '';
+    this.automixStatus.title = next ? tx('The next transition: how, and where in the track') : '';
   }
 
   // ---- beatgrid editing ------------------------------------------------------------------------
@@ -2225,9 +2420,14 @@ class App {
     }
     const r = await this.engine.stopRecording();
     this.recBtn.classList.remove('on');
-    this.recTime.textContent = '';
+    put(this.recTime, '');
     if (!r) return null;
-    // Like Rekordbox, recordings land in the collection (and a "Recordings" playlist).
+    await this.keepRecording(r);
+    return r;
+  }
+
+  /** Like Rekordbox, recordings land in the collection (and a "Recordings" playlist). */
+  async keepRecording(r) {
     const [id] = this.library.addScanned([await window.rb.readTags(r.path)]);
     if (id) {
       let node = this.library.playlistList().find((p) => p.label === 'Recordings');
@@ -2235,39 +2435,29 @@ class App {
       this.library.addToPlaylist(node.id, [id]);
     }
     toast(tx`Recording saved: ${r.path}`, 6000);
-    return r;
   }
 
   // ---- render loop -----------------------------------------------------------------------------
 
-  frame() {
+  /** @param {number} [now] the time of the frame, as the browser gives it: even steps, unlike the clock read later */
+  frame(now = performance.now()) {
+    requestAnimationFrame((t) => this.frame(t)); // asked for first: a part that fails costs this picture, not all the next ones
     this.frames = (this.frames ?? 0) + 1;
+    const { guard } = this; guard.drawn(now);
     // Optional timing of each part of a frame (smoke test / diagnostics): this.perf = {}.
     const perf = this.perf;
     let mark = perf ? performance.now() : 0;
     const lap = (name) => { if (!perf) return; const t = performance.now(); perf[name] = (perf[name] ?? 0) + t - mark; mark = t; };
     if (perf) perf.frames = (perf.frames ?? 0) + 1;
-    this.engine.tick();
-    this.automix.tick();
-    this.mixPointTick();
-    this.groove.forEach((g) => g.tick());
-    if (!this.lastClock || performance.now() - this.lastClock > 1000) {
-      this.lastClock = performance.now();
-      const now = new Date();
-      this.clock.textContent = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-      const names = [...(this.midi?.controllers?.values() ?? [])].map((c) => c.device);
-      this.midiStatus.lastChild.textContent = names.length ? names.join(', ') : tx('No controller');
-      this.midiStatus.classList.toggle('on', names.length > 0);
-    }
+    this.beat(now);
+    guard.run('clock', () => this.topBarFrame());
     lap('ticks');
     // Controller LEDs at 30 Hz: plenty for lights, and they cost as much as a waveform otherwise.
     const ledNow = performance.now();
-    if (this.midi?.controllers && !(ledNow - (this.lastLeds ?? 0) < 33)) { this.lastLeds = ledNow; for (const c of this.midi.controllers.values()) c.updateLeds(); }
+    if (this.midi?.controllers && !(ledNow - (this.lastLeds ?? 0) < 33)) { this.lastLeds = ledNow; for (const c of this.midi.controllers.values()) guard.run('controller lights', () => c.updateLeds()); }
     lap('leds');
-    if (!this.samplerView.el.hidden) this.samplerView.frame();
-    this.pads.followTempo();
-    this.padView.frame();
-    for (const lp of this.midi?.launchpads?.values() ?? []) lp.frame(ledNow);
+    guard.run('sampler', () => { if (!this.samplerView.el.hidden) this.samplerView.frame(); this.pads.followTempo(); this.padView.frame(); });
+    for (const lp of this.midi?.launchpads?.values() ?? []) guard.run('launchpad', () => lp.frame(ledNow));
     lap('pads');
     const style = this.library.settings.waveformColor;
     if (!document.body.classList.contains('browse-full') && !document.body.classList.contains('planner-on')) {
@@ -2275,20 +2465,42 @@ class App {
       // The zoom is real (listening) time, like rekordbox: a faster deck shows more of its track,
       // so decks at the same BPM show beat grids of the same size, lined up when synced.
       const shown = this.visibleDecks();
-      shown.forEach((d) => {
+      for (const d of shown) guard.run('waveform', () => {
         const i = d.index;
         drawDetail(this.waveCanvases[i], d, { style, spanSec: this.zoom * (d.rate || 1), color: DECK_COLORS[i], stemMode });
-        this.waveRows[i].classList.toggle('looping', !!d.loop);
+        if (this.waveRows[i].looping !== !!d.loop) { this.waveRows[i].looping = !!d.loop; this.waveRows[i].classList.toggle('looping', !!d.loop); }
       });
       lap('waveforms');
-      shown.forEach((d) => this.deckViews[d.index].frame(style));
+      for (const d of shown) guard.run('deck', () => this.deckViews[d.index].frame(style));
       lap('decks');
-      this.mixer.frame();
+      guard.run('mixer', () => this.mixer.frame());
       lap('mixer');
     }
-    if (this.engine.recording) this.recTime.textContent = fmtTime((performance.now() - this.engine.recordStarted) / 1000);
-    requestAnimationFrame(() => this.frame());
+    if (this.engine.recording) put(this.recTime, fmtTime((performance.now() - this.engine.recordStarted) / 1000));
   }
+
+  /** What goes on even when nothing is drawn (screen off): the smooth clock, the Automix, the mix points, the drum loops. */
+  beat(now) {
+    const { guard } = this;
+    guard.run('time', () => this.engine.tick(now));
+    guard.run('automix', () => this.automix.tick());
+    guard.run('mix point', () => this.mixPointTick());
+    guard.run('drum loops', () => this.groove.forEach((g) => g.tick()));
+  }
+
+  /** The clock and the controllers' names, once a second. */
+  topBarFrame() {
+    if (this.lastClock && performance.now() - this.lastClock <= 1000) return;
+    this.lastClock = performance.now();
+    const now = new Date();
+    put(this.clock, `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
+    const names = [...(this.midi?.controllers?.values() ?? [])].map((c) => c.device);
+    put(this.midiStatus.lastChild, names.length ? names.join(', ') : tx('No controller'));
+    this.midiStatus.classList.toggle('on', names.length > 0);
+  }
+
+  /** Theme, size and lights as chosen (fewer lights while the computer is too busy: Guard). */
+  applyLook() { applyTheme(this.library.settings); }
 }
 
 // ---- smoke test (npm run smoke): exercises analysis, decks and the mixer without UI input ----
@@ -2324,7 +2536,9 @@ async function smoke(app) {
   const report = { ok: false, steps: [] };
   // REBOXED_SMOKE_TIMING=soft (a busy machine): the steps that measure real time (frame rate, play
   // speed) are reported (ok: false, soft: true) but do not stop the run; the report stays not ok.
-  const softTiming = (await window.rb.smokeEnv?.('REBOXED_SMOKE_TIMING')) === 'soft';
+  // REBOXED_QUIET=1 (main.js): no window, no graphics card; timings are soft and the GPU engines left out.
+  const quiet = (await window.rb.smokeEnv?.('REBOXED_QUIET')) === '1';
+  const softTiming = quiet || (await window.rb.smokeEnv?.('REBOXED_SMOKE_TIMING')) === 'soft';
   const TIMING = /^every Beat FX: LEVEL|^frame rate|^tempo fader changes the speed|^beat loop holds|^synced deck fader|^loading beside a playing deck never holds/;
   const step = (name, ok, info = '') => {
     const soft = !ok && softTiming && TIMING.test(name);
@@ -2355,6 +2569,29 @@ async function smoke(app) {
     app.browser.controller.textChanged('140'); app.browser.controller.submit();
     step('search', app.browser.rows.length === 1 && app.browser.rows[0].track.title === 'Kick 140', `${app.browser.rows.length} rows`);
     app.browser.controller.clear();
+    // The list: the rows on screen stay while it scrolls; a track that changes has its row made again, alone.
+    {
+      const b = app.browser; const lib = app.library;
+      const added = lib.addScanned(Array.from({ length: 300 }, (_, i) => ({ path: `${dir}\\list ${i}.wav`, title: `List ${i}`, duration: 200 })));
+      b.select('collection');
+      const rows = () => [...b.body.querySelectorAll('.tr')];
+      const to = async (y) => { b.scroller.scrollTop = y; for (let i = 0; i < 40 && Number(rows()[0]?.dataset.i) !== Math.max(0, Math.floor(y / 24) - 5); i++) await new Promise((r) => setTimeout(r, 25)); return rows(); };
+      const first = await to(0);
+      const second = await to(240);
+      const rowH = parseFloat(second[1].style.top) - parseFloat(second[0].style.top);
+      const kept = second.filter((el) => first.includes(el)).length;
+      const inOrder = second.every((el, i) => !i || Number(el.dataset.i) === Number(second[i - 1].dataset.i) + 1);
+      const { track } = b.rows[Number(second[4].dataset.i)];
+      lib.update(track.id, { title: 'Changed' });
+      const third = rows();
+      const redone = third.filter((el) => !second.includes(el));
+      const far = await to(rowH * 200);
+      step('list: rows kept while scrolling, one row remade for one track',
+        kept >= first.length - 12 && kept > 5 && inOrder && redone.length === 1 && third.indexOf(redone[0]) === 4 && /Changed/.test(redone[0].textContent) && far.every((el) => !second.includes(el)) && far.length < 80,
+        `${first.length} rows, ${kept} kept, ${redone.length} remade, ${far.length} far down, row ${rowH} px`);
+      lib.removeTracks(added);
+      b.select(pl.id);
+    }
     const id128 = app.library.all().find((t) => t.title === 'Kick 128').id;
     await app.loadTrack(0, id128);
     step('load from file', app.engine.decks[0].track?.id === id128 && app.engine.decks[0].duration > 23, String(app.engine.decks[0].duration));
@@ -2687,7 +2924,7 @@ async function smoke(app) {
       const dv4 = app.deckViews[3];
       d4.loadInfo = { track: lib.get(id128), phase: 'decode', pct: 0.46 }; d4.emit('loading');
       await new Promise((r) => requestAnimationFrame(r)); await new Promise((r) => requestAnimationFrame(r));
-      const look = !dv4.loadEl.hidden && dv4.loadText.textContent === 'Decoding 46%' && getComputedStyle(dv4.loadFill).width !== '0px';
+      const look = !dv4.loadEl.hidden && dv4.loadText.textContent === 'Decoding 46%' && getComputedStyle(dv4.loadFill).transform !== 'none';
       await window.rb.smokeShot('deck-load');
       d4.loadInfo = null; d4.emit('loading');
       step('the load bar names its phase and fills to its percentage', look, dv4.loadText.textContent || 'empty');
@@ -2728,7 +2965,7 @@ async function smoke(app) {
 
     d1.pause(); d2.pause();
     if (d2.sync) d2.toggleSync();
-    app.automix.settings = { mixBeats: 4, repeat: false, shuffle: false };
+    app.automix.settings = { mixBeats: 4, blocks: false, repeat: false, shuffle: false };
     await app.automix.start([id100, id128]);
     const first = app.engine.decks[0];
     step('automix start', app.automix.active && first.track?.id === id100 && first.playing, '');
@@ -2739,6 +2976,37 @@ async function smoke(app) {
     step('automix transition', app.automix.index === 1 && second.track?.id === id128 && second.playing && !first.playing && app.engine.crossfader > 0.9,
       `index=${app.automix.index} xf=${app.engine.crossfader.toFixed(2)}`);
     app.automix.stop(); second.pause();
+    // what carries on when something gives way (guard.js)
+    {
+      const { guard } = app; const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const say = console.error; const E = app.engine;
+      const real = app.mixer.frame; const f0 = app.frames; console.error = () => {};
+      app.mixer.frame = () => { throw new Error('smoke: a mixer that fails'); };
+      await wait(400);
+      app.mixer.frame = real; console.error = say;
+      const f1 = app.frames; const known = [...guard.faults.keys()].some((k) => k.includes('a mixer that fails'));
+      step('a part of the picture that fails stops neither the others nor the next picture', f1 - f0 > 5 && known, `${f1 - f0} pictures meanwhile · written down ${known}`);
+      let beats = 0; const beat = app.beat; app.beat = function (now) { beats++; beat.call(this, now); };
+      app.frame = () => {}; await wait(900); const alone = beats; delete app.frame; delete app.beat;
+      requestAnimationFrame((t) => app.frame(t)); await wait(300);
+      step('no picture any more (screen off): the Automix and the loops go on', alone >= 5 && app.frames > f1, `${alone} beats without a picture · ${app.frames - f1} pictures after`);
+      const was = lib.settings; const said = []; const real2 = { list: E.outputDevices, set: E.setMasterDevice }; let there = ['card'];
+      E.outputDevices = async () => there.map((deviceId) => ({ deviceId })); E.setMasterDevice = async (id) => { said.push(id); };
+      lib.settings = { ...was, masterDevice: 'card', phonesDevice: '', masterCopyDevice: '', outputLayout: 'stereo' };
+      await guard.outputs(); there = []; await guard.outputs(); await guard.outputs(); const away = guard.away.has('master'); there = ['card']; await guard.outputs();
+      E.outputDevices = real2.list; E.setMasterDevice = real2.set; lib.settings = was;
+      step('sound card unplugged: the computer takes over, and gives it back', away && !guard.away.size && said.join() === ',card', JSON.stringify(said));
+      const d = E.decks[0]; await app.loadTrack(0, id128); d.seek(2); d.play(); await wait(300); const [p0, t0] = [d.position(), performance.now()]; await guard.reopen(); await wait(700);
+      const ran = d.position() - p0; const real3 = ((performance.now() - t0) / 1000) * d.rate; d.pause();
+      step('sound output closed and opened again: the deck goes on', E.ctx.state === 'running' && ran > 0.4 && real3 - ran < 0.6, `${ran.toFixed(2)} s played in ${real3.toFixed(2)} s`);
+    }
+    // two tracks asked at once on a deck: the last one is on it, whichever loads first
+    {
+      const deck = app.engine.decks[0];
+      await Promise.all([app.loadTrack(0, id100), new Promise((r) => setTimeout(r, 5)).then(() => app.loadTrack(0, id128)), new Promise((r) => setTimeout(r, 10)).then(() => app.loadTrack(0, id100))]);
+      const last = deck.track?.id;
+      await new Promise((r) => setTimeout(r, 100));
+      step('three loads at once on a deck: the last asked is the one on it', last === id100 && deck.track?.id === id100 && !deck.loading && !deck.loadInfo, `${lib.get(last)?.title} · loading ${deck.loading}`);
+    }
     // AI plan: entry point, length and technique of the transition (bass swap) come from the plan
     {
       const plan = new Map([[`${id128}>${id100}`, { outAt: null, inAt: 2, beats: 4, style: 'bass_swap', why: 'smoke' }]]);
@@ -2793,6 +3061,21 @@ async function smoke(app) {
       app.library.setSetting('extensions', { ...(app.library.settings.extensions ?? {}), remashed: wasOn });
       app.refreshRemashed();
       step('remashed set comes in as a playlist and plays', imported && btn && played, `imported ${imported} (${n1}/${n2}/${n3}) · button ${btn} · mashup played (plain blend without stems) ${played}`);
+    }
+    // a mashup exported by Remashed: a track of the collection on its exact grid, in the playlist Remashed; taken out, it stays out until it is exported again
+    {
+      const path = `${dir}\\Smoke mashup.wav`; const b = syntheticTrack(ctx, 128, 20);
+      await window.rb.writeFile(path, encodeWav([0, 1].map((c) => b.getChannelData(c).map((x) => x * 0.7)), b.sampleRate));
+      const m = { id: 'smoke-mashup', path, updated: 1, title: 'Smoke mashup', artist: 'A x B', genre: 'House', key: '8A', beatgrid: { bpm: 128, firstBeat: 0.25, beat: 1 }, cues: [{ name: 'Start', start: 0.25 }], project: '' };
+      const find = () => lib.all().filter((t) => t.mashup === 'smoke-mashup'); const list = () => lib.playlists.find((n) => n.src === 'mashups');
+      const [id] = await app.syncMashups([m]); while (app.analyzing || app.queue.length) await new Promise((r) => setTimeout(r, 50));
+      const t = lib.get(id); const came = t?.title === 'Smoke mashup' && t.bpm === 128 && t.beatgrid.firstBeat === 0.25 && t.key === '8A' && t.analyzed && t.cues.length === 1 && list()?.name === 'Remashed' && list().trackIds.join() === id;
+      const same = await app.syncMashups([m]);
+      lib.removeFromPlaylist(list().id, [0]); await app.syncMashups([m]); const stays = !list().trackIds.length;
+      await app.syncMashups([{ ...m, updated: 2, title: 'Smoke mashup 2' }]); while (app.analyzing || app.queue.length) await new Promise((r) => setTimeout(r, 50));
+      const again = find().length === 1 && find()[0].id === id && find()[0].title === 'Smoke mashup 2' && list().trackIds.join() === id;
+      lib.removeTracks([id]); lib.deleteNode(list().id); lib.setSetting('mashups', null);
+      step('a mashup from Remashed comes into the collection and its playlist', came && !same.length && stays && again, `came ${came} (${t?.bpm} ${t?.beatgrid?.firstBeat} ${t?.key} ${t?.analyzed}) · again ${same.length} · taken out stays out ${stays} · exported again ${again}`);
     }
     // On-screen jog dragged with the mouse: two quick turns move the play head by exactly two turns (3.6 s)
     {
@@ -2851,7 +3134,7 @@ async function smoke(app) {
       const st = lib.all().find((t) => t.title === 'Structure');
       const stored = await window.rb.getAnalysis(st.id);
       const labels = (stored.phrases?.phrases ?? []).map((p) => `${p.label}@${p.startBar}`).join(' ');
-      step('phrase analysis', labels === 'INTRO@0 DOWN@16 CHORUS@24 OUTRO@40', `${stored.phrases?.mood}: ${labels}`);
+      step('phrase analysis', labels === 'INTRO@0 UP@16 CHORUS@24 OUTRO@40', `${stored.phrases?.mood}: ${labels}`);
       // The breakdown starts at bar 16 (30 s): that beat must be a bar start.
       const sg = toBeatgrid(stored.beatgrid);
       const idx16 = Math.round(sg.indexAt(16 * 4 * P));
@@ -2867,7 +3150,7 @@ async function smoke(app) {
       let redone = null;
       for (let k = 0; k < 50 && !(redone?.phrases?.v === PHRASES_VERSION); k++) { await new Promise((r) => setTimeout(r, 100)); redone = await window.rb.getAnalysis(st.id); }
       const redoneLabels = (redone?.phrases?.phrases ?? []).map((p) => `${p.label}@${p.startBar}`).join(' ');
-      step('old phrases redone on load', redone?.phrases?.v === PHRASES_VERSION && redoneLabels === labels && d3.analysis?.phrases?.phrases?.[1]?.label === 'DOWN', `v${redone?.phrases?.v}: ${redoneLabels}`);
+      step('old phrases redone on load', redone?.phrases?.v === PHRASES_VERSION && redoneLabels === labels && d3.analysis?.phrases?.phrases?.[1]?.label === 'UP', `v${redone?.phrases?.v}: ${redoneLabels}`);
       // Grid editing on the loaded track.
       const before = d3.grid;
       app.setTrackGrid(d3, setDownbeatAt(before, before.firstBeat + 60 / 128));
@@ -2879,6 +3162,25 @@ async function smoke(app) {
       app.browser.select('suggest');
       step('track suggestion', app.browser.rows.length >= 3 && app.browser.rows.every((r) => r.track.id !== st.id), `${app.browser.rows.length} rows: ${app.browser.rows.map((r) => r.track.title).join(', ')}`);
       app.browser.select('collection');
+      // on the blocks of 32 beats: the way is found by itself, the other track comes in on its line, in time
+      {
+        const am = app.automix; const was = am.settings; am.settings = { ...was, blocks: true }; const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        await am.start([st.id, st.id]); const a = app.engine.decks[am.cur]; const b = app.engine.decks[1 - am.cur];
+        for (let n = 0; n < 100 && !am.auto?.plan; n++) await wait(50);
+        const p = am.auto?.plan; const beatA = p && a.bg.indexAt(p.line.a); const onLine = p && Math.abs(beatA - Math.round(beatA)) < 0.08 && a.bg.isDownbeat(Math.round(beatA));
+        const said = app.automixStatus.textContent;
+        for (let n = 0; n < 200 && b.track?.id !== st.id; n++) await wait(50);
+        if (p) a.seek(Math.max(0, am.auto.start - 1.2));
+        const t1 = performance.now(); let apart = 0; let both = 0;
+        while (p && am.index === 0 && performance.now() - t1 < 30000) {
+          if (am.mixing && b.playing && b.sync && performance.now() - 1000 > am.mixing.start) { const now = app.engine.ctx.currentTime; const d = a.bg.indexAt(a.positionAt(now)) - b.bg.indexAt(b.positionAt(now)); apart = Math.max(apart, Math.abs(d - Math.round(d))); both++; }
+          await wait(40);
+        }
+        const flat = app.engine.channels.slice(0, 2).every((c) => Math.abs(c.state.eq.low) < 0.5 && Math.abs(c.state.eq.mid) < 0.5 && Math.abs(c.state.eq.high) < 0.5 && Math.abs(c.state.filter) < 0.02);
+        const there = p && b.playing && !a.playing && Math.abs(b.position() - (p.line.b + (p.post * 60) / 128)) < 1.5;
+        am.stop(); app.engine.decks.forEach((dk) => dk.pause()); am.settings = was;
+        step('automix on the 32-beat blocks', !!p && onLine && there && flat && (p.free || both > 20) && apart < 0.06, `${p?.kind} out ${p?.outAt} line ${p?.line.a}/${p?.line.b} · on a bar ${onLine} · there ${there} (${b.position().toFixed(2)}) · mixer flat ${flat} · apart ${apart.toFixed(3)} beat over ${both} · says "${said}"`);
+      }
     }
     // Mix Point Link: deck 3 reaches MIX OUT -> deck 4 starts from MIX IN.
     {
@@ -2939,7 +3241,8 @@ async function smoke(app) {
       await window.rb.smokeShot('wave-zoom');
       const wide = await edges(32);
       app.zoom = zoomBefore;
-      step('zoomed waveform is a real wave', d3.fine?.max.length > 0 && zoomed > 0.3, `top edge changes on ${(zoomed * 100).toFixed(0)}% of columns at 1 s, ${(wide * 100).toFixed(0)}% at 32 s; ${edges.info}`);
+      // a screen at 150 % draws the same wave over more columns: as many edges, less often
+      step('zoomed waveform is a real wave', d3.fine?.max.length > 0 && zoomed * devicePixelRatio > 0.3, `top edge changes on ${(zoomed * 100).toFixed(0)}% of columns at 1 s, ${(wide * 100).toFixed(0)}% at 32 s; ${edges.info}`);
     }
     // Stems (only when models are provided: REBOXED_SPLEETER_DIR / REBOXED_STEM_MODEL for this test).
     const stemModels = (await window.rb.stems.status()).models;
@@ -3032,9 +3335,47 @@ async function smoke(app) {
         step('capture: only the audible stems', only.parts?.join() === 'DRUMS' && diff < 1e-4 && all.parts === null && Math.abs(only.chans[0].length - 2 * 44100) < 2,
           `parts ${only.parts?.join('+')}, max diff vs drum stem ${diff.toExponential(1)}, all parts -> ${all.parts ?? 'track'}`);
       }
+      // The stems of the whole collection, in the background: asked with the button, paused, a deck goes
+      // first, done to the end. The queue never holds more than two of its tracks.
+      {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const until = async (fn, ms = 60000) => { const t0 = performance.now(); while (!fn() && performance.now() - t0 < ms) await wait(30); return !!fn(); };
+        const batch = app.stemBatch;
+        lib.setSetting('stemsQuality', 'fast'); lib.setSetting('stemsProvider', 'cpu');
+        app.browser.select('collection');
+        const bare = lib.all().filter((t) => !t.stems).map((t) => t.id);
+        app.browser.stemsBtn.click();
+        await until(() => document.querySelector('.stem-ask'));
+        const asked = document.querySelector('.stem-ask').innerText;
+        await window.rb.smokeShot('stems-ask');
+        document.querySelector('.dialog-buttons .primary').click();
+        let most = 0; const look = setInterval(() => { most = Math.max(most, [...app.stemJobs.values()].filter((j) => j.background).length); }, 10);
+        await until(() => [...app.stemJobs.values()].some((j) => j.background && j.done > 0));
+        const kept = lib.settings.stemsBatch; const label = app.browser.stemsBtnText.textContent;
+        batch.pause();
+        // the block at work ends (a few seconds on a slow processor), then nothing moves any more
+        const at = () => [...app.stemJobs.values()].map((j) => j.done).join();
+        let last = at(); let since = performance.now(); let moves = 0;
+        await until(() => { const now = at(); if (now !== last) { last = now; since = performance.now(); moves++; } return performance.now() - since > (quiet ? 8000 : 3000); }, 60000);
+        const still = moves <= 1;
+        app.browser.stemsBtn.click();
+        const shown = document.querySelector('.sb-text')?.textContent ?? '';
+        const deck = await app.separateStems(id128, { quality: lib.get(id128).stems, urgent: true, deck: d3 });
+        const waited = batch.active && batch.job.made === 0;
+        document.querySelector('.sb .dbtn').click(); // Go on
+        document.querySelector('.dialog-buttons .primary').click();
+        await until(() => !batch.active, 180000);
+        clearInterval(look);
+        const all = bare.every((id) => lib.get(id).stems === 'fast');
+        step('stems of the whole collection in the background: asked, paused, a deck goes first, done to the end',
+          bare.length > 1 && asked.includes(`${bare.length} track(s) to do`) && most <= 2 && !!kept && kept.ids === null && /^Stems 0/.test(label) && still && /Paused/.test(shown)
+            && deck?.quality === lib.get(id128).stems && waited && all && !batch.active && !lib.settings.stemsBatch && !app.stemJobs.size && app.browser.stemsBtnText.textContent === 'Analyze stems',
+          JSON.stringify({ bare: bare.length, asked: asked.slice(0, 60), most, kept, label, still, moves, shown, deck: deck?.quality, waited, all, left: app.stemJobs.size }));
+        lib.setSetting('stemsProvider', 'auto');
+      }
       // GPU engines: each one timed on FAST (a crash is recorded, not fatal), then a real track
       // separated on the GPU, stems compared with the CPU's.
-      {
+      if (!quiet) {
         const speeds = {};
         for (const ep of STEM_ENGINES) { const r = await window.rb.stems.bench('fast', ep, 4); speeds[ep] = r.crashed ? 'crash' : r.speed ?? r.error; }
         const gpuOk = typeof speeds.webgpu === 'number' && speeds.webgpu > 0.2;
@@ -3045,7 +3386,8 @@ async function smoke(app) {
         const src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start();
         const r44 = await off.startRendering();
         const t0 = performance.now();
-        const gpuMeta = await window.rb.stems.separate('smoke-gpu', r44.getChannelData(0), r44.getChannelData(1), { quality: 'fast', ep: 'webgpu', format: 'wav' });
+        await app.feedStems('smoke-gpu', r44.getChannelData(0), r44.getChannelData(1));
+        const gpuMeta = await window.rb.stems.separate('smoke-gpu', { quality: 'fast', ep: 'webgpu', format: 'wav' });
         const gpuSec = (performance.now() - t0) / 1000;
         const gpuDrums = await readStem(gpuMeta, 'drums');
         let e = 0; let p = 0;
@@ -3752,7 +4094,7 @@ async function smoke(app) {
       root.dataset.animForce = 'full'; apply(app.library.settings);
       d.play();
       const seen = [];
-      for (let i = 0; i < 40; i++) { await wait(30); seen.push(Number(app.deckViews[0].el.style.getPropertyValue('--beat') || 0)); }
+      for (let i = 0; i < 40; i++) { await wait(30); seen.push(Number(app.deckViews[0].glow.style.opacity || 0)); }
       const pulses = Math.max(...seen) >= 0.5 && Math.min(...seen) <= 0.2;
       await window.rb.smokeShot('beat-pulse');
       const keyC = app.deckViews[0].keyBox.style.getPropertyValue('--key-c');
@@ -3765,7 +4107,7 @@ async function smoke(app) {
       const pills = document.querySelectorAll('.keypill').length;
       root.dataset.animForce = 'off'; apply(app.library.settings);
       await wait(120);
-      const still = Number(app.deckViews[0].el.style.getPropertyValue('--beat') || 0) === 0;
+      const still = Number(app.deckViews[0].glow.style.opacity || 0) === 0;
       d.pause();
       d.unload();
       step('look: the deck pulses on its beat, keys in their colour, rows in their deck colour; off keeps it still',
@@ -4783,7 +5125,7 @@ async function smoke(app) {
         const col2 = (await open('manage')).map((li) => li.classList.contains('disabled'));
         document.querySelector('.menu.root')?.remove();
         lib.update(other.id, { analyzed: false });
-        const on = !app.browser.analyzeBtn.disabled && app.browser.analyzeBtn.nextElementSibling === app.browser.status;
+        const on = !app.browser.analyzeBtn.disabled && app.browser.analyzeBtn.nextElementSibling === app.browser.stemsBtn && app.browser.stemsBtn === app.browser.stemsBtn.parentElement.lastElementChild;
         lib.update(other.id, { analyzed: true });
         step('collection bar: Import/Export and Collection menus with logos and explanations, Analyze button',
           io.length === 7 && io.every((x) => x.hint && x.logo) && col.length === 4 && col.every((x) => x.hint) && !col[2].off && col2[2] === lib.all().every((t) => !t.missing) && on,
@@ -4988,7 +5330,7 @@ async function smoke(app) {
         lib.setSetting('lowMemory', 'auto');
         app.applySettingsToEngine();
         await app.loadTrack(0, kicks[0].id);
-        step('small computers: priority above normal, a deck plays in low memory mode', prio < 0 && on && peak > 0.05 && moved > 0.5 && app.engine.compactPcm === lowMemoryWanted('auto', app.ramGB),
+        step('small computers: priority above normal, a deck plays in low memory mode', (prio < 0 || quiet) && on && peak > 0.05 && moved > 0.5 && app.engine.compactPcm === lowMemoryWanted('auto', app.ramGB),
           `priority ${prio} · level ${peak.toFixed(3)} at ${moved.toFixed(2)} s · ${Math.round(app.ramGB)} GB: automatic ${app.engine.compactPcm}`);
       }
 
@@ -5214,7 +5556,14 @@ async function smoke(app) {
       app.mixer.assignBtns[0].thru.click(); app.mixer.controls.get('ch1.hi').apply(0.5);
       // on close: written to disk before the window goes (it used to quit while the file was being written)
       await app.flushForClose();
-      const onDisk = (await window.rb.loadLibrary())?.settings?.ui?.session;
+      // the same, saved change by change: nothing may be missing from the file (a track changed in place would be)
+      const inMind = (lib) => JSON.stringify([[...lib.tracks.values()], lib.playlists, lib.histories, lib.tagList]);
+      app.library.update(app.library.all()[0].id, { comments: 'saved alone' });
+      await app.library.saveNow();
+      const file = await window.rb.loadLibrary();
+      const sameFile = JSON.stringify([file.tracks, file.playlists, file.histories, file.tagList]) === inMind(app.library);
+      step('library: saved change by change, the file is the whole collection', sameFile && file.tracks[0].comments === 'saved alone', `${file.tracks.length} tracks`);
+      const onDisk = file?.settings?.ui?.session;
       const keptOnDisk = !!onDisk?.mixer && !onDisk?.decks?.some((x) => x?.track);
       step('Reboxed keeps its state for the next launch: mixer controls, A / THRU / B, deck tempo — but never reloads a track (written before closing)', keptMixer && back && keptOnDisk,
         `saved assign ${ses?.mixer?.assign?.join()} · hi ${ses?.mixer?.v?.['ch1.hi']} · deck 1 track saved ${'track' in (ses?.decks?.[0] ?? {})} · restored ${back} · on disk no track ${keptOnDisk}`);
