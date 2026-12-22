@@ -5094,6 +5094,7 @@ async function smoke(app) {
           const f2 = `${dir}\\usb\\moved\\stems.rbxd`;
           await window.rb.rbxd.write(f2, { format: 'rbxd', v: 1, created: new Date().toISOString(), file: 'Q:\\old\\stems.rbxd', all: false, playlists: [], histories: [], tagList: [],
             tracks: [{ ...plain, id: 'from-the-other-pc', path: 'Q:\\old\\Reboxed Music\\' + there.split('\\').pop(), fileSize: 1 }], stems: { 'from-the-other-pc': { dir: `${root}\\${stem}`, quality: 'hq' } } });
+          if (lib.get(other.id)?.stems) await app.deleteStems([other.id], { ask: false }); // its own, beside it, would come first
           const r2 = await openRbxdImport(app, { file: f2, auto: {} });
           const t2 = lib.get('from-the-other-pc');
           const where = t2 && await window.rb.stems.meta(t2.id, t2.path);
