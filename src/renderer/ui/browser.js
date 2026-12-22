@@ -384,7 +384,8 @@ export class Browser {
     const r = e.currentTarget.getBoundingClientRect();
     const { app } = this;
     this.rbIcon ??= window.rb.djlib.icon().catch(() => null); // from the copy installed here
-    const rb = await this.rbIcon;
+    // the first time it can take seconds (a big program, read through the antivirus): the menu does not wait for it
+    const rb = await Promise.race([this.rbIcon, new Promise((ok) => setTimeout(ok, 150, null))]);
     const theirs = rb ? { img: rb } : { icon: 'collection' };
     const ours = { img: 'assets/logo.svg' };
     contextMenu(r.left, r.bottom + 2, [

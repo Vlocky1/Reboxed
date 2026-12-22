@@ -2939,7 +2939,8 @@ async function smoke(app) {
       await window.rb.smokeShot('wave-zoom');
       const wide = await edges(32);
       app.zoom = zoomBefore;
-      step('zoomed waveform is a real wave', d3.fine?.max.length > 0 && zoomed > 0.3, `top edge changes on ${(zoomed * 100).toFixed(0)}% of columns at 1 s, ${(wide * 100).toFixed(0)}% at 32 s; ${edges.info}`);
+      // a screen at 150 % draws the same wave over more columns: as many edges, less often
+      step('zoomed waveform is a real wave', d3.fine?.max.length > 0 && zoomed * devicePixelRatio > 0.3, `top edge changes on ${(zoomed * 100).toFixed(0)}% of columns at 1 s, ${(wide * 100).toFixed(0)}% at 32 s; ${edges.info}`);
     }
     // Stems (only when models are provided: REBOXED_SPLEETER_DIR / REBOXED_STEM_MODEL for this test).
     const stemModels = (await window.rb.stems.status()).models;
