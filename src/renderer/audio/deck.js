@@ -5,7 +5,7 @@ import { toBeatgrid } from '../../shared/beatgrid.js';
 import { finePeaks, finePeaksSteps } from '../../shared/dsp/waveform.js';
 import { Pacer } from './pace.js';
 import { bar1Index, barBeatAt } from '../../shared/beatgrid.js';
-import { toCompactPcm, COMPACT_SCALE, pcmCopySteps } from '../../shared/pcm.js';
+import { toCompactPcm, COMPACT_SCALE, offsetSteps, pcmCopySteps, takeOffsetOut } from '../../shared/pcm.js';
 import { transposeKey } from '../../shared/keys.js';
 
 /** Insert [a, b) into a sorted list of disjoint ranges, merging neighbours. */
@@ -211,6 +211,7 @@ export class Deck extends EventTarget {
     const decoded = [];
     for (let c = 0; c < Math.min(2, buffer.numberOfChannels); c++) decoded.push(buffer.getChannelData(c));
     const pacer = new Pacer();
+    for (const c of decoded) await pacer.run(offsetSteps(c, buffer.sampleRate));
     const parts = 1 + decoded.length;
     const fine = await pacer.run(finePeaksSteps(decoded, buffer.sampleRate), (f) => onProgress?.(f / parts));
     const channels = [];
@@ -221,7 +222,7 @@ export class Deck extends EventTarget {
   /** prepare() in one go (tests, synthetic tracks). */
   static prepareNow(buffer, compact) {
     const decoded = [];
-    for (let c = 0; c < Math.min(2, buffer.numberOfChannels); c++) decoded.push(buffer.getChannelData(c));
+    for (let c = 0; c < Math.min(2, buffer.numberOfChannels); c++) decoded.push(takeOffsetOut(buffer.getChannelData(c), buffer.sampleRate));
     return { fine: finePeaks(decoded, buffer.sampleRate), channels: decoded.map((c) => (compact ? toCompactPcm(c) : c.slice())), compact, sampleRate: buffer.sampleRate, duration: buffer.duration };
   }
 

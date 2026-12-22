@@ -237,6 +237,21 @@ export function barBeatAt(g, t, bar1) {
 }
 
 /**
+ * Stored phrases laid on the bar lines of the track's grid now: an imported grid put on the clock of
+ * the sound (mp3-lead.js) moved by 23 to 51 ms after its phrases were made. Anything further stays.
+ */
+export function phrasesOnGrid(phrases, grid) {
+  const g = toBeatgrid(grid);
+  if (!g || !phrases?.length) return phrases ?? [];
+  const at = (t) => {
+    const i = Math.round(g.indexAt(t)); const p = g.barPos(i);
+    const line = g.timeOf(p <= 1 ? i - p : i + (4 - p));
+    return Math.abs(line - t) < 0.06 ? r3(line) : t;
+  };
+  return phrases.map((p) => ({ ...p, start: at(p.start), end: at(p.end) }));
+}
+
+/**
  * Phrases after a grid edit: each boundary keeps its beat (old grid → new grid) and lands on a
  * downbeat of the new grid. null when the tempo changed too much (×2, ÷2, more than 4 %): the
  * phrases are then analysed again.

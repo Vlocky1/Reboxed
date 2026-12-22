@@ -12,6 +12,8 @@ const api = {
   onClosing: (fn) => ipcRenderer.on('app:closing', () => fn()),
   closeReady: () => ipcRenderer.send('app:closeReady'),
   getAnalysis: (id) => ipcRenderer.invoke('analysis:get', id),
+  leads: (paths) => ipcRenderer.invoke('tracks:leads', paths),
+  clocks: (tracks) => ipcRenderer.invoke('tracks:clocks', tracks),
   putAnalysis: (id, data) => ipcRenderer.invoke('analysis:put', id, data),
   openFolder: () => ipcRenderer.invoke('dialog:openFolder'),
   openFiles: (kind) => ipcRenderer.invoke('dialog:openFiles', kind),

@@ -68,7 +68,11 @@ export function orderFrom(count, first) {
   return out;
 }
 
-/** Mean and standard deviation of the mono mix (demucs normalises its input with these). */
+/**
+ * Mean and standard deviation of the mono mix (demucs normalises its input with these). The mean is a
+ * steady offset nobody hears: it is taken out and stays out. Given back to each of the four stems, as
+ * demucs does, it was there four times: on a track with a large one they saturated from end to end.
+ */
 export function mixStats(left, right) {
   const n = left.length;
   let sum = 0;
@@ -102,7 +106,7 @@ export async function separateDemucs(session, ort, left, right, { startSample = 
     if (b <= a || !onBlock) return;
     const stems = out.map((st) => st.map((ch) => {
       const seg = ch.slice(a, b);
-      for (let i = 0; i < seg.length; i++) seg[i] = (seg[i] / Math.max(weight[a + i], 1e-8)) * std + mean;
+      for (let i = 0; i < seg.length; i++) seg[i] = (seg[i] / Math.max(weight[a + i], 1e-8)) * std;
       return seg;
     }));
     onBlock(a, b - a, stems);
@@ -136,7 +140,7 @@ export async function separateDemucs(session, ort, left, right, { startSample = 
     if (k + 1 < chunks && done[k + 1]) emit((k + 1) * STRIDE, (k + 1) * STRIDE + OVERLAP);
     onProgress?.(n + 1, chunks);
   }
-  for (const stem of out) for (const ch of stem) for (let i = 0; i < total; i++) ch[i] = (ch[i] / Math.max(weight[i], 1e-8)) * std + mean;
+  for (const stem of out) for (const ch of stem) for (let i = 0; i < total; i++) ch[i] = (ch[i] / Math.max(weight[i], 1e-8)) * std;
   return out;
 }
 
@@ -156,6 +160,33 @@ const PAD = N_FFT - HOP; // front pad (keeps the WOLA inverse well conditioned a
 const SPLIT_STRIDE = T - 8; // splits overlap by 8 frames; each owns the 504 frames in its middle
 
 const HANN = (() => { const w = new Float64Array(N_FFT); for (let i = 0; i < N_FFT; i++) w[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N_FFT); return w; })(); // periodic
+
+const allNumbers = (a) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i]; return Number.isFinite(s); };
+
+/**
+ * What the four networks hear in one block: a magnitude per stem. Their weights are in half precision:
+ * on a very loud block one can overflow, and values that are not numbers made four silent stems (up to
+ * a minute of them on hard styles). Such a block goes through again at half the level, and so on:
+ * against the HQ stems, seven loud tracks come out as well at a half or a quarter of their level.
+ * @param {number} [level] where to start: the level the blocks before ended with, one split per track
+ * @returns {Promise<{est: Float32Array[], level: number}>} est in SPLEETER_STEMS order
+ */
+export async function hearBlock(sessions, ort, x, level = 1) {
+  for (; level > 0.05; level /= 2) {
+    const tensor = new ort.Tensor('float32', level === 1 ? x : x.map((v) => v * level), [2, 1, T, F]);
+    // Sequential on purpose: four sessions in parallel each spin up a full thread pool and
+    // oversubscribe the CPU (measured ~5x slower than running them one after another).
+    const est = [];
+    for (const s of SPLEETER_STEMS) {
+      const y = (await sessions[s].run({ x: tensor })).y.data;
+      if (!allNumbers(y)) break;
+      est.push(y);
+    }
+    if (est.length === SPLEETER_STEMS.length) return { est, level };
+  }
+  // never seen: equal shares, the music goes on
+  return { est: SPLEETER_STEMS.map(() => new Float32Array(2 * T * F)), level: 1 };
+}
 
 /** Sum of squared windows of all frames covering padded sample p (WOLA normaliser). */
 function wsumAt(p, nFrames) {
@@ -190,6 +221,7 @@ export async function separateSpleeter(sessions, ort, left, right, { startSample
   const full = keep ? STEM_NAMES.map(() => [new Float32Array(n), new Float32Array(n)]) : null;
   const re = new Float64Array(N_FFT); const im = new Float64Array(N_FFT);
   const order = orderFrom(nSplits, Math.floor((Math.floor((startSample + PAD) / HOP) - 4) / SPLIT_STRIDE));
+  let level = 1;
 
   for (let step = 0; step < order.length; step++) {
     const k = order[step];
@@ -219,11 +251,9 @@ export async function separateSpleeter(sessions, ort, left, right, { startSample
     }
     prof('stft', t0); t0 = tic();
     // Four networks (all needed: the masks are ratios across stems).
-    const tensor = new ort.Tensor('float32', x, [2, 1, T, F]);
-    // Sequential on purpose: four sessions in parallel each spin up a full thread pool and
-    // oversubscribe the CPU (measured ~5x slower than running them one after another).
-    const est = [];
-    for (const s of SPLEETER_STEMS) est.push((await sessions[s].run({ x: tensor })).y.data);
+    const heard = await hearBlock(sessions, ort, x, level);
+    const { est } = heard;
+    level = heard.level;
     prof('nets', t0); t0 = tic();
     // Soft ratio masks, "average" extension above the modelled band.
     const masks = est.map(() => [new Float32Array(nf * BINS), new Float32Array(nf * BINS)]);

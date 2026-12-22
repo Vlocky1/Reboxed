@@ -6,7 +6,9 @@ import { UiMemory } from './ui-memory.js';
 import { AudioEngine } from './audio/engine.js';
 import { Analyzer, mediaUrl, waveformArrays } from './analysis/analyzer.js';
 import { wavePreview } from '../shared/dsp/waveform.js';
-import { lowMemoryWanted, interleave16Steps } from '../shared/pcm.js';
+import { lowMemoryWanted, interleave16Steps, takeOffsetOut16 } from '../shared/pcm.js';
+import { STEMS_VERSION, stemsFault } from '../shared/stem-check.js';
+import { clockPatch, exportLead, onTheirClock, toTheirClock } from '../shared/mp3-lead.js';
 import { Pacer, setListening } from './audio/pace.js';
 import { PHRASE_LABELS, PHRASES_VERSION, phraseAt, relabelPhrase, splitPhrase, mergePhrase, moveBoundary, shiftPhrases } from '../shared/dsp/phrase.js';
 import { DeckView } from './ui/deck-view.js';
@@ -36,7 +38,7 @@ import { automixPrompt, parseAutomixPlan, mixToJson, mixFromJson, mixCoverage } 
 import { DrumSwap } from './audio/groove.js';
 import { BeatFxUnit, PAD_FX, BEAT_FX } from './audio/fx.js';
 import { encodeWav } from '../shared/wav.js';
-import { Beatgrid, toBeatgrid, shiftGrid, doubleGrid, halveGrid, setDownbeatAt, constantGridAt, constantFromBeats, tapBpm, remapPhrases } from '../shared/beatgrid.js';
+import { Beatgrid, toBeatgrid, shiftGrid, doubleGrid, halveGrid, setDownbeatAt, constantGridAt, constantFromBeats, tapBpm, phrasesOnGrid, remapPhrases } from '../shared/beatgrid.js';
 import { createCues } from '../shared/autocues.js';
 import { transposeKey } from '../shared/keys.js';
 import { RELEASE_FX } from './audio/deck.js';
@@ -324,6 +326,10 @@ class App {
     }
     if (!new URLSearchParams(location.search).has('smoke') && !new URLSearchParams(location.search).has('shots')) {
       setTimeout(() => this.downloads.recoverLost().catch((err) => console.warn('recover downloads', err)), 4000);
+      setTimeout(async () => {
+        const n = await this.alignImported().catch((err) => { console.warn('imported grids', err); return 0; });
+        if (n) toast(tx`${n} imported track(s): beatgrid and cues put back on the beat (they came 23 to 51 ms late)`, 9000);
+      }, 3000);
     }
     // New releases: followed channels and playlists, at startup then every hour
     if (!new URLSearchParams(location.search).has('smoke') && this.downloads.cfg.checkOnStart) {
@@ -673,7 +679,43 @@ class App {
   /** Stored analysis merged with the track's own grid/key (from xml import or edits). */
   deckAnalysis(track, stored) {
     if (!stored && !track.beatgrid) return stored;
-    return { ...(stored ?? {}), beatgrid: track.beatgrid ?? stored?.beatgrid ?? null, key: track.key || stored?.key || '' };
+    const beatgrid = track.beatgrid ?? stored?.beatgrid ?? null;
+    const phrases = track.rbLead && stored?.phrases?.phrases ? { ...stored.phrases, phrases: phrasesOnGrid(stored.phrases.phrases, beatgrid) } : stored?.phrases;
+    return { ...(stored ?? {}), beatgrid, key: track.key || stored?.key || '', ...(phrases ? { phrases } : {}) };
+  }
+
+  /**
+   * Imported grids and cues put on the clock of the sound (shared/mp3-lead.js): 23 to 51 ms off, SYNC
+   * showed the bars together and let the kicks flam. Once per track, as soon as its file can be read; a
+   * track playing waits, its grid does not move under a synced deck.
+   * @param {string[]} [ids] these tracks only (default: the collection)
+   * @returns {Promise<number>} tracks moved
+   */
+  async alignImported(ids = null) {
+    const lib = this.library;
+    const todo = (ids ? ids.map((id) => lib.get(id)) : lib.all()).filter((t) => t && onTheirClock(t));
+    let moved = 0; let seen = 0;
+    for (let i = 0; i < todo.length; i += 60) {
+      const part = todo.slice(i, i + 60);
+      const clocks = await window.rb.clocks(part.map(({ id, path, beatgrid }) => ({ id, path, beatgrid })));
+      for (const [k, { lead, ownGrid }] of clocks.entries()) {
+        const t = lib.get(part[k].id);
+        const decks = this.engine.decks.filter((d) => d.track?.id === t?.id);
+        // file away, changed meanwhile, or playing: next time
+        if (lead === null || t !== part[k] || decks.some((d) => d.playing)) continue;
+        const fresh = lib.update(t.id, clockPatch(t, lead, { ownGrid }), { silent: true });
+        for (const d of decks) d.updateTrack(fresh, this.deckAnalysis(fresh, d.analysis));
+        seen++; if (lead) moved++;
+      }
+    }
+    if (seen && !ids) lib.emit('tracks', {});
+    return moved;
+  }
+
+  /** Tracks as the other DJ software must get them: times on its clock. */
+  async forOtherSoftware(tracks) {
+    const leads = await window.rb.leads(tracks.map((t) => t.path));
+    return tracks.map((t, i) => toTheirClock(t, exportLead(t, leads[i])));
   }
 
   loadToFreeDeck(trackId) {
@@ -685,13 +727,14 @@ class App {
 
   async loadTrack(deckIndex, trackId) {
     const deck = this.engine.decks[deckIndex];
-    const track = this.library.get(trackId);
+    let track = this.library.get(trackId);
     if (!deck || !track) return;
     // Load lock (Preferences ▸ Decks & Mixer): by default a playing deck cannot be replaced by mistake.
     if (deck.playing && !this.library.settings.loadOnPlaying) { toast(tx`Deck ${deckIndex + 1} is playing — pause it first, or turn on "Load while playing" (deck menu ⋯)`, 4000); return; }
     deck.loading = true;
     const meter = this.loadMeter(deck, track);
     try {
+      if (onTheirClock(track)) { await this.alignImported([trackId]); track = this.library.get(trackId); }
       let stored = await window.rb.getAnalysis(trackId);
       meter.plan(stored ? { read: 0.2, decode: 0.4, prepare: 0.4 } : { read: 0.15, decode: 0.25, analyse: 0.3, prepare: 0.3 });
       meter.phase('read');
@@ -719,7 +762,11 @@ class App {
       if (stored?.vocals) deck.vocals = stored.vocals;
       // Cached stems load in the background; the deck plays the original mix meanwhile.
       // With "Separate stems on load" (like Serato's "Analyze Stems on song load") new tracks start right away.
-      window.rb.stems.meta(trackId, fresh.path).then((meta) => {
+      window.rb.stems.meta(trackId, fresh.path).then(async (meta) => {
+        if (stemsFault(meta, waveformArrays(stored))) { // silent or saturated stems, made before 1.58.2
+          toast(tx('The stems of this track had a fault, made by an earlier version: Reboxed is making them again'), 6000);
+          if (await this.separateStems(trackId, { deck, quality: meta.quality === 'fast' ? undefined : 'hq' }) || deck.track?.id !== trackId) return null;
+        }
         if (meta) return this.loadStemsInto(deck, meta);
         if (this.library.settings.stemsOnLoad) return this.separateStems(trackId, { deck });
         return null;
@@ -888,7 +935,7 @@ class App {
     const t = this.library.get(trackId);
     const stored = await window.rb.getAnalysis(trackId);
     if (!t || !stored?.phrases?.phrases?.length) { toast(tx('No phrase analysis for this track yet (analyze it first)')); return; }
-    const cues = createCues(stored.phrases, toBeatgrid(t.beatgrid ?? stored.beatgrid), t.cues ?? []);
+    const cues = createCues(this.deckAnalysis(t, stored).phrases, toBeatgrid(t.beatgrid ?? stored.beatgrid), t.cues ?? []);
     const added = cues.length - (t.cues?.length ?? 0);
     this.library.update(trackId, { cues });
     toast(added ? tx`${added} cue(s) created from phrases` : tx('Cues already present'));
@@ -917,12 +964,13 @@ class App {
     let done = 0;
     while (this.queue.length) {
       const id = this.queue.shift();
-      const t = this.library.get(id);
+      let t = this.library.get(id);
       done++;
       this.browser.setStatus(tx`Analyzing ${done}/${done + this.queue.length}: ${t?.title ?? ''}`);
       if (!t) continue;
       await this.quietTurn();
       try {
+        if (onTheirClock(t)) { await this.alignImported([id]); t = this.library.get(id); }
         const r = await this.analyzer.analyzePath(t.path, this.analysisOptions(t));
         const { duration, ...result } = r;
         await this.storeAnalysis(id, result, duration);
@@ -971,7 +1019,8 @@ class App {
     const resolve = (nodes) => nodes.map((n) => (n.type === 'folder' ? { ...n, children: resolve(n.children) }
       : n.type === 'smart' ? { type: 'playlist', name: n.name, trackIds: this.library.rowsFor(n.id).map((r) => r.track.id) } : n));
     try {
-      await window.rb.writeFile(path, exportRekordboxXml({ tracks: this.library.all(), playlists: resolve(this.library.playlists) }));
+      const tracks = await this.forOtherSoftware(this.library.all());
+      await window.rb.writeFile(path, exportRekordboxXml({ tracks, playlists: resolve(this.library.playlists) }, { productVersion: await window.rb.version() }));
     } catch (err) {
       // never silent: say why the file is not there
       toast(tx`Export failed: ${errText(err)}`, 9000);
@@ -1375,7 +1424,8 @@ class App {
     // one stem after the other: four decodes at once took every core while the track already plays
     const pcm = [];
     for (const name of meta.stems) {
-      pcm.push(await readStem(meta, name));
+      const part = await readStem(meta, name);
+      pcm.push(meta.v >= STEMS_VERSION ? part : takeOffsetOut16(part));
       if (deck.track?.id !== trackId) return; // another track was loaded meanwhile
     }
     deck.stemMeta = meta;
@@ -1795,7 +1845,7 @@ class App {
       // tracks never analysed for their structure are analysed now (once, kept for next time)
       const analyses = [];
       for (const [k, t] of tracks.entries()) {
-        let phrases = (await window.rb.getAnalysis(t.id).catch(() => null))?.phrases?.phrases ?? [];
+        let phrases = this.deckAnalysis(t, await window.rb.getAnalysis(t.id).catch(() => null))?.phrases?.phrases ?? [];
         if (!phrases.length) {
           wait.textContent = tx`Reading the structure of the tracks (intro, chorus, outro…) ${k + 1}/${tracks.length}…`;
           phrases = await this.structureOf(t.id).catch((err) => { console.warn('phrases', err); return []; });
@@ -3440,6 +3490,18 @@ async function smoke(app) {
       const again = lib.importRekordbox(importRekordboxXml(xml), {});
       step('rekordbox re-import (no duplicates)', again.added === 0 && lib.playlists.filter((n) => n.importSource === 'rekordbox').length === 1
         && lib.all().filter((x) => x.title === 'Lost').length === 1, JSON.stringify(again));
+      // 1.58.2: an imported MP3 is put on the clock of its sound (the encoder's note in its first frame says by how much)
+      const head = new Uint8Array(4096);
+      const put = (at, text) => [...text].forEach((c, i) => { head[at + i] = c.charCodeAt(0); });
+      head.set([0xff, 0xfb, 0x90, 0]); put(36, 'Info'); head[43] = 15; put(156, 'Lavc61.3'); head[177] = 36;
+      await window.rb.writeFile(`${dir}/late.mp3`, head);
+      lib.tracks.set('late', { id: 'late', path: `${dir}/late.mp3`, title: 'Late', source: 'rekordbox', beatgrid: { bpm: 120, firstBeat: 0.525, beat: 1 }, cues: [{ kind: 'hot', slot: 0, start: 10.025 }] });
+      const moved = await app.alignImported(['late']);
+      const late = lib.get('late');
+      const [out] = await app.forOtherSoftware([late]);
+      step('imported MP3: grid and cues on the beat heard here, given back to the other software as they were', moved === 1 && late.beatgrid.firstBeat === 0.5 && late.cues[0].start === 10
+        && out.beatgrid.firstBeat === 0.525 && out.cues[0].start === 10.025 && await app.alignImported(['late']) === 0, JSON.stringify({ moved, late, out }));
+      lib.removeTracks(['late']);
     }
 
     // ---- download centre (yt-dlp); the real network test only with REBOXED_DL_TEST=1 ----

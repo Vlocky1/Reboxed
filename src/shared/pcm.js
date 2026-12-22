@@ -34,6 +34,46 @@ export function* pcmCopySteps(samples, compact, step = 1 << 18) {
   return out;
 }
 
+const OFFSET = 0.01; // -40 dB: under it nothing is changed
+
+/**
+ * Takes the steady offset out of a decoded channel, in place and in steps (yields progress 0..1). A few
+ * files have one: nobody hears it, but it makes a thump each time the deck passes from the track to its
+ * stems (which are made without it), and it takes room from the music. A high-pass at 5 Hz.
+ */
+export function* offsetSteps(ch, rate, step = 1 << 18) {
+  let sum = 0;
+  for (let a = 0; a < ch.length; a += step) {
+    const z = Math.min(ch.length, a + step);
+    for (let i = a; i < z; i++) sum += ch[i];
+    yield (0.3 * z) / ch.length;
+  }
+  if (Math.abs(sum) < OFFSET * ch.length) return ch;
+  const r = 1 - (2 * Math.PI * 5) / rate;
+  let x0 = sum / ch.length; let y = 0;
+  for (let a = 0; a < ch.length; a += step) {
+    const z = Math.min(ch.length, a + step);
+    for (let i = a; i < z; i++) { const x = ch[i]; y = x - x0 + r * y; x0 = x; ch[i] = y; }
+    yield 0.3 + (0.7 * z) / ch.length;
+  }
+  return ch;
+}
+
+/** The same in one go. */
+export function takeOffsetOut(ch, rate) { for (const _ of offsetSteps(ch, rate)); return ch; }
+
+/** Stems made before 1.58.2 each carry a share of that offset (interleaved stereo, 16 bits): out too, in place. */
+export function takeOffsetOut16(pcm) {
+  for (let c = 0; c < 2; c++) {
+    let sum = 0;
+    for (let i = c; i < pcm.length; i += 2) sum += pcm[i];
+    const mean = Math.round((2 * sum) / Math.max(2, pcm.length));
+    if (Math.abs(mean) < 32768 * OFFSET * 0.5) continue;
+    for (let i = c; i < pcm.length; i += 2) pcm[i] = Math.max(-32768, Math.min(32767, pcm[i] - mean));
+  }
+  return pcm;
+}
+
 /** Float stereo (2 channels, from `skip`, `frames` long) to interleaved 16-bit, in steps. */
 export function* interleave16Steps(l, r, skip, frames, step = 1 << 17) {
   const n = Math.max(0, Math.min(frames, l.length - skip));

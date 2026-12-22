@@ -223,13 +223,23 @@ export function openRekordboxImport(app, file = null, live = null) {
     }
 
     // ---- step 3: import --------------------------------------------------------------------------
+    /** How far the times of each file are from its sound (shared/mp3-lead.js); files away are left out. */
+    async function clocks() {
+      const paths = st.parsed.tracks.map((t) => remapPath(t.path, st));
+      // an XML written by Reboxed before 1.58.2 has the times of the sound already
+      const ours = st.parsed.product === 'Reboxed' && st.parsed.version === '0.2.0';
+      const leads = ours ? paths.map(() => 0) : await window.rb.leads(paths);
+      return new Map(paths.map((p, i) => [keyOf(p), leads[i]]).filter(([, v]) => v !== null));
+    }
+
     async function doImport() {
       body.replaceChildren(h('p.dim', {}, tx('Importing…')));
       setButtons([]);
       await new Promise((r) => setTimeout(r, 30));
       let report;
       try {
-        report = lib.importRekordbox(st.parsed, { ...opts, selected: st.selected, relocated: st.relocated, rules: st.rules, missing: st.missing });
+        await app.alignImported(); // what an earlier import left on the other clock goes first
+        report = lib.importRekordbox(st.parsed, { ...opts, selected: st.selected, relocated: st.relocated, rules: st.rules, missing: st.missing, leads: await clocks() });
       } catch (err) {
         body.replaceChildren(h('p.rbi-error', {}, tx`Import failed: ${errText(err)}`));
         setButtons([{ label: tx('Back'), onclick: () => stepPreview() }, { label: tx('Close'), onclick: () => close(null) }]);

@@ -1,6 +1,8 @@
 // French texts of the interface: English text (as in the code, {0} {1}… = values) -> French.
 // Keep the placeholders and the spaces around a text. Some entries are messages of the main process (errors).
 export const FR = {
+  'The stems of this track had a fault, made by an earlier version: Reboxed is making them again': 'Les stems de ce morceau avaient un défaut, faits par une version précédente : Reboxed les refait',
+  '{0} imported track(s): beatgrid and cues put back on the beat (they came 23 to 51 ms late)': '{0} morceau(x) importé(s) : grille et cues recalés sur le temps (ils étaient en retard de 23 à 51 ms)',
   'These tracks have no stems': 'Ces morceaux n\'ont pas de stems',
   'Delete the stems': 'Supprimer les stems',
   'Delete the stems of "{0}"? You can separate them again later.': 'Supprimer les stems de « {0} » ? Tu pourras les refaire plus tard.',

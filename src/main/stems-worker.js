@@ -10,6 +10,8 @@ import {
   sessionOptions, benchMix,
 } from './stems-core.js';
 import { wavHeader } from '../shared/wav.js';
+import { STEMS_VERSION } from '../shared/stem-check.js';
+import { takeOffsetOut } from '../shared/pcm.js';
 import { MP3_DELAY, encodeMp3 } from '../shared/mp3.js';
 import { Worker } from 'node:worker_threads';
 
@@ -118,6 +120,7 @@ process.parentPort.on('message', async (e) => {
   const post = (msg, transfer) => process.parentPort.postMessage({ id, quality, ...msg }, transfer);
   let encoders = [];
   try {
+    for (const ch of [left, right]) takeOffsetOut(ch, STEM_RATE); // as the deck does with the track
     // Full-length PCM kept here for the cache file; blocks are copied into it as they finish.
     const pcm = STEM_NAMES.map(() => sharedPcm(n * 2));
     const env = STEM_NAMES.map(() => new Uint8Array(Math.ceil((n / STEM_RATE) * ENV_PPS) + 1));
@@ -175,7 +178,7 @@ process.parentPort.on('message', async (e) => {
     const vocalsF = [new Float32Array(n), new Float32Array(n)];
     for (let i = 0; i < n; i++) { vocalsF[0][i] = pcm[vocalsIdx][2 * i] / 32768; vocalsF[1][i] = pcm[vocalsIdx][2 * i + 1] / 32768; }
     const meta = {
-      rate: STEM_RATE, frames: n, stems: STEM_NAMES, quality, ep: m.ep, format, track: m.trackPath ?? null,
+      v: STEMS_VERSION, rate: STEM_RATE, frames: n, stems: STEM_NAMES, quality, ep: m.ep, format, track: m.trackPath ?? null,
       ...(format === 'mp3' ? { kbps: m.kbps ?? 256, mp3Delay: MP3_DELAY } : {}),
       vocals: vocalRegions(vocalsF),
       env: { pps: ENV_PPS, data: env.map((a) => Buffer.from(a).toString('base64')) },
