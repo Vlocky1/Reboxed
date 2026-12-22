@@ -5129,8 +5129,8 @@ async function smoke(app) {
         const on = !app.browser.analyzeBtn.disabled && app.browser.analyzeBtn.nextElementSibling === app.browser.stemsBtn && app.browser.stemsBtn === app.browser.stemsBtn.parentElement.lastElementChild;
         lib.update(other.id, { analyzed: true });
         step('collection bar: Import/Export and Collection menus with logos and explanations, Analyze button',
-          io.length === 7 && io.every((x) => x.hint && x.logo) && col.length === 4 && col.every((x) => x.hint) && !col[2].off && col2[2] === lib.all().every((t) => !t.missing) && on,
-          `${io.map((x) => x.text).join(', ')} · ${col.map((x) => x.text).join(', ')} · missing greyed ${col2[2]} · analyze ${on}`);
+          io.length === 7 && io.every((x) => x.hint && x.logo) && col.length === 5 && col.every((x) => x.hint) && !col[3].off && col2[3] === lib.all().every((t) => !t.missing) && on,
+          `${io.map((x) => x.text).join(', ')} · ${col.map((x) => x.text).join(', ')} · missing greyed ${col2[3]} · analyze ${on}`);
       }
 
       // Beatgrid buttons pinned on the deck bar (Set downbeat by default), the beatgrid menu's list,
