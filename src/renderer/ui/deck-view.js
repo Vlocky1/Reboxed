@@ -62,8 +62,7 @@ export class DeckView {
     this.keySyncBtn = btn('KEY SYNC', 'keysync', () => d.toggleKeySync(), tx('Key sync: shift the key to match the master deck (or its relative key)'));
     this.qBtn = btn('Q', 'q', () => d.toggleQuantize(), 'Quantize');
     // MASTER TEMPO beside the tempo fader, like a CDJ: many controllers (DDJ-FLX4…) have no button for it.
-    this.mtBtn = h('button.dbtn.mt', { onclick: () => d.toggleKeyLock(), title: tx('Master Tempo: the key stays the same when the tempo changes') },
-      h('span.mt-long', {}, 'MASTER', h('br'), 'TEMPO'), h('span.mt-short', {}, 'MT'));
+    this.mtBtn = h('button.dbtn.mt', { onclick: () => d.toggleKeyLock(), title: tx('Master Tempo: the key stays the same when the tempo changes') }, 'MT');
     this.slipBtn = btn('SLIP', 'slip', () => d.toggleSlip(), tx('Slip mode'));
     this.revBtn = btn('REV', 'rev', () => d.setReverse(!d.reverse), tx('Reverse'));
 
@@ -454,32 +453,38 @@ export class DeckView {
     const d = this.deck;
     const job = d.track ? this.app.stemJobs?.get(d.track.id) : null;
     const b = this.stemSepBtn;
+    // Written only when they change: during a separation this runs for every block, and setting the
+    // same text, title or state again made the buttons (and their tooltips) flicker.
+    const put = (el, prop, v) => { if (el[prop] !== v) el[prop] = v; };
+    const cls = (el, c, on) => { if (el.classList.contains(c) !== on) el.classList.toggle(c, on); };
+    const fill = (v) => { if (b.style.getPropertyValue('--p') !== (v ?? '')) { if (v === null) b.style.removeProperty('--p'); else b.style.setProperty('--p', v); } };
     // STEMS button = state display: start, progress (with fill), FAST (click: upgrade to HQ), HQ.
-    b.hidden = false;
-    b.classList.toggle('busy', !!job);
-    b.classList.toggle('done', !job && d.stemsComplete);
+    put(b, 'hidden', false);
+    cls(b, 'busy', !!job);
+    cls(b, 'done', !job && !!d.stemsComplete);
     if (job) {
       const pct = job.total > 1 ? Math.round((job.done / job.total) * 100) : 0;
-      b.textContent = job.state === 'queued' ? `${job.quality.toUpperCase()} …` : job.saving ? `💾 ${pct}%` : `${job.quality.toUpperCase()} ${pct}%`;
-      b.style.setProperty('--p', `${pct}%`);
-      b.disabled = true;
-      b.title = job.state === 'queued' ? tx('Waiting for the stem engine') : job.saving ? tx('Stems ready to use: writing the files so they are there next time') : tx`Separating stems (${job.quality.toUpperCase()}) — usable where the bar below the overview is filled`;
+      const waiting = job.state !== 'running';
+      put(b, 'textContent', waiting ? `${job.quality.toUpperCase()} …` : job.saving ? `💾 ${pct}%` : `${job.quality.toUpperCase()} ${pct}%`);
+      fill(`${waiting ? 0 : pct}%`);
+      put(b, 'disabled', true);
+      put(b, 'title', waiting ? tx('Waiting for the stem engine (click the STEMS status in the top bar for the queue)') : job.saving ? tx('Stems ready to use: writing the files so they are there next time') : tx`Separating stems (${job.quality.toUpperCase()}) — usable where the bar below the overview is filled`);
     } else if (d.stemsComplete) {
-      b.textContent = (d.stemQuality ?? 'hq').toUpperCase();
-      b.disabled = d.stemQuality === 'hq';
-      b.title = d.stemQuality === 'hq' ? tx('Stems: high quality (HT-Demucs)') : tx('Stems: fast (Spleeter). Click to upgrade to high quality (HT-Demucs)');
-      b.style.removeProperty('--p');
+      put(b, 'textContent', (d.stemQuality ?? 'hq').toUpperCase());
+      put(b, 'disabled', d.stemQuality === 'hq');
+      put(b, 'title', d.stemQuality === 'hq' ? tx('Stems: high quality (HT-Demucs)') : tx('Stems: fast (Spleeter). Click to upgrade to high quality (HT-Demucs)'));
+      fill(null);
     } else {
-      b.textContent = 'STEMS';
-      b.disabled = !d.loaded;
-      b.title = tx('Separate this track into stems (starts at the play head, cached)');
-      b.style.removeProperty('--p');
+      put(b, 'textContent', 'STEMS');
+      put(b, 'disabled', !d.loaded);
+      put(b, 'title', tx('Separate this track into stems (starts at the play head, cached)'));
+      fill(null);
     }
-    this.stemBtns.forEach((b, k) => {
+    this.stemBtns.forEach((sb, k) => {
       const idx = STEM_BUTTONS[k][1];
-      b.disabled = !d.stemsReady;
-      b.classList.toggle('on', d.stemsReady && d.stemGains[idx] > 0);
-      b.classList.toggle('muted', d.stemsReady && d.stemGains[idx] === 0);
+      put(sb, 'disabled', !d.stemsReady);
+      cls(sb, 'on', !!d.stemsReady && d.stemGains[idx] > 0);
+      cls(sb, 'muted', !!d.stemsReady && d.stemGains[idx] === 0);
     });
   }
 

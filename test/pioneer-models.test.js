@@ -259,3 +259,74 @@ test('FLX10 extras: SAMPLER VOLUME / CUE, BEAT GRID SLIDE with the jog, unsuppor
   for (const n of ['SyncRate', 'MixPointSelectNext', 'FX1-1Select.ENIGMAJET']) r.press(n, 0);
   assert.deepEqual([...r.ctrl.unknown], []);
 });
+
+// ---- mode keys (Modder) ----------------------------------------------------------------------------
+const { modeKeysOf } = await import('../src/shared/controllers/mode-keys.js');
+
+test('mode keys of each controller: buttons with their SHIFT function, the DDJ-FLX2 top row', () => {
+  const keys = (id) => { const r = rig(id); return r.ctrl.modeKeys.keys.map((k) => `${k.main}/${k.shift ?? '-'}`).join(' '); };
+  assert.equal(keys('pioneer-ddj-flx4'), 'HotCue/Keyboard PadFx1/PadFx2 BeatJump/BeatLoop Sampler/KeyShift');
+  assert.equal(keys('pioneer-ddj-grv6'), 'HotCue/Keyboard Stems/PadFx1 BeatJump/BeatLoop Sampler/KeyShift');
+  assert.equal(keys('pioneer-ddj-flx6'), 'HotCue/Keyboard PadFx1/KeyShift BeatJump/BeatLoop Sampler/-');
+  assert.equal(keys('pioneer-ddj-flx10'), 'PadMode1/PadMode5 PadMode2/PadMode6 PadMode3/PadMode7 PadMode4/PadMode8');
+  const flx2 = rig('pioneer-ddj-flx2').ctrl.modeKeys;
+  assert.equal(flx2.style, 'pads');
+  assert.deepEqual(flx2.keys.map((k) => k.main), ['HotCue', 'PadFx1', 'BeatLoop', 'Sampler']);
+  assert.deepEqual(modeKeysOf([], {}).keys, []);
+});
+
+test('DDJ-FLX2: SHIFT + a top-row pad, or SHIFT + BEAT SYNC then a pad, changes the pad mode', () => {
+  const r = rig('pioneer-ddj-flx2');
+  const { ctrl, calls } = r;
+  const on = (name, label) => { const [s, d1] = r.addr(name, 0, label); ctrl.receive([s, d1, 0x7f]); };
+  const off = (name, label) => { const [s, d1] = r.addr(name, 0, label); ctrl.receive([s, d1, 0]); };
+  // SHIFT held + pad 3 of the hot cue layer: LOOP, no hot cue deleted
+  on('Shift'); on('PAD3_HotCue+Shift'); off('PAD3_HotCue+Shift'); off('Shift');
+  assert.equal(ctrl.decks[0].mode, 'BEAT LOOP');
+  assert.equal(calls('deck0.deleteHotCue').length, 0);
+  // the controller may still send hot cue pads: they now set loops
+  r.press('PAD1_HotCue');
+  assert.equal(calls('deck0.beatLoop').length, 1);
+  assert.equal(calls('deck0.hotCuePress').length, 0);
+  // SHIFT + pad 4 while the pads send loop notes (rows added to the mapping): SAMPLER
+  on('Shift'); on('PAD8_BeatLoop+Shift'); off('PAD8_BeatLoop+Shift'); off('Shift');
+  assert.equal(ctrl.decks[0].mode, 'SAMPLER');
+  // SHIFT + BEAT SYNC (PAD MODE), then pad 2: PAD FX; its LED blinks while choosing
+  on('Shift'); r.press('PadModeSelect'); off('Shift');
+  assert.ok(ctrl.decks[0].modeSelect);
+  r.press('PAD2_Sampler');
+  assert.equal(ctrl.decks[0].mode, 'PAD FX');
+  assert.equal(ctrl.decks[0].modeSelect, 0);
+  // the mode messages themselves still work
+  r.press('HotCue', 0, 'HotCueMode');
+  assert.equal(ctrl.decks[0].mode, 'HOT CUE');
+  r.press('PAD2_HotCue');
+  assert.equal(calls('deck0.hotCuePress').length, 1);
+});
+
+test('Modder: a mode key opens the mode you chose; its pads and LEDs follow', () => {
+  const r = rig('pioneer-ddj-flx4');
+  const { ctrl, calls, app, sent } = r;
+  app.library.settings.modeBinds = { 'pioneer-ddj-flx4': { BeatLoop: 'BEAT JUMP' } };
+  r.press('BeatLoop');
+  assert.equal(ctrl.decks[0].mode, 'BEAT JUMP');
+  // pads in the hardware's BEAT LOOP layer jump instead
+  r.press('PAD5_BeatLoop');
+  assert.equal(calls('deck0.beatJump').length, 1);
+  assert.equal(calls('deck0.beatLoop').length, 0);
+  // their LEDs show BEAT JUMP (track loaded: lit), not BEAT LOOP (no loop: off)
+  sent.length = 0;
+  ctrl.updateLeds(true);
+  const [st, d1] = r.mapping.entries.find((e) => e.name === 'PAD5_BeatLoop').outputs[0] ? [r.mapping.entries.find((e) => e.name === 'PAD5_BeatLoop').outputs[0].status, r.mapping.entries.find((e) => e.name === 'PAD5_BeatLoop').outputs[0].data1] : [];
+  const led = sent.filter((b) => b[0] === st && b[1] === d1);
+  assert.ok(led.length && led.every((b) => b[2] === 0x7f), JSON.stringify(led));
+  // the LOOP key (SHIFT + BEAT JUMP) is lit, the BEAT JUMP key is not
+  const keyLed = (name) => { const o = r.mapping.entries.find((e) => e.name === name && e.outputs.length).outputs[0]; return sent.filter((b) => b[0] === o.status && b[1] === o.data1).at(-1)?.[2]; };
+  assert.equal(keyLed('BeatLoop'), 0x7f);
+  assert.equal(keyLed('BeatJump'), 0);
+  // keys without a choice are unchanged
+  r.press('HotCue');
+  r.press('PAD1_HotCue');
+  assert.equal(ctrl.decks[0].mode, 'HOT CUE');
+  assert.equal(calls('deck0.hotCuePress').length, 1);
+});

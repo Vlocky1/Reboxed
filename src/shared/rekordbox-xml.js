@@ -60,13 +60,14 @@ const num = (v, d = 0) => { const n = Number(v); return Number.isFinite(n) ? n :
 
 /**
  * @param {string} text rekordbox.xml contents
- * @returns {{tracks: object[], playlists: object[], product: string}}
+ * @returns {{tracks: object[], playlists: object[], product: string, version: string}}
  *   tracks carry `path`; playlist nodes reference tracks by `paths`.
  */
 export function importRekordboxXml(text) {
   const root = parseXml(text);
   if (root.name !== 'DJ_PLAYLISTS') throw new Error('Not a rekordbox.xml file (missing DJ_PLAYLISTS)');
   const product = childNamed(root, 'PRODUCT')?.attrs.Name ?? '';
+  const version = childNamed(root, 'PRODUCT')?.attrs.Version ?? '';
   const collection = childNamed(root, 'COLLECTION');
   const byId = new Map();
   const tracks = [];
@@ -141,7 +142,7 @@ export function importRekordboxXml(text) {
     return { type: 'playlist', name: node.attrs.Name ?? '', paths };
   };
   const playlists = playlistsRoot ? childrenNamed(playlistsRoot, 'NODE').map(convert) : [];
-  return { tracks, playlists, product };
+  return { tracks, playlists, product, version };
 }
 
 /** Counts shown before importing. */

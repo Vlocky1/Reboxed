@@ -60,10 +60,12 @@ export function cuesOf(track) {
   return out;
 }
 
-export function waveformOf(analysis) {
+/** @param {number} [lead] seconds the players are later than the sound here (mp3-lead.js) */
+export function waveformOf(analysis, lead = 0) {
   const w = analysis?.waveform;
   if (!w?.low) return null;
-  const dec = (b64) => Uint8Array.from(Buffer.from(b64, 'base64'));
+  const silence = Buffer.alloc(Math.round(lead * (w.pps ?? 150)));
+  const dec = (b64) => Uint8Array.from(Buffer.concat([silence, Buffer.from(b64, 'base64')]));
   return { low: dec(w.low), mid: dec(w.mid), high: dec(w.high) };
 }
 
@@ -238,7 +240,7 @@ export async function exportToDrive(job, { getAnalysis, resizeJpeg, progress = (
     const h = fnv(filePath);
     const anlzDir = `/PIONEER/USBANLZ/P${(h >>> 20).toString(16).toUpperCase().padStart(3, '0')}/${h.toString(16).toUpperCase().padStart(8, '0')}`;
     const analysis = await getAnalysis(t.id).catch(() => null);
-    const files = buildAnlz({ path: filePath, beats: beatsOf(t), cues: cuesOf(t), waveform: waveformOf(analysis) });
+    const files = buildAnlz({ path: filePath, beats: beatsOf(t), cues: cuesOf(t), waveform: waveformOf(analysis, t.lead) });
     const absAnlz = join(root, ...anlzDir.split('/').filter(Boolean));
     await mkdir(absAnlz, { recursive: true });
     await journal.write(join(absAnlz, 'ANLZ0000.DAT'), files.dat);

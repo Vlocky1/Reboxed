@@ -8,6 +8,7 @@ import { constantGridAt, shiftGrid, tapBpm } from '../../shared/beatgrid.js';
 import { mediaUrl } from '../analysis/analyzer.js';
 import { toast } from '../ui/dom.js';
 import { padValue } from '../../shared/pad-tables.js';
+import { modeKeysOf, keyNames } from '../../shared/controllers/mode-keys.js';
 
 const fmtBeat = (b) => (b >= 1 ? String(Math.round(b * 100) / 100) : `1/${Math.round(1 / b)}`);
 
@@ -63,6 +64,8 @@ export function normalizeFunction(name) {
 // Controller-side preferences and timing parameters: nothing to do in Reboxed.
 const IGNORED = /Setting$|^(JogIndicatorInterval|JogRatency|MidiOutInterval|FailSafeState|DemoModeSetting|AutoStandbySetting|InputSelect\.|PeerUsbPortName\.|ShiftFuncDisp|MicFX|DDJFXOn|DrumsPartInstDoubles|VocalPartInstDoubles|InstPartInstDoubles|JogCutterMode|JogJogCutterScratch|SamplerRoutingSwitch|MFX)/;
 // Pad mode buttons (rekordbox function names) -> the pad page they open in Reboxed.
+// Pads named after their mode: PADn_<family>[+Shift].
+const PAD_FAMILY = /^PAD(\d+)_(HotCue|BeatJump|Sampler|Keyboard|PadFx1|PadFx2|BeatLoop|KeyShift|Slicer|MemoryCue|Stems)(\+Shift)?$/;
 const MODES = { HotCue: 'HOT CUE', Keyboard: 'KEYBOARD', Stems: 'STEMS', PadFx1: 'PAD FX', PadFx2: 'PAD FX2', BeatJump: 'BEAT JUMP', BeatLoop: 'BEAT LOOP', Sampler: 'SAMPLER', KeyShift: 'KEY SHIFT', Slicer: 'SLICER', SequenceCall: 'SEQ CALL', MemoryCue: 'MEMORY CUE' };
 
 export class PioneerController {
@@ -88,7 +91,13 @@ export class PioneerController {
     this.core = new ControllerCore(profile, (ev) => this.handle(ev), send);
     this.decks = [0, 1, 2, 3].map(() => ({
       shift: false, mode: 'HOT CUE', taps: [], loadAt: 0, tempoCaught: false,
+      hwKind: null, modeSelect: 0, keyPads: new Set(),
     }));
+    // Mode keys (the modder binds them to the pad modes of your choice)
+    this.modeKeys = modeKeysOf(profile.entries, plugin);
+    this.keySet = new Set(keyNames(this.modeKeys));
+    this.ledTaken = [];
+    this.padFamilies = [...new Set(profile.entries.map((e) => PAD_FAMILY.exec(e.name)?.[2]).filter(Boolean))];
     this.fxTaps = [];
     this.lastLed = 0;
     this.monitor = [];
@@ -122,6 +131,96 @@ export class PioneerController {
     }
   }
 
+  // ---- mode keys (Modder): the keys that choose the pad mode open the modes you picked ------------
+
+  /** Your choices for this controller: {key name: pad mode}. */
+  binds() { return this.app.library?.settings?.modeBinds?.[this.plugin.id] ?? {}; }
+
+  /** Mode a key opens without a choice of yours (after the mods). */
+  nativeMode(key) {
+    const g = /^PadMode(\d)$/.exec(key);
+    if (g) return this.padModes[g[1]] ?? null;
+    return MODES[normalizeFunction(this.modIn(key))] ?? null;
+  }
+
+  /** Mode a key opens. */
+  keyMode(key) { return this.binds()[key] ?? this.nativeMode(key); }
+
+  /** A mode key pressed on the controller. */
+  pressKey(i, key) {
+    const s = this.decks[i];
+    s.hwKind = key;
+    s.modeSelect = 0;
+    const mode = this.keyMode(key);
+    if (mode) this.setMode(i, mode);
+    this.app.modder?.learn?.(this, key, i);
+  }
+
+  /** Mode the pads of a family do (null: their own, through the mods). */
+  padTarget(i, family) {
+    const s = this.decks[i];
+    const target = this.modeKeys.style === 'pads' ? s.mode : this.binds()[family];
+    return target && target !== this.nativeMode(family) && MODE_KIND[target] ? target : null;
+  }
+
+  /** Mode keys and remapped pads, before the mods. Returns true when the event was used. */
+  keyEvent(name, ev) {
+    const i = ev.deck;
+    const s = i !== null && i !== undefined ? this.decks[i] : null;
+    if (!s || !this.deck(i)) return false;
+    const press = ev.press;
+    const mk = this.modeKeys;
+    // DDJ-FLX2: SHIFT + BEAT SYNC opens the mode choice, a pad of the top row picks the mode.
+    if (name === 'PadModeSelect' && mk.style === 'pads') { if (press) s.modeSelect = s.modeSelect ? 0 : performance.now(); return true; }
+    if (this.keySet.has(name)) { if (press) this.pressKey(i, name); return true; }
+    const pad = PAD_FAMILY.exec(name);
+    if (!pad) return false;
+    const family = pad[2];
+    const n = Number(pad[1]);
+    const layer = !!pad[3] || (/^PadFx/.test(family) && n > 8); // SHIFT layer (PAD FX: pads 9-16)
+    const idx = family === 'BeatLoop' ? n - 5 : (n - 1) % 8; // BEAT LOOP pads are PAD5..PAD12
+    if (mk.style === 'pads' && idx >= 0 && idx < mk.keys.length) {
+      if (press && (s.modeSelect || (s.shift && mk.shiftTopRow))) { s.keyPads.add(idx); this.pressKey(i, mk.keys[idx].main); return true; }
+      if (!press && s.keyPads.delete(idx)) return true;
+    }
+    const target = this.padTarget(i, family);
+    if (!target) return false;
+    const kind = MODE_KIND[target];
+    this.padEvent(i, idx + 1 + (layer && /^PadFx/.test(kind) ? 8 : 0), kind, layer, press);
+    return true;
+  }
+
+  /** LED state of pad idx (0-7) of deck i in a mode. */
+  padState(i, mode, idx) {
+    const d = this.deck(i);
+    const page = this.page(i);
+    switch (mode) {
+      case 'HOT CUE': return !!d.hotCue(idx);
+      case 'SAMPLER': { const k = this.samplerSlot(i, idx); return this.app.sampler.isPlaying(k) || !!this.app.sampler.slots[k]?.buffer; }
+      case 'BEAT LOOP': return d.loop?.beats === padValue('BEAT LOOP', page, idx);
+      case 'KEY SHIFT': case 'KEYBOARD': return d.keyShift === padValue(mode, page, idx);
+      case 'STEMS': { const stem = [3, 2, 1, 0][idx % 4]; return idx < 4 ? d.stemsReady && d.stemGains[stem] > 0 : !!d.fxParts?.[stem]; }
+      case 'PAD FX': return this.app.padFx?.[i]?.held === idx;
+      case 'PAD FX2': return this.app.padFx?.[i]?.held === idx + 8;
+      case 'SLICER': return d.loop?.slice === idx;
+      default: return !!d.loaded;
+    }
+  }
+
+  /** Is a mode key lit: the mode it opens is on (blinks while the modder is open). */
+  keyLit(i, key, blink) {
+    if (this.app.modder?.open === true && this.modeKeys.style === 'buttons') return blink;
+    const s = this.decks[i];
+    if (s.hwKind && this.keyMode(s.hwKind) === s.mode) return s.hwKind === key;
+    return this.keyMode(key) === s.mode;
+  }
+
+  /** Physical name an LED goes to after the mods. */
+  physical(name) {
+    for (const r of this.renameOut ?? []) { const x = r(name); if (x) return x; }
+    return name;
+  }
+
   /** Input name after the mods. */
   modIn(name) {
     for (const r of this.renameIn ?? []) { const x = r(name); if (x) return x; }
@@ -130,9 +229,13 @@ export class PioneerController {
 
   /** LED output through the mods: a renamed function lights its physical button; the button's own function no longer does. */
   out(name, deck, v, force) {
-    for (const r of this.renameOut ?? []) { const x = r(name); if (x) return this.core.output(x, deck, v, force); }
-    if ((this.renamedAway ?? []).some((r) => r(name))) return undefined;
-    return this.core.output(name, deck, v, force);
+    let x = null;
+    for (const r of this.renameOut ?? []) { x = r(name); if (x) break; }
+    if (!x) { if ((this.renamedAway ?? []).some((r) => r(name))) return undefined; x = name; }
+    // pads that do another mode (Modder) are lit by padLeds for that mode
+    const taken = this.ledTaken[deck];
+    if (taken?.size) { const p = PAD_FAMILY.exec(x); if (p && taken.has(p[2])) return undefined; }
+    return this.core.output(x, deck, v, force);
   }
   ctl(id) { return this.app.mixer.controls.get(id); }
 
@@ -153,6 +256,7 @@ export class PioneerController {
   dispatch(ev) {
     const { press } = ev;
     this.syncMods();
+    if (this.keyEvent(normalizeFunction(ev.name), ev)) return;
     const name = normalizeFunction(this.modIn(ev.name));
     if (IGNORED.test(name)) return;
     const missing = UNSUPPORTED.find(([re]) => re.test(name));
@@ -171,7 +275,7 @@ export class PioneerController {
     // Generic pads: PADn_PadModeM, their meaning comes from the plugin's padModes.
     const gpad = /^PAD(\d+)_PadMode(\d)(\+Shift)?$/.exec(name);
     if (gpad && d) {
-      const mode = this.padModes[gpad[2]];
+      const mode = this.keyMode(`PadMode${gpad[2]}`);
       const kind = MODE_KIND[mode];
       // Pads with one note per mode and no mode messages (DJ2GO2 Touch): the page follows the pads.
       if (kind && press && s.mode !== mode && this.plugin.padsSetMode) this.setMode(i, mode);
@@ -481,6 +585,7 @@ export class PioneerController {
     const s = this.decks[i];
     if (!s || s.mode === mode) return;
     if (Object.values(MODES).includes(mode) || Object.values(this.padModes).includes(mode)) s.mode = mode;
+    s.hwKind = keyNames(this.modeKeys).find((k) => this.keyMode(k) === s.mode) ?? null;
   }
 
   padEvent(i, n, kind, shift, press) {
@@ -651,7 +756,11 @@ export class PioneerController {
       o('GetLoopActive', i, !!d.loop);
       o('SlipStateForFlashing', i, d.slip && !!d.slipPosition());
       o('JogPlayPauseIndicatorShort', i, d.loaded ? 1 + Math.floor(((pos / 1.8) % 1) * 72) : 0);
-      for (const [fn, mode] of Object.entries(MODES)) o(fn, i, s.mode === mode);
+      for (const [fn, mode] of Object.entries(MODES)) if (!this.keySet.has(this.physical(fn))) o(fn, i, s.mode === mode);
+      if (s.modeSelect && now - s.modeSelect > 8000) s.modeSelect = 0;
+      const blink = Math.floor(now / 250) % 2 === 0;
+      for (const k of this.keySet) if (!/^PadMode/.test(k)) this.core.output(k, i, this.keyLit(i, k, blink), force);
+      o('PadModeSelect', i, !!s.modeSelect && blink);
       // DRUM SWAP / ROLL / TRANS
       const g = app.groove?.[i];
       for (let k = 0; k < 4; k++) o(`DrumSwap${k + 1}`, i, !!g?.isPlaying(k));
@@ -677,6 +786,21 @@ export class PioneerController {
   padLeds(i, force = false) {
     const d = this.deck(i);
     const s = this.decks[i];
+    // Families of pads that do another mode (Modder / DDJ-FLX2): lit for that mode
+    const families = this.padFamilies;
+    const taken = new Set(families.filter((f) => this.padTarget(i, f)));
+    this.ledTaken[i] = taken;
+    const blink = Math.floor(performance.now() / 250) % 2 === 0;
+    const choosing = this.modeKeys.style === 'pads' && (s.modeSelect || this.app.modder?.open === true);
+    if (choosing) for (const f of families) taken.add(f);
+    for (const f of taken) {
+      const target = this.padTarget(i, f);
+      for (let k = 0; k < 8; k++) {
+        const v = choosing ? k < this.modeKeys.keys.length && blink : target ? this.padState(i, target, k) : false;
+        if (f === 'BeatLoop') this.core.output(`PAD${k + 5}_BeatLoop`, i, v, force);
+        else { this.core.output(`PAD${k + 1}_${f}`, i, v, force); this.core.output(`PAD${k + 1}_${f}+Shift`, i, v, force); }
+      }
+    }
     const o = (name, v) => this.out(name, i, v, force);
     for (let n = 1; n <= 8; n++) {
       const slot = n - 1;
@@ -698,7 +822,7 @@ export class PioneerController {
     // FX PART SELECT LEDs (raw: these rows carry no deck), Vocal / Inst / Bass / Drums.
     [3, 2, 1, 0].forEach((stem, k) => { if (this.padStatus[i] !== undefined) this.core.sendRaw(this.padStatus[i], 0x14 + k, !!d.fxParts?.[stem], force); });
     // Generic pad LEDs (PADn_PadModeM, PADn_Current): show the state of the current mode.
-    const m = Object.entries(this.padModes).find(([, v]) => v === s.mode)?.[0];
+    const m = Object.keys(this.padModes).find((k) => this.keyMode(`PadMode${k}`) === s.mode);
     for (let n = 1; n <= 8; n++) {
       const slot = n - 1;
       const on = s.mode === 'HOT CUE' ? !!d.hotCue(slot) : s.mode === 'SAMPLER' ? !!this.app.sampler.slots[this.samplerSlot(i, slot)]?.buffer
@@ -706,6 +830,7 @@ export class PioneerController {
       if (m) o(`PAD${n}_PadMode${m}`, on);
       o(`PAD${n}_Current`, on);
     }
-    for (const [k, v] of Object.entries(this.padModes)) o(`PadMode${k}`, s.mode === v);
+    const lit = Math.floor(performance.now() / 250) % 2 === 0;
+    for (const k of Object.keys(this.padModes)) this.core.output(`PadMode${k}`, i, this.keyLit(i, `PadMode${k}`, lit), force);
   }
 }

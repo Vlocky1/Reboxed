@@ -1,4 +1,5 @@
-import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { rebasePaths } from '../shared/portable-paths.js';
 
@@ -32,6 +33,11 @@ export class LibraryStore {
 
   async save(data) {
     await this.writeAtomic(this.libraryFile, JSON.stringify({ ...data, version: LIBRARY_VERSION, dbDir: this.dir }));
+  }
+
+  /** One copy of the library as it was, before a change that goes over the whole collection. */
+  async keepCopy(name) {
+    await copyFile(this.libraryFile, join(this.dir, `library.${name}.json`), constants.COPYFILE_EXCL).catch((err) => { if (!['EEXIST', 'ENOENT'].includes(err.code)) throw err; });
   }
 
   async getAnalysis(id) {

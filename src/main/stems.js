@@ -275,7 +275,9 @@ export class StemService {
       if (!job || (job.ep === 'cuda' ? 'cuda' : 'ort') !== kind) return;
       this.current = null;
       this.busy = false;
-      if (job.bench) {
+      if (job.cancelled) {
+        job.reject(new Error('cancelled'));
+      } else if (job.bench) {
         job.resolve({ crashed: true, code }); // this engine crashes on this computer: Auto avoids it
       } else if (job.ep !== 'cpu') {
         this.send('stems:fallback', job.id, job.ep, job.quality); // GPU provider crashed natively: retry on CPU
@@ -322,6 +324,20 @@ export class StemService {
       this.queue.push({ id: `bench:${quality}:${ep}`, bench: true, quality, ep, seconds, resolve, reject: (err) => resolve({ error: err.message }) });
       this.pump();
     });
+  }
+
+  /**
+   * Drop a separation: waiting, it leaves the queue; running, its process is stopped (it starts
+   * again for the next job). The job's promise fails with 'cancelled'.
+   */
+  cancel(id) {
+    const i = this.queue.findIndex((j) => j.id === id && !j.bench && !j.convert);
+    if (i >= 0) { const [job] = this.queue.splice(i, 1); job.reject(new Error('cancelled')); return true; }
+    const job = this.current;
+    if (!job || job.id !== id || job.bench || job.convert) return false;
+    job.cancelled = true;
+    this.children[job.ep === 'cuda' ? 'cuda' : 'ort']?.kill();
+    return true;
   }
 
   async pump() {

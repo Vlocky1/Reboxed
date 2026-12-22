@@ -1,7 +1,7 @@
 {
   "id": "pioneer-ddj-flx2",
   "name": "Pioneer DDJ-FLX2",
-  "version": "1.1.0",
+  "version": "1.3.0",
   "author": "Reboxed",
   "kind": "controller",
   "description": "2-deck controller, from the manufacturer's MIDI mapping: HOT CUE, PAD FX, BEAT LOOP, SAMPLER pads, SHIFT + jog search, Smart CFX. Every mapped control is handled, tested on the hardware.",
@@ -10,5 +10,30 @@
   ],
   "driver": "pioneer",
   "mapping": "mapping.json",
-  "decks": 2
+  "decks": 2,
+  "modeKeys": {
+    "style": "pads",
+    "shiftTopRow": true,
+    "keys": [
+      "HotCue",
+      "PadFx1",
+      "BeatLoop",
+      "Sampler"
+    ]
+  },
+  "mods": [
+    {
+      "id": "stems",
+      "name": "Stems on the pads + EQ part isolator",
+      "description": "PAD FX becomes STEMS: top row = mute / unmute the vocal, inst, bass and drums parts, bottom row = Beat FX on that part only (the 8 stem buttons of a DDJ-GRV6). SHIFT + CUE switches the deck's EQ knobs to the parts (HI vocal, MID inst + bass, LOW drums) and back. The pad effects stay reachable if you put PAD FX2 on a key in the Modder; jump to the track start is no longer on SHIFT + CUE.",
+      "rename": {
+        "PadFx1": "Stems",
+        "PAD*_PadFx1": "PAD*_Stems",
+        "JumpToTrackStart": "PartIsolator"
+      },
+      "features": [
+        "eqPartIsolator"
+      ]
+    }
+  ]
 }

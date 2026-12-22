@@ -16,6 +16,8 @@ export class Automix extends EventTarget {
     this.cur = 0;
     this.mixing = null;   // {from, to, start, dur, style}
     this.preloading = false;
+    this.run = 0;         // each start; one that is overtaken stops there
+    this.starting = false; // the first track is loading: the deck still holds the one before
     this.plan = null;     // AI plan: Map "fromId>toId" -> {outAt, inAt, beats, style, why}
     this.settings = { mixBeats: 16, repeat: false, shuffle: false };
   }
@@ -34,9 +36,18 @@ export class Automix extends EventTarget {
     engine.setAssign(0, 'A'); engine.setAssign(1, 'B');
     this.active = true;
     this.mixing = null;
+    const run = ++this.run;
     const d = this.decks[this.cur];
     if (!d.playing) {
-      await this.app.loadTrack(this.cur, this.queue[this.index]);
+      this.starting = true;
+      try {
+        while (await this.app.loadTrack(this.cur, this.queue[this.index]), this.run === run && d.track?.id !== this.queue[this.index]) {
+          this.skip(this.index); // not readable: the one after it
+          if (!this.queue.length) { this.stop(); return; }
+          this.index = Math.min(this.index, this.queue.length - 1);
+        }
+      } finally { if (this.run === run) this.starting = false; }
+      if (this.run !== run) return; // stopped, or started again, while it was loading
       engine.setMasterDeck(this.cur);
       this.setCrossfader(this.cur === 0 ? -1 : 1);
       d.play();
@@ -44,7 +55,12 @@ export class Automix extends EventTarget {
     this.emit();
   }
 
+  /** A track that cannot be loaded leaves the queue: tried again and again, it stopped the music. */
+  skip(i) { this.queue.splice(i, 1); }
+
   stop() {
+    this.run++;
+    this.starting = false;
     if (this.mixing) { this.resetChannels(); this.resetStems(); }
     this.active = false;
     this.mixing = null;
@@ -135,7 +151,7 @@ export class Automix extends EventTarget {
   }
 
   tick() {
-    if (!this.active) return;
+    if (!this.active || this.starting) return;
     const from = this.decks[this.cur];
     const otherIdx = 1 - this.cur;
     const to = this.decks[otherIdx];
@@ -170,8 +186,13 @@ export class Automix extends EventTarget {
     const remaining = from.duration - pos;
     const lead = Math.max(PRELOAD_SEC, from.duration - this.mixOutPoint(from) + 15);
     if (!this.preloading && remaining < lead && to.track?.id !== this.queue[next]) {
+      const { run } = this; const id = this.queue[next];
       this.preloading = true;
-      this.app.loadTrack(otherIdx, this.queue[next]).finally(() => { this.preloading = false; });
+      this.app.loadTrack(otherIdx, id).finally(() => {
+        this.preloading = false;
+        // refused by the load lock (someone plays on that deck): asked again; not readable: skipped
+        if (this.run === run && to.track?.id !== id && !to.playing && this.queue[next] === id) { this.skip(next); this.emit(); }
+      });
       return;
     }
     // Start the transition.

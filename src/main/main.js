@@ -21,6 +21,7 @@ import { Downloader } from './downloader.js';
 import { GenreSources } from './genres.js';
 import { NvidiaEngine } from './nvidia-engine.js';
 import { ToolInstaller, TOOLS } from './tools.js';
+import { clocksOf, leadsOf, onTheirClocks } from './mp3-leads.js';
 import { exportToDrive, listDrives, listBackups, undoExport, otherSoftwareRunning, beatsOf, cuesOf, waveformOf } from './cdj-export.js';
 import { buildAnlz } from '../shared/cdj/anlz.js';
 import { PluginStore } from './plugins.js';
@@ -383,7 +384,7 @@ function registerIpc(win) {
   });
   // Export to a USB drive for CDJ / XDJ players.
   ipcMain.handle('cdj:drives', () => listDrives());
-  ipcMain.handle('cdj:export', (e, job) => exportToDrive(job, {
+  ipcMain.handle('cdj:export', async (e, job) => exportToDrive({ ...job, tracks: await onTheirClocks(job.tracks) }, {
     getAnalysis: (id) => store.getAnalysis(id),
     resizeJpeg: (buf, size) => { const img = nativeImage.createFromBuffer(buf); return img.isEmpty() ? null : img.resize({ width: size, height: size, quality: 'good' }).toJPEG(85); },
     progress: (p) => { if (!e.sender.isDestroyed()) e.sender.send('cdj:progress', p); },
@@ -437,13 +438,13 @@ function registerIpc(win) {
     const list = storage.cfg.stemsExtra ?? [];
     if (!list.some((r) => r.toLowerCase() === String(root).toLowerCase())) { storage.cfg.stemsExtra = [...list, String(root)]; await storage.save(); }
   });
-  ipcMain.handle('djlib:send', (_e, job) => sendToLibrary({
-    appData: app.getPath('appData'), Database: sqlcipher(), running: otherSoftwareRunning, tracks: job.tracks, playlists: job.playlists,
+  ipcMain.handle('djlib:send', async (_e, job) => sendToLibrary({
+    appData: app.getPath('appData'), Database: sqlcipher(), running: otherSoftwareRunning, tracks: await onTheirClocks(job.tracks), playlists: job.playlists,
     // Reboxed's grid, cues and waveforms as analysis files, for tracks analysed here: the software does not analyse them again
     analysis: async (t) => {
       const beats = beatsOf(t);
       if (!beats.length) return null;
-      const waveform = waveformOf(await store.getAnalysis(t.id).catch(() => null));
+      const waveform = waveformOf(await store.getAnalysis(t.id).catch(() => null), t.lead);
       return (path) => buildAnlz({ path, beats, cues: cuesOf(t), waveform });
     },
   }));
@@ -528,6 +529,7 @@ function registerIpc(win) {
   ipcMain.handle('stems:exportTo', (_e, id, trackPath, dest) => stems.exportTo(id, trackPath, dest));
   ipcMain.handle('stems:adopt', (_e, id, trackPath, src) => stems.adopt(id, trackPath, src));
   ipcMain.handle('stems:separate', (_e, id, left, right, opts) => stems.separate(id, left, right, opts));
+  ipcMain.handle('stems:cancel', (_e, id) => stems.cancel(String(id)));
   ipcMain.handle('stems:delete', (_e, id, trackPath) => stems.remove(id, trackPath));
   ipcMain.handle('stems:deleteAll', () => stems.removeAll());
   ipcMain.handle('stems:bench', (_e, quality, ep, seconds) => stems.bench(quality, ep, seconds));
@@ -554,6 +556,9 @@ function registerIpc(win) {
   ipcMain.handle('library:save', (_e, data) => store.save(data));
   ipcMain.handle('analysis:get', (_e, id) => store.getAnalysis(id));
   ipcMain.handle('analysis:put', (_e, id, data) => store.putAnalysis(id, data));
+  // the clock of the other DJ software against the sound of each file (shared/mp3-lead.js)
+  ipcMain.handle('tracks:leads', (_e, paths) => leadsOf(paths));
+  ipcMain.handle('tracks:clocks', async (_e, tracks) => { await store.keepCopy('before-grid-shift'); return clocksOf(tracks, (id) => store.getAnalysis(id)); });
 
   ipcMain.handle('dialog:openFolder', async () => {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'multiSelections'] });
@@ -692,6 +697,7 @@ function openLyricsWindow(parent) {
   lyricsWin = new BrowserWindow({
     width: 760, height: 560, minWidth: 420, minHeight: 300,
     backgroundColor: '#0b0c0f', title: 'Reboxed — Lyrics', autoHideMenuBar: true, show: false,
+    ...(smoke && !shotsDir ? { opacity: 0, focusable: false, skipTaskbar: true } : {}),
     webPreferences: { preload: join(here, 'preload.cjs'), contextIsolation: true, sandbox: true, backgroundThrottling: false },
   });
   lyricsWin.setTitle('Reboxed — Lyrics');

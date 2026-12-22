@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { separateSpleeter, separateDemucs, stemEnvelope, orderFrom, mixStats, STEM_RATE, ENV_PPS, SEGMENT } from '../src/main/stems-core.js';
+import { separateSpleeter, separateDemucs, hearBlock, stemEnvelope, orderFrom, mixStats, STEM_RATE, ENV_PPS, SEGMENT } from '../src/main/stems-core.js';
 
 // Minimal stand-ins for onnxruntime: Tensor wrapper and sessions with a fixed transfer function.
 const ort = { Tensor: class { constructor(type, data, dims) { this.type = type; this.data = data; this.dims = dims; } } };
@@ -74,11 +74,41 @@ test('HQ (Demucs) overlap-add + normalisation: blocks final once, sum = mix', as
   const start = SEGMENT * 1.2;
   await separateDemucs(quarterDemucs, ort, l, r, { startSample: start, onBlock: (...a) => c.onBlock(...a) });
   assert.ok(c.covered.every((v) => v === 1), 'every sample emitted exactly once');
-  // sources = (x - mean)/4 + mean each, so their sum is x + 3*mean
-  for (let i = 0; i < n; i++) { l[i] += 3 * mean; r[i] += 3 * mean; }
+  // the steady offset is taken out: the stems add up to the track without it
+  for (let i = 0; i < n; i++) { l[i] -= mean; r[i] -= mean; }
   // The first samples carry the fade-in window (weight -> 0), so skip a few ms.
   const err = c.err(l, r);
   assert.ok(err < -60, `sum(stems) - mix = ${err.toFixed(1)} dB`);
+});
+
+test('HQ: a steady offset in the file reaches none of the stems', async () => {
+  const { l, r, n } = signal(12);
+  for (let i = 0; i < n; i++) { l[i] += 0.36; r[i] += 0.36; }
+  const sums = [0, 0, 0, 0];
+  await separateDemucs(quarterDemucs, ort, l, r, { onBlock: (_a, len, stems) => stems.forEach((st, s) => { for (let i = 0; i < len; i++) sums[s] += st[0][i]; }) });
+  for (const s of sums) assert.ok(Math.abs(s / n) < 0.002, `offset left in a stem: ${(s / n).toFixed(4)}`);
+});
+
+test('FAST: a network that overflows on a loud block hears it again, quieter; no silent stems', async () => {
+  const { l, r, n } = signal(40);
+  // the loud part of a track: from 14 to 20 s
+  for (let i = 14 * STEM_RATE; i < 20 * STEM_RATE; i++) { l[i] *= 2.5; r[i] *= 2.5; }
+  const levels = [];
+  const peak = (a) => { let m = 0; for (const v of a) m = Math.max(m, v); return m; };
+  // half precision: over a certain level the network answers with values that are not numbers
+  const weak = { run: async ({ x }) => { const over = peak(x.data) > 500; return { y: { data: over ? x.data.map((v, i) => (i % 7 ? v : NaN)) : x.data } }; } };
+  const first = { run: async ({ x }) => { levels.push(peak(x.data)); return { y: { data: x.data } }; } };
+  const c = collector(n);
+  await separateSpleeter({ vocals: first, drums: identity, bass: weak, other: identity }, ort, l, r, { onBlock: (...a) => c.onBlock(...a) });
+  assert.ok(c.covered.every((v) => v === 1));
+  const err = c.err(l, r);
+  assert.ok(err < -100, `sum(stems) - mix = ${err.toFixed(1)} dB`);
+  assert.ok(Math.max(...levels) > 500 && levels.filter((v) => v > 500).length === 1, 'only one block had to go through again');
+  assert.ok(Math.abs(levels.at(-1) / levels[0] - 0.5) < 0.05, 'the level found is kept to the end of the track');
+  // a network that never answers: the music goes on, shared between the stems
+  const dead = { run: async ({ x }) => ({ y: { data: x.data.map(() => NaN) } }) };
+  const heard = await hearBlock({ ...spleeterSessions, drums: dead }, ort, new Float32Array(2 * 512 * 1024).fill(1));
+  assert.ok(heard.est.every((e) => e.every((v) => v === 0)));
 });
 
 test('stem envelopes are time-aligned peaks', () => {

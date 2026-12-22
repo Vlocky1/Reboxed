@@ -6,6 +6,7 @@ import { evaluateSmartList } from '../shared/smartlist.js';
 import { DEFAULT_RELATED } from '../shared/related.js';
 import { selectPlaylists, playlistPaths, remapPath, trackPatch } from '../shared/rekordbox-import.js';
 import { pickedPatch } from '../shared/merge-fields.js';
+import { fromTheirClock, onTheirClock } from '../shared/mp3-lead.js';
 import { countPlaylists, mergeNodes, remapNodes } from '../shared/rbxd.js';
 
 export const DEFAULT_SETTINGS = {
@@ -222,12 +223,15 @@ export class Library extends EventTarget {
    * @param {{tracks: object[], playlists: object[]}} parsed from importRekordboxXml
    * @param {{selected?: Set<string>|null, scope?: 'all'|'playlists', metadata?: 'overwrite'|'fill',
    *          cues?: 'replace'|'merge'|'keep', beatgrid?: boolean, placement?: 'sync'|'new'|'root',
-   *          relocated?: Map<string,string>, rules?: [string,string][], missing?: Set<string>}} opts
+   *          relocated?: Map<string,string>, rules?: [string,string][], missing?: Set<string>,
+   *          leads?: Map<string,number>}} opts
+   *   leads: per file (path as in byPath), how far its times are from the sound here (mp3-lead.js). Without
+   *   one (file away) the track keeps the times of the import until its file is there again.
    *   placement 'sync' replaces the previous "rekordbox" folder, 'new' adds a dated folder, 'root' puts
    *   the playlists at the top level (replacing earlier top-level imports).
    */
   importRekordbox(parsed, opts = {}) {
-    const { selected = null, scope = 'all', placement = 'sync', relocated, rules, missing } = opts;
+    const { selected = null, scope = 'all', placement = 'sync', relocated, rules, missing, leads } = opts;
     const where = { relocated, rules };
     const lists = selectPlaylists(parsed.playlists, selected);
     const wanted = scope === 'playlists' ? playlistPaths(lists) : null;
@@ -240,7 +244,11 @@ export class Library extends EventTarget {
       if (lost) report.missing++;
       const id = this.idForPath(path) ?? (path !== x.path ? this.idForPath(x.path) : undefined);
       const old = id ? this.tracks.get(id) : null;
-      const patch = { ...trackPatch(old, x, opts), path, missing: missing ? !!lost : !!old?.missing };
+      const lead = leads?.get(pathKey(path)) ?? old?.rbLead;
+      const patch = { ...trackPatch(old, lead ? { ...x, ...fromTheirClock(x, lead) } : x, opts), path, missing: missing ? !!lost : !!old?.missing };
+      // nothing taken from the import: the grid and the cues there keep the clock they had
+      const took = !!patch.beatgrid || (!!patch.cues?.length && opts.cues !== 'keep' && !!x.cues?.length);
+      if (took ? lead !== undefined : old && !onTheirClock(old)) patch.rbLead = lead ?? 0;
       report.cues += (patch.cues ?? old?.cues ?? []).length;
       if (old) {
         if (old.path !== path) { this.byPath.delete(pathKey(old.path)); this.byPath.set(pathKey(path), id); }
@@ -298,6 +306,9 @@ export class Library extends EventTarget {
       else if (keep === 'file') next = { ...old, ...info, ...(cover ? { artwork: cover } : {}) };
       else next = { ...old, ...Object.fromEntries(Object.entries({ ...info, ...(cover ? { artwork: cover } : {}) }).filter(([k, v]) => empty(old[k]) && !empty(v))) };
       next = { ...next, id, path, missing: !music.has(x.id) && (!old || !!old.missing), analyzed: analysed.has(id) || !!old?.analyzed };
+      // on which clock the grid and the cues are goes with them (mp3-lead.js)
+      const clock = !old || keep === 'file' || !(old.beatgrid || old.cues?.length) ? info.rbLead : old.rbLead;
+      if (clock === undefined) delete next.rbLead; else next.rbLead = clock;
       if (old) { if (pathKey(old.path) !== pathKey(path)) this.byPath.delete(pathKey(old.path)); report.updated++; } else report.added++;
       if (next.missing) report.missing++;
       this.tracks.set(id, next);
