@@ -28,8 +28,8 @@ export class MetadataLookup {
    * @param {{spotify: import('./spotify.js').Spotify, deezer: import('./deezer.js').Deezer, spotifyReady: () => boolean,
    *          genres?: import('./genres.js').GenreSources}} o
    */
-  constructor({ spotify, deezer, spotifyReady, genres = null }) {
-    Object.assign(this, { spotify, deezer, spotifyReady, genres });
+  constructor({ spotify, deezer, spotifyReady, genres = null, itunes = null }) {
+    Object.assign(this, { spotify, deezer, spotifyReady, genres, itunes });
   }
 
   /**
@@ -59,13 +59,14 @@ export class MetadataLookup {
 
   /**
    * @param {object} q {title, artist} or {query}
-   * @param {'deezer'|'spotify'} source the service the user chose
+   * @param {'deezer'|'spotify'|'itunes'} source the service the user chose
    * @param {{complete?: boolean, genres?: boolean, max?: number, duration?: number}} [opts] batch tagging:
    *   complete: false keeps Spotify results pure (no Deezer genres), genres / max / duration limit requests
    * @returns {Promise<{candidates: object[], errors: string[], sources: string[]}>}
    */
   async lookup(q, source = 'deezer', opts = {}) {
     if (source === 'genre') return this.lookupGenre(q, opts);
+    if (source === 'itunes') return { candidates: await this.itunes.lookup(q, opts), errors: [], sources: ['Apple Music'] };
     if (source !== 'spotify') {
       const candidates = await this.deezer.lookup(q, opts);
       return { candidates, errors: [], sources: ['Deezer'] };

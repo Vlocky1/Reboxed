@@ -2,6 +2,7 @@
 // on every selected track. Each step searches with the track as the previous steps left it, keeps
 // the result only when artist, title and duration agree, and proposes field changes.
 import { tx } from './i18n.js';
+import { addGenres, genresOf } from './genre-tags.js';
 import { cleanTitle, cleanArtist } from './clean-name.js';
 
 export { cleanTitle };
@@ -96,9 +97,10 @@ export function valueOf(c, field, { titleWithMix = true } = {}) {
 export function changesFor(t, c, step) {
   const out = [];
   for (const field of step.fields) {
-    const to = valueOf(c, field, step);
+    let to = valueOf(c, field, step);
     if (to === '' || to === undefined) continue;
     const from = field === 'artwork' ? (t.artwork ?? '') : (t[field] ?? '');
+    if (field === 'genre' && genresOf(from).length > 1) to = addGenres(from, to); // tags put by hand stay
     if (field !== 'artwork' && String(from) === String(to)) continue;
     if (step.onlyEmpty && from !== '' && from !== 0) continue;
     out.push({ field, from, to });

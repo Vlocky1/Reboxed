@@ -1,6 +1,6 @@
 // The body of the waveforms, written straight into a picture in memory: many times faster than as
 // many small rectangles on a canvas, so a piece of it can be made between two frames. No DOM.
-import { lerpAt } from './dsp/waveform.js';
+import { spanMax } from './dsp/waveform.js';
 
 /** Stem colours, index = [drums, bass, other(inst), vocals]. */
 export const STEM_RGB = [[255, 169, 31], [61, 141, 255], [61, 220, 132], [255, 79, 163]];
@@ -44,8 +44,8 @@ export class Pixels {
     if (y1 > b) this.fill(from, to, b, b + 1, rgb, alpha * (y1 - b));
   }
 
-  /** One column of waveform, `cy` its middle (see `column`). */
-  column(style, x, n, cy, hh, lo, mi, hi) { column(this, style, x, n, cy, hh, lo, mi, hi, null, 1); }
+  /** One column of waveform outline between two positions of `env` (in points), `cy` its middle. */
+  column(style, x, cy, hh, env, a, b) { column(this, style, x, cy, hh, env, a, b, null, 0, 1); }
 
   /** Whole pixels, mixed in by alpha (integers: 0..256). */
   fill(x0, x1, y0, y1, rgb, alpha) {
@@ -71,43 +71,58 @@ export class Pixels {
   }
 }
 
-/** Max of band values over [a, b) points. */
-export function bandMax(arr, a, b) {
-  let m = 0;
-  const end = Math.min(arr.length, Math.max(a + 1, b));
-  for (let i = Math.max(0, a); i < end; i++) if (arr[i] > m) m = arr[i];
-  return m;
-}
+const RGB_SLICES = 4; const COLOR_SEC = 0.025;
+const slices = Array.from({ length: RGB_SLICES }, () => ({ lo: 0, mi: 0, hi: 0, up: 0, down: 0 }));
 
 /**
- * One column: `up` and `down` are the reach of each of the three layers above and below the middle
- * (0..1). Low band full, mids and highs inside it; in RGB, one colour for the whole and a lighter core.
+ * One column, the same music in the same colours at every zoom: the height of a layer only depends on
+ * its own band (low full, mids and highs inside it). In RGB each moment has one colour: a column that
+ * spans several moments shows them all, the tallest behind, instead of mixing them into a new colour.
+ * @param {{low, mid, high}} env outline of the bands, read from `a` to `b` (points)
+ * @param {{bands, at: number, to: number}|null} wave the real waves, read from `at` to `to`
+ * @param {number} real 0 = the outline, 1 = the real waves
  */
-function column(px, style, x, n, cy, hh, lo, mi, hi, wave, alpha) {
-  const mx = Math.max(lo, mi, hi);
-  if (!mx) return;
-  const up = (wave ? wave[0] : mx / 255) * hh; const down = (wave ? wave[1] : mx / 255) * hh;
-  if (up <= 0 && down <= 0) return;
-  if (style === 'rgb') {
-    MAIN[0] = BRIGHT[Math.round((255 * lo) / mx)]; MAIN[1] = BRIGHT[Math.round((255 * mi) / mx)]; MAIN[2] = BRIGHT[Math.round((255 * hi) / mx)];
-    for (let i = 0; i < 3; i++) CORE[i] = lift(MAIN[i]);
-    const k = (Math.max(mi, hi) / mx) * 0.55;
-    px.bar(x, n, cy - up, cy + down, MAIN, alpha);
-    px.bar(x, n, cy - up * k, cy + down * k, CORE, alpha);
+function column(px, style, x, cy, hh, env, a, b, wave, real, alpha) {
+  const reach = (band, k, from, to, wa, wb, sign) => {
+    const e = spanMax(band, from, to) / 255;
+    return wave && real > 0 ? e * (1 - real) + (Math.max(0, spanMax(sign > 0 ? wave.bands[k].max : wave.bands[k].min, wa, wb, sign)) / 127) * real : e;
+  };
+  if (style !== 'rgb') {
+    const colors = STYLES[style] ?? STYLES['3band'];
+    for (let k = 0; k < 3; k++) {
+      const band = k === 0 ? env.low : k === 1 ? env.mid : env.high; const size = hh * (k === 0 ? 1 : k === 1 ? 0.62 : 0.38);
+      const up = reach(band, k, a, b, wave?.at, wave?.to, 1) * size; const down = wave && real > 0 ? reach(band, k, a, b, wave.at, wave.to, -1) * size : up;
+      if (up + down > 0.05) px.bar(x, 1, cy - up, cy + down, colors[k], alpha);
+    }
     return;
   }
-  const colors = STYLES[style] ?? STYLES['3band'];
-  const kl = wave ? 1 : lo / mx; const km = (mi / mx) * 0.62; const kh = (hi / mx) * 0.38; // zoomed in, the whole wave
-  px.bar(x, n, cy - up * kl, cy + down * kl, colors[0], alpha);
-  px.bar(x, n, cy - up * km, cy + down * km, colors[1], alpha);
-  px.bar(x, n, cy - up * kh, cy + down * kh, colors[2], alpha);
+  const n = Math.max(1, Math.min(RGB_SLICES, Math.ceil(b - a - 0.25)));
+  for (let i = 0; i < n; i++) {
+    const s = slices[i]; const f0 = i / n; const f1 = (i + 1) / n; const from = a + (b - a) * f0; const to = a + (b - a) * f1;
+    const c0 = from - env.pps * COLOR_SEC; // the colour follows the last moments: no stripes
+    s.lo = spanMax(env.low, c0, to); s.mi = spanMax(env.mid, c0, to); s.hi = spanMax(env.high, c0, to);
+    if (wave && real > 0) {
+      const wa = wave.at + (wave.to - wave.at) * f0; const wb = wave.at + (wave.to - wave.at) * f1; s.up = 0; s.down = 0;
+      for (let k = 0; k < 3; k++) { const band = k === 0 ? env.low : k === 1 ? env.mid : env.high; s.up = Math.max(s.up, reach(band, k, from, to, wa, wb, 1)); s.down = Math.max(s.down, reach(band, k, from, to, wa, wb, -1)); }
+    } else s.up = s.down = Math.max(spanMax(env.low, from, to), spanMax(env.mid, from, to), spanMax(env.high, from, to)) / 255;
+  }
+  const order = n > 1 ? slices.slice(0, n).sort((p, q) => q.up + q.down - p.up - p.down) : slices;
+  for (let i = 0; i < n; i++) {
+    const { lo, mi, hi, up, down } = order[i]; const mx = Math.max(lo, mi, hi);
+    if (!mx || up + down <= 0) continue;
+    MAIN[0] = BRIGHT[Math.round((255 * lo) / mx)]; MAIN[1] = BRIGHT[Math.round((255 * mi) / mx)]; MAIN[2] = BRIGHT[Math.round((255 * hi) / mx)];
+    for (let k = 0; k < 3; k++) CORE[k] = lift(MAIN[k]);
+    const core = (Math.max(mi, hi) / mx) * 0.55;
+    px.bar(x, 1, cy - up * hh, cy + down * hh, MAIN, alpha);
+    px.bar(x, 1, cy - up * hh * core, cy + down * hh * core, CORE, alpha);
+  }
 }
 
 /**
- * The waveform from time t0, one column of the picture = spp seconds: peaks of the bands zoomed out,
- * the real wave zoomed in, the stems in their colours over it when asked.
+ * The waveform from time t0, one column of the picture = spp seconds: the outline of the bands zoomed
+ * out, which opens into their real waves zoomed in, the stems in their colours over it when asked.
  * @param {Pixels} px
- * @param {{duration: number, wf: {pps, low, mid, high}|null, fine: {pps, min, max}|null, stems: {env, gains, pps}|null}} src
+ * @param {{duration: number, wf: {pps, low, mid, high}|null, fine: {pps, bands, env}|null, stems: {env, gains, pps}|null}} src
  * @param {{t0: number, spp: number, dpr: number, style: string, bg: number[]}} view
  */
 export function paintWave(px, { duration, wf, fine, stems }, { t0, spp, dpr, style, bg }) {
@@ -120,40 +135,28 @@ export function paintWave(px, { duration, wf, fine, stems }, { t0, spp, dpr, sty
   const white = [255, 255, 255]; const mid = Math.round(cy);
   if (xs > 0) { px.bar(0, Math.min(w, xs), mid, mid + step, white, 0.28); px.bar(xs - step, step, 0, h, white, 0.5); }
   if (xe < w) { px.bar(Math.max(0, xe), w - Math.max(0, xe), mid, mid + step, white, 0.28); px.bar(xe, step, 0, h, white, 0.5); }
-  const first = Math.max(0, Math.ceil(-t0 / spp / step) * step);
+  const first = Math.max(0, xs);
   const last = Math.min(w, (duration - t0) / spp);
-  if (wf) {
+  const env = fine?.env ?? wf;
+  if (env) {
     const alpha = stems ? 0.22 : 1;
-    const zoomedIn = spp * step * wf.pps < 1.5; // a point of the bands spans more than a column
-    const wave = [0, 0];
-    for (let x = first; x < last; x += step) {
-      const ta = t0 + x * spp; const tb = ta + spp * step;
-      if (!zoomedIn) {
-        const a = Math.floor(ta * wf.pps); const b = Math.floor(tb * wf.pps);
-        column(px, style, x, step, cy, hh, bandMax(wf.low, a, b), bandMax(wf.mid, a, b), bandMax(wf.high, a, b), null, alpha);
-        continue;
-      }
-      const at = ((ta + tb) / 2) * wf.pps;
-      let shape = null;
-      if (fine) {
-        const a = Math.floor(ta * fine.pps); const b = Math.min(fine.max.length, Math.max(a + 1, Math.floor(tb * fine.pps)));
-        let top = 0; let bottom = 0;
-        for (let i = a; i < b; i++) { if (fine.max[i] > top) top = fine.max[i]; if (fine.min[i] < bottom) bottom = fine.min[i]; }
-        wave[0] = top / 127; wave[1] = -bottom / 127; shape = wave;
-      }
-      column(px, style, x, step, cy, hh, lerpAt(wf.low, at), lerpAt(wf.mid, at), lerpAt(wf.high, at), shape, alpha);
+    const swing = 0.02 / spp / dpr; // one swing of a 50 Hz bass on the screen: under 5 px it is only a blur
+    const real = fine ? Math.max(0, Math.min(1, (swing - 5) / 7)) : 0;
+    const wave = real > 0 ? { bands: fine.bands, at: 0, to: 0 } : null;
+    for (let x = first; x < last; x++) {
+      const ta = Math.max(0, t0 + x * spp); const tb = ta + spp;
+      if (wave) { wave.at = ta * fine.pps; wave.to = tb * fine.pps; }
+      column(px, style, x, cy, hh, env, ta * env.pps, tb * env.pps, wave, real, alpha);
     }
   }
   if (!stems) return;
-  const smooth = spp * step * stems.pps < 1.5;
   for (const st of [0, 1, 2, 3]) {
-    const env = stems.env[st]; const gain = stems.gains[st];
+    const part = stems.env[st]; const gain = stems.gains[st];
     const rgb = gain === 0 ? MUTED : STEM_RGB[st]; const alpha = gain === 0 ? 0.55 : 0.35 + 0.55 * gain;
-    for (let x = first; x < last; x += step) {
-      const ta = t0 + x * spp;
-      const v = smooth ? lerpAt(env, (ta + (spp * step) / 2) * stems.pps) : bandMax(env, Math.floor(ta * stems.pps), Math.floor((ta + spp * step) * stems.pps));
+    for (let x = first; x < last; x++) {
+      const ta = Math.max(0, t0 + x * spp); const v = spanMax(part, ta * stems.pps, (ta + spp) * stems.pps);
       const reach = Math.min(1, (v / 255) * 1.6) * hh;
-      if (reach > 0.5) px.bar(x, step, cy - reach, cy + reach, rgb, alpha);
+      if (reach > 0.5) px.bar(x, 1, cy - reach, cy + reach, rgb, alpha);
     }
   }
 }

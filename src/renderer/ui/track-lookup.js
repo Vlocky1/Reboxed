@@ -11,12 +11,12 @@ const FIELDS = [
   ['artwork', tx('Artwork')],
 ];
 const DEFAULT_ON = new Set(['genre']);
-const SOURCE = { spotify: 'Spotify', deezer: 'Deezer' };
+const SOURCE = { spotify: 'Spotify', deezer: 'Deezer', itunes: 'Apple Music' };
 /** Online search (replaced by the smoke test, which runs offline). */
 export const lookupApi = { lookup: (q, source) => window.rb.metadata.lookup(q, source) };
 
 /** The service chosen last time (per computer). */
-function savedSource() { try { return localStorage.getItem('reboxed.lookupSource') === 'spotify' ? 'spotify' : 'deezer'; } catch { return 'deezer'; } }
+function savedSource() { try { const v = localStorage.getItem('reboxed.lookupSource'); return SOURCE[v] ? v : 'deezer'; } catch { return 'deezer'; } }
 function saveSource(v) { try { localStorage.setItem('reboxed.lookupSource', v); } catch { /* private storage */ } }
 
 /** Results with the closest duration first (within 3 s), keeping the services' order otherwise. */
@@ -43,7 +43,7 @@ export function lookupPanel(t, inputs, pending) {
   let source = savedSource();
   const srcBtns = Object.entries(SOURCE).map(([id, label]) => h(`button.seg-btn${id === source ? '.on' : ''}`, {
     type: 'button', dataset: { source: id },
-    title: id === 'deezer' ? tx('Deezer: no account needed; has genres and labels') : tx('Spotify: needs your Client ID / Secret (Preferences > Accounts); genres come from the same track on Deezer'),
+    title: id === 'itunes' ? tx('Apple Music: no account needed; covers, albums and broad genres') : id === 'deezer' ? tx('Deezer: no account needed; has genres and labels') : tx('Spotify: needs your Client ID / Secret (Preferences > Accounts); genres come from the same track on Deezer'),
     onclick: () => { source = id; saveSource(id); srcBtns.forEach((b) => b.classList.toggle('on', b.dataset.source === id)); search(); },
   }, label));
 
@@ -62,11 +62,10 @@ export function lookupPanel(t, inputs, pending) {
       let cell;
       if (k === 'artwork') cell = found ? h('img.ti-sp-cover', { src: c.thumbUrl || found, alt: '' }) : h('span.dim', {}, '—');
       else if (k === 'genre' && c.genres.length > 1) {
-        // Every genre found: choose which one goes in the Genre field.
-        const sel = h('select', { onchange: () => { box.disabled = false; box.checked = true; } },
-          c.genres.map((g) => h('option', { value: g, selected: g === c.genre }, g)));
-        value = () => sel.value;
-        cell = sel;
+        // Every genre found: tick those that go on the track.
+        const on = new Set([c.genre]);
+        value = () => c.genres.filter((g) => on.has(g)).join(', ');
+        cell = h('span.chips', {}, c.genres.map((g) => { const b = h(`button.chip${on.has(g) ? '.on' : ''}`, { type: 'button', onclick: (e) => { e.preventDefault(); if (!on.delete(g)) on.add(g); b.classList.toggle('on', on.has(g)); box.disabled = false; box.checked = on.size > 0; } }, g); return b; }));
       } else cell = found ? h('span', { title: String(found) }, String(found)) : h('span.dim', {}, k === 'genre' ? tx('no genre found') : '—');
       if (k === 'genre' && c.completedFrom === 'deezer' && found) cell = h('span', {}, cell, h('small.dim', {}, ' (Deezer)'));
       checks.set(k, { box, value });
@@ -127,7 +126,7 @@ export function lookupPanel(t, inputs, pending) {
     if (n) showCandidate();
   };
 
-  const open = h('button.dbtn.small.ti-sp-open', { type: 'button', onclick: search, title: tx('Find genre, album, year, label, cover… on Deezer or Spotify') }, tx('Search info (Deezer / Spotify)'));
+  const open = h('button.dbtn.small.ti-sp-open', { type: 'button', onclick: search, title: tx('Find genre, album, year, label, cover… on Deezer, Spotify or Apple Music') }, tx('Search info online'));
   panel.append(
     h('div.dlc-bar', {}, h('div.seg.ti-sp-source', {}, srcBtns), query, h('button.dbtn', { type: 'button', onclick: search }, tx('Search')), h('button.dbtn.small', { type: 'button', onclick: () => { panel.hidden = true; } }, tx('Close'))),
     h('div.ti-sp-status', {}, status, ' ', pick), table, applyBtn);

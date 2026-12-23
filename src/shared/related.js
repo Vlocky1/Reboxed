@@ -2,6 +2,7 @@
 // double/half, same or related key, same artist/genre/label/color, year ±N, rating, My Tag),
 // combined with "match all" / "match any". Results are ranked by how many rules match.
 import { compatibleKeys } from './keys.js';
+import { genresOf, hasGenre } from './genre-tags.js';
 import { normalizeForSearch } from '../search/normalize.js';
 
 export const DEFAULT_RELATED = {
@@ -37,7 +38,7 @@ function rulesFor(seed, c) {
     const keys = new Set(c.key.mode === 'same' ? [seed.key] : compatibleKeys(seed.key));
     rules.push({ name: 'key', test: (t) => keys.has(t.key) });
   }
-  if (c.genre?.on && seed.genre) { const g = norm(seed.genre); rules.push({ name: 'genre', test: (t) => norm(t.genre) === g }); }
+  if (c.genre?.on && seed.genre) { const mine = genresOf(seed); rules.push({ name: 'genre', test: (t) => mine.some((g) => hasGenre(t, g)) }); }
   if (c.artist?.on && seed.artist) {
     const names = new Set(artistNames(seed.artist));
     rules.push({ name: 'artist', test: (t) => {

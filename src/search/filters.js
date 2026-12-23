@@ -3,6 +3,7 @@
 // keyword search. BPM range 0-6% and My Tag "Match all / Match any" are confirmed from the
 // binary; the exact Key/Rating/Color internals were not decompiled, so they are plain set
 // membership here.
+import { hasGenre } from '../shared/genre-tags.js';
 
 /**
  * @typedef {object} TrackFilterState
@@ -11,6 +12,7 @@
  * @property {{enabled: boolean, ratings: number[]}} [rating]
  * @property {{enabled: boolean, colors: string[]}} [color]
  * @property {{enabled: boolean, tags: string[], mode: 'all'|'any'}} [myTag]
+ * @property {{enabled: boolean, tags: string[], mode: 'all'|'any'}} [genre]
  */
 
 export const BPM_RANGE_PERCENTS = Object.freeze([0, 1, 2, 3, 4, 5, 6]);
@@ -50,6 +52,11 @@ export function compileTrackFilter(state = {}) {
     checks.push(state.myTag.mode === 'any'
       ? (t) => wanted.some((tag) => t.myTags?.includes(tag))
       : (t) => wanted.every((tag) => t.myTags?.includes(tag)));
+  }
+
+  if (state.genre?.enabled && state.genre.tags.length > 0) {
+    const wanted = state.genre.tags;
+    checks.push(state.genre.mode === 'all' ? (t) => wanted.every((g) => hasGenre(t, g)) : (t) => wanted.some((g) => hasGenre(t, g)));
   }
 
   return (track) => checks.every((check) => check(track));

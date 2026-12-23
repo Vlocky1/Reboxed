@@ -106,6 +106,7 @@ const api = {
     setToken: (token) => ipcRenderer.invoke('discogs:setToken', token),
   },
   artworkFromUrl: (url) => ipcRenderer.invoke('artwork:fromUrl', url),
+  artworkFromData: (data) => ipcRenderer.invoke('artwork:fromData', data),
   plugins: {
     list: () => ipcRenderer.invoke('plugins:list'),
     read: (id, file) => ipcRenderer.invoke('plugins:read', id, file),

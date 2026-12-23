@@ -28,6 +28,7 @@ import { PluginStore } from './plugins.js';
 import { Spotify, REDIRECT_URI, isCoverUrl } from './spotify.js';
 import { nextSpotifyKeys, readSpotifyKeys } from './spotify-keys.js';
 import { Deezer } from './deezer.js';
+import { ITunes } from './itunes.js';
 import { Lyrics, localLyrics } from './lyrics.js';
 import { Whisper } from './whisper.js';
 import { MetadataLookup } from './metadata.js';
@@ -345,7 +346,7 @@ function registerIpc(win) {
   };
   const genres = new GenreSources({ fetch: timedFetch, discogsToken });
   const deezer = new Deezer({ fetch: timedFetch });
-  const metadata = new MetadataLookup({ spotify, deezer, spotifyReady: () => spotifyKeys(), genres });
+  const metadata = new MetadataLookup({ spotify, deezer, spotifyReady: () => spotifyKeys(), genres, itunes: new ITunes({ fetch: timedFetch, country: () => app.getLocaleCountryCode() }) });
   // Spotify / Deezer in the download window: they give the track lists (search, track, album,
   // playlist); the audio of each track is then found on YouTube. Deezer's public API needs no account.
   ipcMain.handle('catalog:read', (_e, url) => {
@@ -400,6 +401,11 @@ function registerIpc(win) {
     const res = await net.fetch(url);
     if (!res.ok) throw new Error(`artwork ${res.status}`);
     return saveArtwork(new Uint8Array(await res.arrayBuffer()));
+  });
+  /** Cover chosen by hand (the page sends a JPEG of at most 600 px). */
+  ipcMain.handle('artwork:fromData', (_e, data) => {
+    if (!(data instanceof Uint8Array) || !data.length || data.length > 8e6) throw new Error('unsupported picture');
+    return saveArtwork(data);
   });
   // Export to a USB drive for CDJ / XDJ players.
   ipcMain.handle('cdj:drives', () => listDrives());

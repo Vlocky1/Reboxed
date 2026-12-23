@@ -8,6 +8,7 @@ import { selectPlaylists, playlistPaths, remapPath, trackPatch } from '../shared
 import { pickedPatch } from '../shared/merge-fields.js';
 import { fromTheirClock, onTheirClock } from '../shared/mp3-lead.js';
 import { countPlaylists, mergeNodes, remapNodes } from '../shared/rbxd.js';
+import { addGenres } from '../shared/genre-tags.js';
 import { DEFAULT_TARGET } from '../shared/normalize.js';
 
 export const DEFAULT_SETTINGS = {
@@ -219,7 +220,8 @@ export class Library extends EventTarget {
     for (const d of picks ? [] : drops) {
       if (!(keep.cues?.length || patch.cues?.length) && d.cues?.length) patch.cues = d.cues;
       if (!keep.beatgrid && !patch.beatgrid && d.beatgrid) patch.beatgrid = d.beatgrid;
-      for (const k of ['color', 'comments', 'genre', 'label', 'album']) if (!keep[k] && !patch[k] && d[k]) patch[k] = d[k];
+      for (const k of ['color', 'comments', 'label', 'album']) if (!keep[k] && !patch[k] && d[k]) patch[k] = d[k];
+      if (d.genre) patch.genre = addGenres(patch.genre ?? keep.genre, d.genre);
       patch.rating = Math.max(patch.rating ?? keep.rating ?? 0, d.rating ?? 0);
       patch.playCount = (patch.playCount ?? keep.playCount ?? 0) + (d.playCount ?? 0);
       patch.myTags = [...new Set([...(patch.myTags ?? keep.myTags ?? []), ...(d.myTags ?? [])])];

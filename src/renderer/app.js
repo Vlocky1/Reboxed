@@ -3242,7 +3242,7 @@ async function smoke(app) {
       const wide = await edges(32);
       app.zoom = zoomBefore;
       // a screen at 150 % draws the same wave over more columns: as many edges, less often
-      step('zoomed waveform is a real wave', d3.fine?.max.length > 0 && zoomed * devicePixelRatio > 0.3, `top edge changes on ${(zoomed * 100).toFixed(0)}% of columns at 1 s, ${(wide * 100).toFixed(0)}% at 32 s; ${edges.info}`);
+      step('zoomed waveform is a real wave', d3.fine?.bands.length === 3 && zoomed * devicePixelRatio > 0.3, `top edge changes on ${(zoomed * 100).toFixed(0)}% of columns at 1 s, ${(wide * 100).toFixed(0)}% at 32 s; ${edges.info}`);
     }
     // Stems (only when models are provided: REBOXED_SPLEETER_DIR / REBOXED_STEM_MODEL for this test).
     const stemModels = (await window.rb.stems.status()).models;
@@ -4505,6 +4505,26 @@ async function smoke(app) {
       const e = lib.get(t.id);
       step('track information: detailed and editable', sections.length === 4 && fields >= 20 && e.title === 'Kick 140 (edited)' && e.rating === 4 && e.key === '5A' && e.myTags.join() === 'peak,vocal',
         `${sections.join(' | ')} · ${fields} fields · saved: ${e.title}, ${e.rating}★, ${e.key}, [${e.myTags}]`);
+
+      // Genres as tags, and a cover put by hand.
+      {
+        const { coversApi } = await import('./ui/covers.js'); const was = lib.get(t.id); const real = coversApi.lookup;
+        coversApi.lookup = async (q, s) => ({ candidates: [{ title: q.title, artist: 'A', album: s, artworkUrl: `assets/logo.svg?${s}` }] });
+        const done = b.editTrack(t.id); await wait(200);
+        const field = document.querySelector('.trackinfo .gtag-field'); field.value = 'Tech House';
+        const box = field.querySelector('.gtag-in'); box.value = 'Hard Techno'; box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); const tags = field.querySelectorAll('.gtag').length;
+        [...document.querySelectorAll('.cov button')].find((x) => x.textContent === tx('Search a cover')).click(); await wait(300); const offers = document.querySelectorAll('.cov-found img').length;
+        const c = new OffscreenCanvas(300, 200); const g = c.getContext('2d'); g.fillStyle = '#e02070'; g.fillRect(0, 0, 300, 200);
+        const drop = new DataTransfer(); drop.items.add(new File([await c.convertToBlob({ type: 'image/webp' })], 'cover.webp', { type: 'image/webp' }));
+        document.querySelector('.cov').dispatchEvent(new DragEvent('drop', { dataTransfer: drop, bubbles: true, cancelable: true })); await wait(400);
+        await window.rb.smokeShot('trackinfo-tags');
+        document.querySelector('.dialog:has(.trackinfo) .dialog-buttons button.primary').click(); await done; coversApi.lookup = real;
+        const now = lib.get(t.id); b.select('collection'); await wait(200); await window.rb.smokeShot('genre-tags');
+        const img = new Image(); img.src = mediaUrl(now.artwork); await img.decode().catch(() => {});
+        step('genres are tags, a cover can be put by hand', tags === 2 && now.genre === 'Tech House, Hard Techno' && offers >= 2 && img.naturalWidth === 96 && document.querySelectorAll('.td.gtags .gtag').length >= 2,
+          `${tags} tags · ${now.genre} · ${offers} covers offered · cover ${img.naturalWidth} px`);
+        lib.update(t.id, { genre: was.genre ?? '', artwork: was.artwork ?? '' });
+      }
 
       // Search online (offline: canned answer like the merged Spotify + Deezer one): Genre ticked by
       // default, only ticked fields change.
