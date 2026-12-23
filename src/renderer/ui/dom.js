@@ -169,6 +169,7 @@ export function modal(title, body, buttons = [{ label: tx('OK'), value: true, pr
           onclick: () => close(typeof b.value === 'function' ? b.value() : b.value),
         }, b.label)))));
     overlay.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && openMenu) { closeMenu(); e.stopPropagation(); return; } // first the menu, then the window
       if (e.key === 'Escape') close(null);
       if (e.key === 'Enter' && e.target.tagName !== 'TEXTAREA') {
         const primary = buttons.find((b) => b.primary);
