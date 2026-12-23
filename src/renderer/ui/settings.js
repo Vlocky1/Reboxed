@@ -7,6 +7,7 @@ import { aboutSection } from './updates.js';
 import { DEFAULT_SETTINGS } from '../library.js';
 import { lowMemoryWanted } from '../../shared/pcm.js';
 import { LUFS_TARGETS } from '../../shared/normalize.js';
+import { openUnusedFiles } from './unused-files.js';
 import { openRelink } from './relink.js';
 import { pluginsSection } from './plugins.js';
 import { appearanceSection } from './appearance.js';
@@ -227,6 +228,9 @@ async function librarySection(app) {
         info.database ? h('button.dbtn.small', { onclick: () => changeDb(info.appDir) }, tx('Back to this computer')) : null),
       h('label', {}, ''), h('small.hint', {}, tx('Your collection, playlists, cues and analysis. It can live on a USB drive.')),
       h('label', {}, tx('Stems folder')), h('div', {}, stemsMode, h('div', { style: { marginTop: '4px' } }, stemsPath))),
+    h('h4', {}, tx('Unused files')),
+    h('p', {}, tx('Lists the audio files of your music folders that are not in the collection, to import or delete them.')),
+    h('button.dbtn', { onclick: () => openUnusedFiles(app) }, tx('Look for unused files…')),
     h('h4', {}, tx('Music on a USB drive')),
     h('p', {}, (() => {
       // Tracks on the computer's own drive (the one holding the app folder).
@@ -370,6 +374,7 @@ export async function downloadsSection(app, library) {
     h('label', {}, tx('Download folder')), h('div', {}, folder, ' ',
       h('button.dbtn.small', { onclick: async () => { const [d] = await window.rb.openFolder(); if (d) { save({ folder: d }); showFolder(); } } }, tx('Change…'))),
     h('label', {}, tx('Add to the "Downloads" playlist')), h('input', { type: 'checkbox', checked: c.playlist, onchange: (e) => save({ playlist: e.target.checked }) }),
+    h('label', {}, tx('Separate the stems of downloads')), h('div', {}, h('input', { type: 'checkbox', checked: !!c.stems, onchange: (e) => save({ stems: e.target.checked }) }), h('small.hint', {}, tx('Each downloaded track gets its stems at once, with the quality of the Stems tab.'))),
     ...cleanerSettings(c, save),
     h('label', {}, tx('Check new releases at startup')), h('input', { type: 'checkbox', checked: c.checkOnStart, onchange: (e) => save({ checkOnStart: e.target.checked }) }),
     h('label', {}, tx('Hide mixes / streams longer than')), h('select', { onchange: (e) => save({ maxMinutes: Number(e.target.value) }) },

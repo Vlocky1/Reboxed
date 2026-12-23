@@ -8,6 +8,7 @@ import { icon } from './icons.js';
 import { DEFAULT_SETTINGS } from '../library.js';
 import { cleanTrackName, parseKeywords } from '../../shared/clean-name.js';
 import { findOnYoutube } from '../../shared/yt-match.js';
+import { needsStems } from '../../shared/stem-batch.js';
 import { matchLostDownloads } from '../../shared/dl-recover.js';
 import { CollectionIndex } from '../../shared/in-collection.js';
 import { followEntry, newTracks, markListSeen } from '../../shared/followed-lists.js';
@@ -136,6 +137,14 @@ export class DownloadCenter {
     };
     render();
     return el;
+  }
+
+  /** Files deleted by the user: they can be downloaded again. */
+  forget(paths) {
+    const gone = new Set(paths);
+    const done = Object.entries(this.cfg.done);
+    const left = done.filter(([, p]) => !gone.has(p));
+    if (left.length < done.length) { this.save({ done: Object.fromEntries(left) }); this.changed(); }
   }
 
   isDone(id) { return !!this.cfg.done[id]; }
@@ -277,6 +286,9 @@ export class DownloadCenter {
     if (id) addToLinked(this.app, id, item.fromSrc ?? item.addTo?.src);
     this.save({ done: { ...this.cfg.done, [item.id]: file } });
     if (id) this.watchByEar(id);
+    // stems at once (Preferences > Downloads), behind what a deck asks
+    const t = id && lib.get(id);
+    if (t && this.cfg.stems && needsStems(t, 'fast')) this.app.separateStems(id, { urgent: false });
   }
 
   // ---- after the download: the sound against the collection --------------------------------------

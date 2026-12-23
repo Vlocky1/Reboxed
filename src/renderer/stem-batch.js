@@ -176,7 +176,7 @@ export class StemBatch extends EventTarget {
 
   /** The next track to do: those without stems first, then those whose stems need to be made again. */
   async next(job) {
-    const mine = (t) => !t.missing && !job.seen.has(t.id) && !this.app.stemJobs.has(t.id);
+    const mine = (t) => !t.missing && !t.noStems && !job.seen.has(t.id) && !this.app.stemJobs.has(t.id);
     for (const t of this.list(job.ids)) {
       if (!mine(t) || !needsStems(t, job.quality)) continue;
       if (this.job !== job || job.paused) return null;

@@ -37,6 +37,7 @@ import { SamplerView } from './ui/sampler-view.js';
 import { PadSampler } from './audio/pad-sampler.js';
 import { PadSurface } from './controller/launchpad.js';
 import { PadSamplerView } from './ui/pad-sampler-view.js';
+import { deleteForReal } from './ui/unused-files.js';
 import { openManual } from './ui/manual.js';
 import { Automix } from './automix.js';
 import { Guard } from './guard.js';
@@ -839,12 +840,12 @@ class App {
       // Cached stems load in the background; the deck plays the original mix meanwhile.
       // With "Separate stems on load" (like Serato's "Analyze Stems on song load") new tracks start right away.
       window.rb.stems.meta(trackId, fresh.path).then(async (meta) => {
-        if (stemsFault(meta, waveformArrays(stored))) { // silent or saturated stems, made before 1.58.2
+        if (!fresh.noStems && stemsFault(meta, waveformArrays(stored))) { // silent or saturated stems, made before 1.58.2
           toast(tx('The stems of this track had a fault, made by an earlier version: Reboxed is making them again'), 6000);
           if (await this.separateStems(trackId, { deck, quality: meta.quality === 'fast' ? undefined : 'hq' }) || deck.track?.id !== trackId) return null;
         }
         if (meta) return this.loadStemsInto(deck, meta);
-        if (this.library.settings.stemsOnLoad) return this.separateStems(trackId, { deck });
+        if (this.library.settings.stemsOnLoad && !this.library.get(trackId)?.noStems) return this.separateStems(trackId, { deck });
         return null;
       }).catch((err) => console.warn('stems', err));
     } catch (err) {
@@ -1645,6 +1646,7 @@ class App {
     const q = quality ?? (mode === 'hq' ? 'hq' : 'fast');
     const existing = this.stemJobs.get(trackId);
     if (!t) return null;
+    if (t.noStems) { if (urgent) toast(tx`"${t.title ?? ''}" is marked without stems (Track information)`, 4000); return null; }
     // HQ stems are never replaced by FAST ones
     if (q === 'fast' && t.stems === 'hq' && !existing) return window.rb.stems.meta(trackId, t.path).catch(() => null);
     if (existing && existing.quality === q) {
@@ -1727,6 +1729,41 @@ class App {
     this.onStemsChange(true);
     if (done) toast(tx`Stems deleted (${done} track(s))`, 2500);
     return done;
+  }
+
+  /** Tracks that need no stems: nothing makes them any more (whole list, loading, downloads). Stems already made stay. */
+  setNoStems(ids, on) {
+    for (const id of ids) {
+      this.library.update(id, { noStems: on || undefined });
+      if (on) this.removeStemJob(id);
+    }
+    this.onStemsChange(true);
+  }
+
+  /** Delete tracks for real: out of the collection, their file and their stems off the disk. Answers how many. */
+  async deleteTracksAndFiles(ids) {
+    const playing = new Set(this.engine.decks.filter((d) => d.playing).map((d) => d.track?.id));
+    const list = [...new Set(ids)].map((id) => this.library.get(id)).filter((t) => t && !playing.has(t.id));
+    if (list.length < new Set(ids).size) toast(tx('A track that is playing is not deleted'), 4000);
+    if (!list.length) return 0;
+    const ok = await modal(tx('Delete the track and its file'), h('div.transfer', {},
+      h('p', {}, list.length === 1 ? tx('This track leaves the collection and the playlists, and its file and stems are deleted from the disk:') : tx`These ${list.length} tracks leave the collection and the playlists, and their files and stems are deleted from the disk:`),
+      h('div.transfer-list', {}, list.map((t) => h('div', { title: t.path }, `${t.artist ? `${t.artist} — ` : ''}${t.title}`, h('span.dim', {}, `  ${t.path}`))))),
+    [{ label: tx('Delete'), value: true }, { label: tx('Cancel'), primary: true, value: false }]);
+    if (!ok) return 0;
+    const gone = new Set(await deleteForReal(list.map((t) => t.path)));
+    const done = list.filter((t) => gone.has(t.path));
+    for (const t of done) {
+      const job = this.stemJobs.get(t.id);
+      if (job) { this.removeStemJob(t.id); await job.promise?.catch(() => null); }
+      if (t.stems || job) await window.rb.stems.remove(t.id, t.path).catch((err) => console.warn('stems', err));
+    }
+    if (!done.length) return 0;
+    this.library.removeTracks(done.map((t) => t.id));
+    this.downloads.forget(done.map((t) => t.path));
+    this.onStemsChange(true);
+    toast(tx`${done.length} track(s) deleted, with their files`, 3000);
+    return done.length;
   }
 
   /** New order of the waiting jobs (track ids); the ones already handed to the engine keep theirs. */
@@ -1859,7 +1896,7 @@ class App {
     const job = d?.track && this.stemJobs.get(d.track.id);
     if (d?.track && (!job || job.background)) {
       this.separateStems(d.track.id, { deck: d });
-      toast(tx`Deck ${d.index + 1}: separating stems…`, 2500);
+      if (!this.library.get(d.track.id)?.noStems) toast(tx`Deck ${d.index + 1}: separating stems…`, 2500);
     }
     return false;
   }
@@ -4568,6 +4605,52 @@ async function smoke(app) {
         rq.update({ ...st, list: [...st.list, req('c', 'Song C', 'C', 1, 200)] }); const badge = rq.badge.textContent; const lit = app.requestsBtn.classList.contains('on'); rq.update(await requestsApi.stop());
         Object.assign(requestsApi, keep); rq.update({ ...st, list: [] });
         step('requests: start, sorted by votes, owned ones shown, others to download, badge, stop', seen && esc && off && votes === '7,1' && get && qr === 328 && asked[0]?.t === 'status' && asked[0].status === 'played' && shown && badge === '1' && lit && !app.requestsBtn.classList.contains('on'), `menu on top ${seen}, Escape closes it first ${esc} · off first ${off} · votes ${votes} · "${owned}" · download ${get} · QR ${qr} · sent ${JSON.stringify(asked)} · shown ${shown} · badge ${badge}`);
+      }
+      // 1.61.2: tracks without stems, stems after a download, a track deleted with its file, unused files.
+      {
+        const sr = ctx.sampleRate; const udir = `${dir}\\unused`;
+        const pcm = [new Float32Array(sr).fill(0.1), new Float32Array(sr).fill(0.1)];
+        for (const n of ['Mine', 'Spare A', 'Spare B', 'stems\\x\\vocals']) await window.rb.writeFile(`${udir}\\${n}.wav`, encodeWav(pcm, sr));
+        await window.rb.writeFile(`${udir}\\stems\\x\\reboxed-stems.json`, new TextEncoder().encode('{}'));
+        const auto = lib.settings.autoAnalyze; lib.settings = { ...lib.settings, autoAnalyze: false };
+        const [mine] = await app.importPaths([`${udir}\\Mine.wav`]);
+        const there = async (n) => (await window.rb.existsMany([`${udir}\\${n}.wav`]))[0];
+        const until = async (f) => { for (let k = 0; k < 80 && !f(); k++) await wait(50); return f(); };
+        const button = (text) => [...document.querySelectorAll('.overlay')].at(-1)?.querySelectorAll('button') && [...[...document.querySelectorAll('.overlay')].at(-1).querySelectorAll('button')].find((x) => x.textContent === text);
+
+        const form = b.editTrack(mine); await until(() => document.querySelector('.trackinfo'));
+        const box = [...document.querySelectorAll('.trackinfo label.check')].find((l) => l.textContent === tx('No stems for this track')).querySelector('input'); box.click();
+        document.querySelector('.dialog:has(.trackinfo) .dialog-buttons button.primary').click(); await form;
+        const marked = lib.get(mine).noStems === true;
+        const refused = (await app.separateStems(mine, { urgent: false })) === null && !app.stemJobs.has(mine);
+        const asked = []; const real = app.separateStems; app.separateStems = async (id, o) => { asked.push([id, o?.urgent]); return null; };
+        const cfg = lib.settings.downloads; const dl = (stems) => { lib.settings = { ...lib.settings, downloads: { ...cfg, stems, playlist: false } }; app.downloads.afterImport({ id: 'smoke-u', title: 'Mine' }, `${udir}\\Mine.wav`); };
+        dl(true); const none = asked.length; app.setNoStems([mine], false); dl(false); const off = asked.length; dl(true); const on = asked.length === 1 && asked[0][0] === mine && asked[0][1] === false;
+        app.separateStems = real;
+        step('tracks marked without stems are left alone; downloads get their stems when asked', marked && refused && none === 0 && off === 0 && on, `marked ${marked} · refused ${refused} · download: marked ${none}, option off ${off}, on ${on}`);
+
+        const { openUnusedFiles } = await import('./ui/unused-files.js');
+        const shown = openUnusedFiles(app, { folders: [{ dir: udir, deep: true }] });
+        await until(() => document.querySelectorAll('.uf-row').length);
+        const names = () => [...document.querySelectorAll('.uf-row .dup-title')].map((x) => x.textContent).join();
+        const found = names(); const idle = document.querySelector('.uf-delete').disabled;
+        document.querySelector('.uf-row input').click(); await window.rb.smokeShot('unused-files');
+        button(tx('Import into the collection')).click(); await until(() => names() === 'Spare B.wav');
+        const imported = lib.idForPath(`${udir}\\Spare A.wav`);
+        document.querySelector('.uf-row input').click(); document.querySelector('.uf-delete').click();
+        await until(() => button(tx('OK'))); button(tx('OK')).click();
+        await until(() => button(tx('Delete for good'))); const kept = await there('Spare B'); button(tx('Delete for good')).click();
+        await until(() => !document.querySelector('.uf-row')); const gone = !(await there('Spare B'));
+        button(tx('Close')).click(); await shown;
+        step('unused files: listed without the stems, imported or deleted', found === 'Spare A.wav,Spare B.wav' && idle && !!imported && kept && gone && await there('stems\\x\\vocals'), `found ${found} · imported ${!!imported} · asked again before deleting for good ${kept} · deleted ${gone}`);
+
+        const no = app.deleteTracksAndFiles([mine]); await until(() => button(tx('Cancel'))); await window.rb.smokeShot('delete-track'); button(tx('Cancel')).click(); await no;
+        const safe = !!lib.get(mine) && await there('Mine');
+        const yes = app.deleteTracksAndFiles([mine]); await until(() => button(tx('Delete'))); button(tx('Delete')).click();
+        await until(() => button(tx('Delete for good'))); button(tx('Delete for good')).click(); const n = await yes;
+        const again = !app.downloads.isDone('smoke-u');
+        step('a track deleted with its file: asked first, gone from the disk and the collection', safe && n === 1 && !lib.get(mine) && !(await there('Mine')) && again, `cancel keeps it ${safe} · deleted ${n} · can be downloaded again ${again}`);
+        lib.removeTracks([imported]); lib.settings = { ...lib.settings, autoAnalyze: auto, downloads: cfg };
       }
       {
         const art = [...document.querySelectorAll('.deck')].map((d) => [getComputedStyle(d).getPropertyValue('--deck').trim(), getComputedStyle(d.querySelector('.deck-art')).backgroundImage]).filter(([, i]) => i.includes('gradient'));

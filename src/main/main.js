@@ -13,6 +13,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { LibraryStore } from './library-store.js';
+import { deleteFiles } from './delete-files.js';
 import { scanPaths, readTags, findFiles, listAudio, AUDIO_EXTENSIONS } from './scanner.js';
 import { StemService } from './stems.js';
 import { Storage, migrateLegacyAppDir, hasLibrary, copyDatabase, moveStemsRoot } from './storage.js';
@@ -282,7 +283,7 @@ function registerIpc(win) {
   });
   ipcMain.handle('stems:relocate', (_e, id, oldPath, newPath) => stems.relocate(id, oldPath, newPath));
   ipcMain.handle('stems:convertToMp3', (_e, tracks, kbps) => stems.convertToMp3(tracks, kbps));
-  ipcMain.handle('fs:listAudio', (_e, dir) => listAudio(dir));
+  ipcMain.handle('fs:listAudio', (_e, dir, deep) => listAudio(dir, deep));
   // Hardware plugins (docs/PLUGINS.md): built-in ones in src/plugins, the user's in <app folder>/plugins.
   plugins = new PluginStore(join(srcRoot, 'plugins'), join(appDir, 'plugins'));
   ipcMain.handle('plugins:list', () => plugins.list());
@@ -525,6 +526,8 @@ function registerIpc(win) {
     for (const p of paths) { try { await shell.trashItem(p); n++; } catch { /* in use or gone */ } }
     return n;
   });
+  // Music files the user deletes: Recycle Bin, or for good where there is none (delete-files.js).
+  ipcMain.handle('fs:deleteFiles', (_e, paths, forever) => deleteFiles(paths, { trash: smoke ? async () => { throw new Error('no bin'); } : (p) => shell.trashItem(p), forever: !!forever }));
   // Only known sites open in the browser: YouTube results, and Reboxed's own pages (GitHub, website, Instagram).
   ipcMain.handle('shell:openExternal', (_e, url) => {
     const allowed = /^https:\/\/(www\.|music\.)?youtube\.com\/|^https:\/\/youtu\.be\//.test(url)
