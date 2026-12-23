@@ -97,8 +97,8 @@ export function authorizeUrl({ clientId, challenge, state, redirectUri = REDIREC
   return `https://accounts.spotify.com/authorize?${q}`;
 }
 
-/** A cover the app may fetch: Spotify (i.scdn.co, mosaic.scdn.co, image-cdn-*.spotifycdn.com) or Deezer images. */
-export const isCoverUrl = (url) => /^https:\/\/([a-z0-9-]+\.scdn\.co|[a-z0-9-]+\.spotifycdn\.com|cdn-images\.dzcdn\.net|e-cdns-images\.dzcdn\.net)\//.test(String(url ?? ''));
+/** A cover the app may fetch: Spotify (i.scdn.co, mosaic.scdn.co, image-cdn-*.spotifycdn.com) Deezer or Apple images. */
+export const isCoverUrl = (url) => /^https:\/\/([a-z0-9-]+\.scdn\.co|[a-z0-9-]+\.spotifycdn\.com|cdn-images\.dzcdn\.net|e-cdns-images\.dzcdn\.net|is\d+-ssl\.mzstatic\.com)\//.test(String(url ?? ''));
 
 /**
  * An album's images -> {cover, coverLarge}: the smallest at least 64 px wide (lists), the largest

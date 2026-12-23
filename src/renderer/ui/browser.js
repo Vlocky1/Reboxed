@@ -17,6 +17,9 @@ import { openCdjExport } from './cdj-export.js';
 import { openMissingFiles } from './missing-files.js';
 import { lookupPanel } from './track-lookup.js';
 import { openAutoTag } from './autotag.js';
+import { coverPanel } from './cover-panel.js';
+import { GENRE_TYPE, allGenres as genresIn, genreChip, genreField, genreMenu, genrePane, giveGenre, openGenres } from './genres.js';
+import { genreColor, genreKey, genresOf } from '../../shared/genre-tags.js';
 import { openCleanNames } from './clean-names.js';
 import { openRbxdExport, openRbxdImport } from './rbxd.js';
 import { openDjLibrary } from './dj-library.js';
@@ -134,6 +137,7 @@ export class Browser {
       rating: { enabled: false, ratings: [] },
       color: { enabled: false, colors: [] },
       myTag: { enabled: false, tags: [], mode: 'all' },
+      genre: { enabled: false, tags: [], mode: 'any' },
     };
     this.selected = new Set();   // row keys
     this.anchor = null;
@@ -146,6 +150,16 @@ export class Browser {
     this.fieldSelect = h('select.search-field', {}, SEARCH_FIELDS.map((f) => h('option', { value: f.id }, f.id === 'all' && lang === 'fr' ? 'Tout' : tx(f.label))));
     this.filterBtn = h('button.dbtn', { onclick: () => { this.filterOpen = !this.filterOpen; this.renderFilter(); }, title: tx('Track filter') }, 'FILTER');
     this.filterPanel = h('div.filter-panel');
+    const sameGenre = (g) => (x) => genreKey(x) === genreKey(g);
+    this.genres = genrePane(app, {
+      isOn: (g) => this.filter.genre.enabled && this.filter.genre.tags.some(sameGenre(g)),
+      toggle: (g) => {
+        const f = this.filter.genre; const had = f.enabled && f.tags.some(sameGenre(g));
+        f.tags = had ? f.tags.filter((x) => !sameGenre(g)(x)) : [...(f.enabled ? f.tags : []), g]; f.enabled = f.tags.length > 0;
+        this.renderFilter(); this.refreshRows();
+      },
+    });
+    this.genresBtn = h('button.dbtn', { title: tx('All the genres beside the tracks, to drag and drop'), onclick: () => this.lib.setSetting('genrePane', !this.lib.settings.genrePane) }, tx('GENRES'));
     this.relatedEl = h('div.related-host');
     this.status = h('span.status');
     this.count = h('span.count');
@@ -179,10 +193,10 @@ export class Browser {
       h('div.list-pane', {},
         h('div.list-tools', {},
           h('div.searchbox', {}, icon('search', 'search-ico'), this.searchInput, this.fieldSelect),
-          this.filterBtn, this.count, h('span.spacer'), this.status, this.analyzeBtn, this.stemsBtn),
+          this.filterBtn, this.genresBtn, this.count, h('span.spacer'), this.status, this.analyzeBtn, this.stemsBtn),
         this.relatedEl,
         this.filterPanel,
-        this.scroller));
+        h('div.list-body', {}, this.scroller, this.genres.el)));
 
     this.scroller.addEventListener('scroll', () => this.renderBody({ keep: true }));
     this.scroller.addEventListener('keydown', (e) => this.onKey(e));
@@ -190,6 +204,7 @@ export class Browser {
     this.lib.addEventListener('change', (e) => this.onLibraryChange(e.detail));
 
     this.renderTree();
+    this.showGenres();
     this.renderFilter();
     this.refreshRows();
     this.updateAnalyze();
@@ -219,7 +234,14 @@ export class Browser {
 
   focusSearch() { this.searchInput.focus(); this.searchInput.select(); }
 
+  showGenres() {
+    const on = !!this.lib.settings.genrePane;
+    this.genresBtn.classList.toggle('on', on);
+    if (this.genres.el.hidden === on) this.genres.show(on); else this.genres.refresh();
+  }
+
   onLibraryChange({ kind, id }) {
+    if (['track', 'tracks', 'settings'].includes(kind)) this.showGenres();
     if (['track', 'tracks'].includes(kind)) this.updateAnalyze();
     if (['playlists', 'playlist', 'history', 'taglist', 'tracks'].includes(kind)) this.renderTree();
     if (kind === 'settings') { this.renderHead(); this.renderBody(); return; }
@@ -622,6 +644,7 @@ export class Browser {
 
   renderFilter() {
     this.filterBtn.classList.toggle('on', this.filterOpen || this.filterActive());
+    this.genres.refresh();
     if (!this.filterOpen) { this.filterPanel.replaceChildren(); this.filterPanel.hidden = true; return; }
     this.filterPanel.hidden = false;
     const f = this.filter;
@@ -633,6 +656,7 @@ export class Browser {
       return c;
     }));
     const allTags = [...new Set(this.lib.all().flatMap((t) => t.myTags ?? []))].sort();
+    const allGenres = genresIn(this.lib).slice(0, 60).map((g) => g.name);
     const fromDeck = () => {
       const d = this.app.engine.masterDeck ?? this.app.engine.decks.find((x) => x.loaded);
       if (!d?.loaded) { toast(tx('No track loaded on a deck')); return; }
@@ -651,6 +675,11 @@ export class Browser {
       h('div.frow', {}, toggle(f.key, 'KEY'), chips(CAMELOT, f.key.keys, (k) => displayKey(k, this.lib.settings.keyNotation), update)),
       h('div.frow', {}, toggle(f.rating, 'RATING'), chips([0, 1, 2, 3, 4, 5], f.rating.ratings, (r) => (r ? '★'.repeat(r) : '0'), update)),
       h('div.frow', {}, toggle(f.color, 'COLOR'), chips(TRACK_COLORS.map((c) => c.name), f.color.colors, (c) => c, update, (c) => ({ borderColor: COLOR_CSS[c] }))),
+      h('div.frow', {}, toggle(f.genre, 'GENRE'),
+        h('select', { onchange: (e) => { f.genre.mode = e.target.value; update(); } },
+          h('option', { value: 'any', selected: f.genre.mode === 'any' }, tx('Match any')), h('option', { value: 'all', selected: f.genre.mode === 'all' }, tx('Match all'))),
+        allGenres.length ? chips(allGenres, f.genre.tags, (g) => g, update, (g) => ({ borderColor: genreColor(g, this.lib.settings.genreColors) })) : h('span.dim', {}, tx('No genre yet: right-click tracks, then Genres.')),
+        h('button.dbtn.small', { onclick: () => openGenres(this.app) }, tx('Colours and names…'))),
       h('div.frow', {}, toggle(f.myTag, 'MY TAG'),
         h('select', { onchange: (e) => { f.myTag.mode = e.target.value; update(); } },
           h('option', { value: 'all', selected: f.myTag.mode === 'all' }, tx('Match all')), h('option', { value: 'any', selected: f.myTag.mode === 'any' }, tx('Match any'))),
@@ -896,6 +925,7 @@ export class Browser {
         cell.classList.add('keycell');
         cell.append(h(`span.keypill${fit ? '.fit' : ''}`, { style: { '--key-c': keyColor(t.key) }, title: fit ? tx("Mixes with the master deck's key") : '' }, def.get(r, settings) ?? ''));
       }
+      else if (c === 'genre' && t.genre) { cell.classList.add('gtags'); cell.title = t.genre; cell.append(...genresOf(t).map((g) => genreChip(this.lib, g))); }
       else if (c === 'danceability' && danceability(t) != null) {
         const v = danceability(t);
         cell.append(h('span.dancebar', { style: { '--dance-c': danceColor(v), '--dance': `${v}%` } }), h('span', {}, String(v)));
@@ -915,6 +945,12 @@ export class Browser {
       e.dataTransfer.setData('application/x-rb-tracks', JSON.stringify(ids));
       e.dataTransfer.setData('application/x-rb-positions', JSON.stringify({ source: this.source, positions: this.selectedRows().map((x) => x.pos) }));
       e.dataTransfer.effectAllowed = 'copyMove';
+    });
+    row.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes(GENRE_TYPE)) { e.preventDefault(); row.classList.add('drop-genre'); } });
+    row.addEventListener('dragleave', () => row.classList.remove('drop-genre'));
+    row.addEventListener('drop', (e) => {
+      row.classList.remove('drop-genre'); const genre = e.dataTransfer.getData(GENRE_TYPE); if (!genre) return;
+      e.preventDefault(); giveGenre(this.lib, this.selected.has(r.key) ? this.selectedRows().map((x) => x.track.id) : [t.id], genre);
     });
     if (this.lib.findNode(this.source)?.node.type === 'playlist') {
       row.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('application/x-rb-positions')) e.preventDefault(); });
@@ -1140,6 +1176,7 @@ export class Browser {
       { label: tx('Rating'), submenu: [0, 1, 2, 3, 4, 5].map((n) => ({ label: n ? '★'.repeat(n) : tx('None'), action: () => ids.forEach((id) => lib.update(id, { rating: n })) })) },
       { label: tx('Color'), submenu: [{ label: tx('None'), action: () => ids.forEach((id) => lib.update(id, { color: '' })) },
         ...TRACK_COLORS.map((c) => ({ label: c.name, checked: first.color === c.name, action: () => ids.forEach((id) => lib.update(id, { color: c.name })) }))] },
+      genreMenu(this.app, ids),
       { label: tx('Track information…'), action: () => this.editTrack(first.id) },
       { label: tx`Auto-tag… (${ids.length})`, action: () => openAutoTag(this.app, ids) },
       { label: tx`Clean names… (${ids.length})`, action: () => openCleanNames(this.app, ids) },
@@ -1181,7 +1218,7 @@ export class Browser {
     const cues = t.cues ?? [];
     const kb = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n ? `${Math.round(n / 1024)} kB` : '');
     const info = (label, value) => (value || value === 0 ? [h('label', {}, label), h('div.ti-ro', {}, String(value))] : []);
-    const pending = { artwork: null };
+    const { el: coverEl, cover: pending } = coverPanel(t, () => ({ title: inputs.title.value || t.title, artist: inputs.artist.value || t.artist }));
     const sp = lookupPanel(t, inputs, pending);
 
     const body = h('div.trackinfo', {},
@@ -1194,7 +1231,7 @@ export class Browser {
           h('h4', {}, tx('Track')),
           h('div.form-grid', {},
             row(tx('Title'), text('title')), row(tx('Artist'), text('artist'), tx('Several artists: separate with ", " or " & "')),
-            row('Album', text('album')), row(tx('Album artist'), text('albumArtist')), row('Genre', text('genre')),
+            row('Album', text('album')), row(tx('Album artist'), text('albumArtist')), row(tx('Genres'), (inputs.genre = genreField(this.lib, t.genre)), tx('Several genres: Enter or a comma after each one')),
             row(tx('Year'), text('year', { number: true })), row(tx('Track number'), text('trackNumber', { number: true })), row(tx('Disc number'), text('discNumber', { number: true }))),
           h('h4', {}, tx('Credits')),
           h('div.form-grid', {},
@@ -1203,6 +1240,7 @@ export class Browser {
         h('div', {},
           h('h4', {}, 'DJ'),
           h('div.form-grid', {},
+            row(tx('Cover'), coverEl),
             row(tx('Rating'), rating, tx('Click a star; click it again to clear')),
             row(tx('Color'), color),
             row('My Tag', tags, tx('Comma separated; used by the Track Filter and Intelligent Playlists')),
@@ -1231,8 +1269,9 @@ export class Browser {
       patch.dateAdded = inputs.dateAdded.value.slice(0, 10);
       patch.addedAt = inputs.dateAdded.value.length > 10 ? new Date(inputs.dateAdded.value).getTime() : undefined;
     }
-    if (pending.artwork) {
-      try { patch.artwork = await window.rb.artworkFromUrl(pending.artwork); } catch (err) { toast(tx`Cover not saved: ${errText(err)}`); }
+    if (pending.artwork === '') patch.artwork = '';
+    else if (pending.artwork) {
+      try { patch.artwork = await (typeof pending.artwork === 'string' ? window.rb.artworkFromUrl(pending.artwork) : window.rb.artworkFromData(pending.artwork)); if (!patch.artwork) throw new Error(tx('This file is not a picture that can be read.')); } catch (err) { delete patch.artwork; toast(tx`Cover not saved: ${errText(err)}`); }
     }
     patch.myTags = tags.value.split(',').map((x) => x.trim()).filter(Boolean);
     const newBpm = Number(bpm.value);

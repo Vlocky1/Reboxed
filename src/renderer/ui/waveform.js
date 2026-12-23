@@ -2,7 +2,7 @@
 import { tx } from '../../shared/i18n.js';
 import { waveformArrays } from '../analysis/analyzer.js';
 import { PHRASE_COLORS } from '../../shared/dsp/phrase.js';
-import { Pixels, bandMax, paintWave, rgbOf } from '../../shared/wave-paint.js';
+import { Pixels, paintWave, rgbOf } from '../../shared/wave-paint.js';
 
 /** Stem colours, index = [drums, bass, other(inst), vocals]. Used by waveforms and stem buttons. */
 export const STEM_COLORS = ['#ffa91f', '#3d8dff', '#3ddc84', '#ff4fa3'];
@@ -47,7 +47,7 @@ function stemsShown(deck, opts) {
 // The body of the scrolling waveform is made of small pictures (tiles) laid side by side. Each frame
 // shows those in view and prepares at most one more ahead of the play head: nothing big ever has to
 // be drawn between two frames, which made the view jerk every few seconds and at each tempo move.
-const TILE = 240; // px, a multiple of every column width
+const TILE = 240; // px
 const REST_MS = 140; // a tempo that moves stretches the tiles; painted again once it rests
 const PAINT_MS = 2.5; // most of the time spent painting in one frame, per deck
 const picture = { px: null, data: null }; // shared: the last tile painted
@@ -321,11 +321,8 @@ export class Overview {
       px.clear(rgbOf(themeColor.bg));
       if (wf && deck.duration) {
         const n = wf.low.length;
-        for (let x = 0; x < w; x++) {
-          const a = Math.floor((x / w) * n); const b = Math.floor(((x + 1) / w) * n);
-          // Overview drawn from the baseline up, like a CDJ overview.
-          px.column(style, x, 1, h, h - 1, bandMax(wf.low, a, b), bandMax(wf.mid, a, b), bandMax(wf.high, a, b));
-        }
+        // Drawn from the baseline up, like a CDJ overview.
+        for (let x = 0; x < w; x++) px.column(style, x, h, h - 1, wf, (x / w) * n, ((x + 1) / w) * n);
       }
       ig.putImageData(new ImageData(px.data, w, h), 0, 0);
     }

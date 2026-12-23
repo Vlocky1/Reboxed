@@ -1,5 +1,6 @@
 import { readdir, stat } from 'node:fs/promises';
 import { extname, join, basename } from 'node:path';
+import { joinGenres } from '../shared/genre-tags.js';
 import { parseFile } from 'music-metadata';
 
 export const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.aiff', '.aif', '.flac', '.m4a', '.aac', '.ogg', '.opus', '.alac']);
@@ -41,7 +42,7 @@ export async function readTags(path, { saveArtwork } = {}) {
       artist: common.artist ?? '',
       album: common.album ?? '',
       albumArtist: common.albumartist ?? '',
-      genre: first(common.genre) ?? '',
+      genre: joinGenres([].concat(common.genre ?? [])),
       composer: first(common.composer) ?? '',
       remixer: first(common.remixer) ?? '',
       label: first(common.label) ?? '',

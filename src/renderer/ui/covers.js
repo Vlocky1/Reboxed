@@ -1,5 +1,5 @@
 // Find missing covers: tracks without artwork (the whole collection, or one drive / folder such as a
-// USB drive prepared by the other DJ software) are looked up on Deezer (Spotify too when linked);
+// USB drive prepared by the other DJ software) are looked up on Deezer, then Apple Music (Spotify too when linked);
 // you tick the covers to keep, they go into the Reboxed library (with an Undo button at the end).
 import { errText, tx } from '../../shared/i18n.js';
 import { missingCovers, coverFor } from '../../shared/covers.js';
@@ -8,7 +8,7 @@ import { h, toast } from './dom.js';
 import { undoAutoTag } from './autotag.js';
 
 /** What the tool calls (the smoke test replaces it). */
-export const coversApi = { lookup: (q, source) => window.rb.metadata.lookup(q, source, { max: 8 }), pause: 250, spotify: () => window.rb.spotify.status().then((s) => !!(s.clientId && s.hasSecret)).catch(() => false), fromUrl: (url) => window.rb.artworkFromUrl(url) };
+export const coversApi = { names: { deezer: 'Deezer', itunes: 'Apple Music', spotify: 'Spotify' }, lookup: (q, source) => window.rb.metadata.lookup(q, source, { max: 8 }), pause: 250, spotify: () => window.rb.spotify.status().then((s) => !!(s.clientId && s.hasSecret)).catch(() => false), fromUrl: (url) => window.rb.artworkFromUrl(url) };
 
 export function openFindCovers(app, { root = null } = {}) {
   const lib = app.library;
@@ -33,7 +33,7 @@ export function openFindCovers(app, { root = null } = {}) {
       };
       const start = h('button.primary', { onclick: () => search(missingCovers(lib.all(), root)) }, tx('Search the covers'));
       body.replaceChildren(
-        h('p.dim', {}, tx('Tracks that came without a cover (from your other DJ software, a USB drive, rips…) get one from Deezer, or Spotify when it is linked. You check each cover before it is saved.')),
+        h('p.dim', {}, tx('Tracks that came without a cover (from your other DJ software, a USB drive, rips…) get one from Deezer, Apple Music, or Spotify when it is linked. You check each cover before it is saved.')),
         h('div.form-grid', {},
           h('label', {}, tx('Tracks')), h('div', {}, where, ' ',
             h('button.dbtn.small', { onclick: async () => { const [d] = await window.rb.openFolder(); if (d) { root = d; refresh(); } } }, tx('A drive or folder…')),
@@ -60,7 +60,7 @@ export function openFindCovers(app, { root = null } = {}) {
         const q = queryFor(t);
         if (!q.title) continue;
         let hit = null;
-        for (const source of useSpotify ? ['deezer', 'spotify'] : ['deezer']) {
+        for (const source of useSpotify ? ['deezer', 'spotify', 'itunes'] : ['deezer', 'itunes']) {
           try {
             const r = await coversApi.lookup(q, source);
             hit = coverFor(r.candidates, t);

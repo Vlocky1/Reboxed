@@ -5,6 +5,7 @@
 import { tx } from './i18n.js';
 import { normalizeForSearch } from '../search/normalize.js';
 import { compatibleKeys } from './keys.js';
+import { genresOf } from './genre-tags.js';
 
 export const SMART_FIELDS = {
   title: { label: tx('Track Title'), type: 'text' },
@@ -53,6 +54,11 @@ function compileCondition(c, now) {
     case 'text': {
       const needle = normalizeForSearch(c.value ?? '');
       const norm = (t) => normalizeForSearch(get(t) ?? '');
+      if (c.field === 'genre' && ['is', 'isNot', 'startsWith', 'endsWith'].includes(c.op)) { // one of its genres
+        const one = (g) => (c.op === 'startsWith' ? g.startsWith(needle) : c.op === 'endsWith' ? g.endsWith(needle) : g === needle);
+        const has = (t) => norm(t) === needle || genresOf(t).some((g) => one(normalizeForSearch(g)));
+        return c.op === 'isNot' ? (t) => !has(t) : has;
+      }
       switch (c.op) {
         case 'contains': return (t) => norm(t).includes(needle);
         case 'notContains': return (t) => !norm(t).includes(needle);

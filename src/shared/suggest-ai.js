@@ -8,6 +8,7 @@
 //           the histories, and what was not played today yet
 // Each suggestion carries its reasons. An optional language model (Gemini) can re-rank the best
 // candidates and name tracks to discover, from titles / artists / BPM / keys only (see main/ai.js).
+import { genresOf, hasGenre } from './genre-tags.js';
 import { featureSimilarity } from './dsp/features.js';
 
 export const MOODS = { keep: 'Keep the energy', up: 'Build up', down: 'Cool down' };
@@ -111,7 +112,8 @@ export function suggestNext(seed, tracks, o = {}) {
     }
     const h = (habit.get(t.id) ?? 0) / habitMax;
     let score = 0.34 * (sound ?? 0.35) + 0.2 * key.score + 0.16 * tempo.score + 0.1 * energy + 0.2 * h;
-    if (seed.genre && t.genre && seed.genre.toLowerCase() === t.genre.toLowerCase()) { score += 0.03; reasons.push(t.genre); }
+    const shared = genresOf(seed).find((g) => hasGenre(t, g));
+    if (shared) { score += 0.03; reasons.push(shared); }
     if (played.has(t.id)) score -= 0.25;
     if (onDeck.has(t.id)) { score -= 0.3; reasons.push('on a deck'); }
     if (sound !== null && sound > 0.92) reasons.unshift('sounds alike');

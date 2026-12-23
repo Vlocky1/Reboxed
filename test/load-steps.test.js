@@ -10,8 +10,8 @@ test('a track prepared in slices: same fine waveform, progress that rises to the
   const l = noise(300000, 3); const r = noise(300000, 7);
   const once = finePeaks([l, r], 44100);
   const { value, seen } = drain(finePeaksSteps([l, r], 44100, 16, 1024));
-  assert.deepEqual(value.min, once.min);
-  assert.deepEqual(value.max, once.max);
+  assert.deepEqual(value.bands, once.bands);
+  assert.deepEqual(value.env, once.env);
   assert.equal(value.pps, once.pps);
   assert.ok(seen.length > 10 && seen.every((f, i) => f > 0 && f < 1 && (i === 0 || f > seen[i - 1])));
 });

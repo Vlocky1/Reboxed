@@ -3242,7 +3242,7 @@ async function smoke(app) {
       const wide = await edges(32);
       app.zoom = zoomBefore;
       // a screen at 150 % draws the same wave over more columns: as many edges, less often
-      step('zoomed waveform is a real wave', d3.fine?.max.length > 0 && zoomed * devicePixelRatio > 0.3, `top edge changes on ${(zoomed * 100).toFixed(0)}% of columns at 1 s, ${(wide * 100).toFixed(0)}% at 32 s; ${edges.info}`);
+      step('zoomed waveform is a real wave', d3.fine?.bands.length === 3 && zoomed * devicePixelRatio > 0.3, `top edge changes on ${(zoomed * 100).toFixed(0)}% of columns at 1 s, ${(wide * 100).toFixed(0)}% at 32 s; ${edges.info}`);
     }
     // Stems (only when models are provided: REBOXED_SPLEETER_DIR / REBOXED_STEM_MODEL for this test).
     const stemModels = (await window.rb.stems.status()).models;
@@ -4066,6 +4066,19 @@ async function smoke(app) {
       await wait(3300); // the intro lasts 1.75 s, the interface then slides in for 1.3 s
       await window.rb.smokeShot('anim-full');
       const introGone = !document.querySelector('.intro') && !document.body.classList.contains('intro-reveal');
+      {
+        const many = Array.from({ length: 90 }, (_, i) => ({ label: `Genre ${i}` })); const few = many.slice(0, 5); const over = (li) => li.dispatchEvent(new MouseEvent('mouseenter'));
+        const all = (r) => r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth;
+        contextMenu(innerWidth - 60, innerHeight - 20, [...few, { label: 'Few', submenu: few }, { label: 'Many', submenu: many }]);
+        const [f, m] = document.querySelectorAll('.menu.root > li.has-sub'); const root = f.parentElement.getBoundingClientRect();
+        over(f); const sf = f.querySelector('.menu').getBoundingClientRect(); const line = f.getBoundingClientRect();
+        over(m); const long = m.querySelector('.menu'); const sm = long.getBoundingClientRect(); await wait(250); await window.rb.smokeShot('menu-low');
+        long.scrollTop = 1e6; const scrolled = long.scrollTop; const last = long.lastElementChild.getBoundingClientRect(); const onTop = long.contains(document.elementFromPoint(last.left + 30, last.top + 8));
+        const one = getComputedStyle(f.querySelector('.menu')).display === 'none';
+        contextMenu(20, innerHeight - 30, many); const tall = document.querySelector('.menu.root'); const st = tall.getBoundingClientRect(); closeMenu();
+        step('menus opened low: they unfold upwards, everything is on the screen, long ones scroll', all(root) && all(sf) && sf.top < line.top && all(sm) && scrolled > 100 && last.bottom <= innerHeight && onTop && one && all(st) && tall.childElementCount === 90,
+          `root ${Math.round(root.top)}-${Math.round(root.bottom)} · few ${Math.round(sf.top)}-${Math.round(sf.bottom)} · many ${Math.round(sm.top)}-${Math.round(sm.bottom)} · last reachable ${onTop} · one at a time ${one} · window ${innerHeight}`);
+      }
       contextMenu(40, 40, [{ label: 'A' }, { label: 'B' }]);
       const menuAnim = getComputedStyle(document.querySelector('.menu.root')).animationName;
       closeMenu();
@@ -4077,7 +4090,7 @@ async function smoke(app) {
       const menuStill = getComputedStyle(document.querySelector('.menu.root')).animationName;
       closeMenu();
       const offCls = !document.body.classList.contains('anim') && mode(app.library.settings) === 'off';
-      step('animations: launch intro, menus, toasts; off leaves everything still', fullCls && introOn && introGone && menuAnim === 'rb-pop' && toastOut && menuStill === 'none' && offCls,
+      step('animations: launch intro, menus, toasts; off leaves everything still', fullCls && introOn && introGone && menuAnim === 'rb-menu' && toastOut && menuStill === 'none' && offCls,
         `full ${fullCls} · intro ${introOn} then gone ${introGone} · menu ${menuAnim} · toast out ${toastOut} · off: menu ${menuStill}, class ${offCls}`);
     }
 
@@ -4505,6 +4518,37 @@ async function smoke(app) {
       const e = lib.get(t.id);
       step('track information: detailed and editable', sections.length === 4 && fields >= 20 && e.title === 'Kick 140 (edited)' && e.rating === 4 && e.key === '5A' && e.myTags.join() === 'peak,vocal',
         `${sections.join(' | ')} · ${fields} fields · saved: ${e.title}, ${e.rating}★, ${e.key}, [${e.myTags}]`);
+
+      // Genres as tags, and a cover put by hand.
+      {
+        const { coversApi } = await import('./ui/covers.js'); const was = lib.get(t.id); const real = coversApi.lookup;
+        coversApi.lookup = async (q, s) => ({ candidates: [{ title: q.title, artist: 'A', album: s, artworkUrl: `assets/logo.svg?${s}` }] });
+        const done = b.editTrack(t.id); await wait(200);
+        const field = document.querySelector('.trackinfo .gtag-field'); field.value = 'Tech House';
+        const box = field.querySelector('.gtag-in'); box.value = 'Hard Techno'; box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); const tags = field.querySelectorAll('.gtag').length;
+        [...document.querySelectorAll('.cov button')].find((x) => x.textContent === tx('Search a cover')).click(); await wait(300); const offers = document.querySelectorAll('.cov-found img').length;
+        const c = new OffscreenCanvas(300, 200); const g = c.getContext('2d'); g.fillStyle = '#e02070'; g.fillRect(0, 0, 300, 200);
+        const drop = new DataTransfer(); drop.items.add(new File([await c.convertToBlob({ type: 'image/webp' })], 'cover.webp', { type: 'image/webp' }));
+        document.querySelector('.cov').dispatchEvent(new DragEvent('drop', { dataTransfer: drop, bubbles: true, cancelable: true })); await wait(400);
+        await window.rb.smokeShot('trackinfo-tags');
+        document.querySelector('.dialog:has(.trackinfo) .dialog-buttons button.primary').click(); await done; coversApi.lookup = real;
+        const now = lib.get(t.id); b.select('collection'); await wait(200); await window.rb.smokeShot('genre-tags');
+        const img = new Image(); img.src = mediaUrl(now.artwork); await img.decode().catch(() => {});
+        step('genres are tags, a cover can be put by hand', tags === 2 && now.genre === 'Tech House, Hard Techno' && offers >= 2 && img.naturalWidth === 96 && document.querySelectorAll('.td.gtags .gtag').length >= 2,
+          `${tags} tags · ${now.genre} · ${offers} covers offered · cover ${img.naturalWidth} px`);
+        // the genres beside the tracks: drag one onto a selection, drop tracks onto one, click to filter
+        lib.setSetting('genreNames', ['Smoke Genre']); b.genresBtn.click(); await wait(200);
+        const row = (name) => [...document.querySelectorAll('.gpane-row')].find((x) => x.querySelector('.gtag span').textContent === name); const ev = (el, type, dt) => el.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
+        const others = b.rows.filter((r) => r.track.id !== t.id).slice(0, 2); const before = others.map((r) => [r.track.id, r.track.genre ?? '']);
+        b.selected = new Set(others.map((r) => r.key)); const target = b.rowEls.get(b.rows.indexOf(others[0]));
+        const d1 = new DataTransfer(); ev(row('Smoke Genre'), 'dragstart', d1); const took = !ev(target, 'dragover', d1); ev(target, 'drop', d1);
+        const d2 = new DataTransfer(); d2.setData('application/x-rb-tracks', JSON.stringify([t.id])); ev(row('Smoke Genre'), 'drop', d2); await wait(200);
+        const got = [t.id, ...before.map(([id]) => id)].map((id) => lib.get(id).genre); const total = b.rows.length; row('Hard Techno').click(); await wait(250); await window.rb.smokeShot('genre-pane'); const only = b.rows.length;
+        row('Hard Techno').click(); await wait(150); const back = b.rows.length; b.genresBtn.click(); await wait(100);
+        step('genres beside the tracks: drag and drop both ways, click filters', took && got.every((g) => /Smoke Genre$/.test(g)) && got[0].startsWith('Tech House, Hard Techno') && only === 1 && back === total && b.genres.el.hidden, `${got.join(' | ')} · filter ${only} of ${total}, then ${back} · closed ${b.genres.el.hidden}`);
+        for (const [id, genre] of before) lib.update(id, { genre }); lib.setSetting('genreNames', []); b.selected = new Set();
+        lib.update(t.id, { genre: was.genre ?? '', artwork: was.artwork ?? '' });
+      }
 
       // Search online (offline: canned answer like the merged Spotify + Deezer one): Genre ticked by
       // default, only ticked fields change.

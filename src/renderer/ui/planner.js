@@ -7,6 +7,7 @@ import { displayKey } from '../../shared/keys.js';
 import { addPairLink, removePairLink, setPairNote, prunePairLinks, linkChain, danceability, danceColor, gridFilter, CURVE_IDS, energyScale, energyColor, inZone, keyColor, magicSort, mapPositions, planStats, suggestMatching, suggestNext, targetAt, transition } from '../../shared/planner.js';
 import { mediaUrl } from '../analysis/analyzer.js';
 import { contextMenu, confirmDialog, h, modal, promptText, toast, openWiki } from './dom.js';
+import { genreColor, genresOf } from '../../shared/genre-tags.js';
 import { icon } from './icons.js';
 
 const DEFAULT = { plans: [], current: null, source: 'collection', mapMode: 'sound', colorBy: 'key', hover: false, size: 20, view: 'map' };
@@ -16,15 +17,6 @@ const CURVE_LABELS = () => ({ free: tx('Free'), warmup: tx('Warm-up (rising)'), 
 const newId = () => crypto.randomUUID();
 /** A set length: "48 min", "1 h 12". */
 const fmtLength = (sec) => { const m = Math.round(sec / 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}`; };
-
-/** Hue of a genre name (same name, same colour). */
-function genreColor(g) {
-  const s = String(g ?? '').trim().toLowerCase();
-  if (!s) return '#6b6b70';
-  let x = 0;
-  for (let i = 0; i < s.length; i++) x = (x * 31 + s.charCodeAt(i)) >>> 0;
-  return `hsl(${x % 360} 65% 58%)`;
-}
 
 export class Planner {
   constructor(app) {
@@ -86,7 +78,8 @@ export class Planner {
       title, dataset: { view: v }, onclick: () => this.setView(v) }, icon(ic), ` ${label}`));
     this.sideBtn = h('button.dbtn.small.pl-sidebtn', { title: tx('Show/hide the panel on the right (plan, curve, suggestions)'), onclick: () => { this.save({ sideOff: !this.cfg.sideOff }); this.applySide(); } }, tx('Panel'));
     this.mapOpts = group(tx('Map'), this.modeSel, this.colorSel);
-    const bar = h('div.pl-bar', {}, this.tabs,
+    // the tools of the map over the map, the plans over the set
+    this.bar = h('div.pl-bar', {},
       h('div.pl-tools', {},
         group(tx('View'), h('div.seg.pl-views', {}, this.viewBtns)),
         group(tx('Tracks'), this.sourceSel, this.search),
@@ -141,7 +134,7 @@ export class Planner {
     this.splits = Object.fromEntries(Object.keys(this.blocks).map((k) => [k, split(k)]));
     this.vsplit = h('div.pl-vsplit', { title: tx('Drag to widen the panel · Double-click: back to the default width') });
     const side = h('div.pl-side', {},
-      this.vsplit,
+      this.vsplit, this.tabs,
       h('div.pl-sidetogs', {}, h('span.pl-gl', {}, tx('Show')), ...this.sideToggles),
       this.head, this.splits.stats,
       this.curveBox, this.splits.curve,
@@ -156,8 +149,8 @@ export class Planner {
       this.splits.sugg, this.suggWrap);
     this.side = side;
     this.installSplits();
-    this.body = h('div.pl-body', {}, mapBox, side);
-    this.el = h('section.planner', { hidden: true }, bar, this.body);
+    this.body = h('div.pl-body', {}, h('div.pl-mapcol', {}, this.bar, mapBox), side);
+    this.el = h('section.planner', { hidden: true }, this.body);
     new ResizeObserver(() => { if (!this.el.hidden) { this.sizeCanvas(); this.draw(); } }).observe(mapBox);
     new ResizeObserver(() => { if (!this.el.hidden && !this.cfg.hideCurve) this.drawCurve(); }).observe(this.curveBox);
   }
@@ -327,6 +320,7 @@ export class Planner {
     const c = this.cfg;
     this.el.classList.toggle('pl-side-off', !!c.sideOff);
     this.sideBtn.classList.toggle('on', !c.sideOff);
+    if (c.sideOff) this.bar.prepend(this.tabs); else this.vsplit.after(this.tabs); // the plans stay at hand without the panel
     this.body.style.gridTemplateColumns = c.sideW && !c.sideOff ?`minmax(0, 1fr) ${c.sideW}px` : '';
     const hide = { stats: !!c.hideStats, curve: !!c.hideCurve, pl: !!c.hidePl, sugg: !!c.hideSugg };
     for (const [k, block] of Object.entries(this.blocks)) {
@@ -737,7 +731,7 @@ export class Planner {
 
   pickColor(t, by) {
     if (by === 'energy') return energyColor(this.energy.get(t.id));
-    if (by === 'genre') return genreColor(t.genre);
+    if (by === 'genre') return genreColor(genresOf(t)[0], this.lib.settings.genreColors);
     if (by === 'dance') return danceColor(danceability(t));
     return keyColor(t.key);
   }
@@ -1171,7 +1165,7 @@ export class Planner {
       t.key ? h('span.pl-chip.key', { style: { background: keyColor(t.key) } }, displayKey(t.key, this.lib.settings.keyNotation)) : null,
       e != null ? h('span.pl-chip.en', { title: tx('Energy (1 to 10)'), style: { background: energyColor(e) } }, `E${e}`) : null,
       danceability(t) != null ? h('span.pl-chip.en', { title: tx('Danceability (0 to 100)'), style: { background: danceColor(danceability(t)) } }, `D${danceability(t)}`) : null,
-      t.genre ? h('span.pl-chip.genre', {}, t.genre) : null,
+      ...genresOf(t).map((g) => h('span.pl-chip.genre', { style: { '--g': genreColor(g, this.lib.settings.genreColors) } }, g)),
     ];
   }
 
