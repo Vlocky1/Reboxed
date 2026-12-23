@@ -18,8 +18,8 @@ import { openMissingFiles } from './missing-files.js';
 import { lookupPanel } from './track-lookup.js';
 import { openAutoTag } from './autotag.js';
 import { coverPanel } from './cover-panel.js';
-import { genreChip, genreField, genreMenu, openGenres } from './genres.js';
-import { countGenres, genreColor, genresOf } from '../../shared/genre-tags.js';
+import { GENRE_TYPE, allGenres as genresIn, genreChip, genreField, genreMenu, genrePane, giveGenre, openGenres } from './genres.js';
+import { genreColor, genreKey, genresOf } from '../../shared/genre-tags.js';
 import { openCleanNames } from './clean-names.js';
 import { openRbxdExport, openRbxdImport } from './rbxd.js';
 import { openDjLibrary } from './dj-library.js';
@@ -150,6 +150,16 @@ export class Browser {
     this.fieldSelect = h('select.search-field', {}, SEARCH_FIELDS.map((f) => h('option', { value: f.id }, f.id === 'all' && lang === 'fr' ? 'Tout' : tx(f.label))));
     this.filterBtn = h('button.dbtn', { onclick: () => { this.filterOpen = !this.filterOpen; this.renderFilter(); }, title: tx('Track filter') }, 'FILTER');
     this.filterPanel = h('div.filter-panel');
+    const sameGenre = (g) => (x) => genreKey(x) === genreKey(g);
+    this.genres = genrePane(app, {
+      isOn: (g) => this.filter.genre.enabled && this.filter.genre.tags.some(sameGenre(g)),
+      toggle: (g) => {
+        const f = this.filter.genre; const had = f.enabled && f.tags.some(sameGenre(g));
+        f.tags = had ? f.tags.filter((x) => !sameGenre(g)(x)) : [...(f.enabled ? f.tags : []), g]; f.enabled = f.tags.length > 0;
+        this.renderFilter(); this.refreshRows();
+      },
+    });
+    this.genresBtn = h('button.dbtn', { title: tx('All the genres beside the tracks, to drag and drop'), onclick: () => this.lib.setSetting('genrePane', !this.lib.settings.genrePane) }, tx('GENRES'));
     this.relatedEl = h('div.related-host');
     this.status = h('span.status');
     this.count = h('span.count');
@@ -183,10 +193,10 @@ export class Browser {
       h('div.list-pane', {},
         h('div.list-tools', {},
           h('div.searchbox', {}, icon('search', 'search-ico'), this.searchInput, this.fieldSelect),
-          this.filterBtn, this.count, h('span.spacer'), this.status, this.analyzeBtn, this.stemsBtn),
+          this.filterBtn, this.genresBtn, this.count, h('span.spacer'), this.status, this.analyzeBtn, this.stemsBtn),
         this.relatedEl,
         this.filterPanel,
-        this.scroller));
+        h('div.list-body', {}, this.scroller, this.genres.el)));
 
     this.scroller.addEventListener('scroll', () => this.renderBody({ keep: true }));
     this.scroller.addEventListener('keydown', (e) => this.onKey(e));
@@ -194,6 +204,7 @@ export class Browser {
     this.lib.addEventListener('change', (e) => this.onLibraryChange(e.detail));
 
     this.renderTree();
+    this.showGenres();
     this.renderFilter();
     this.refreshRows();
     this.updateAnalyze();
@@ -223,7 +234,14 @@ export class Browser {
 
   focusSearch() { this.searchInput.focus(); this.searchInput.select(); }
 
+  showGenres() {
+    const on = !!this.lib.settings.genrePane;
+    this.genresBtn.classList.toggle('on', on);
+    if (this.genres.el.hidden === on) this.genres.show(on); else this.genres.refresh();
+  }
+
   onLibraryChange({ kind, id }) {
+    if (['track', 'tracks', 'settings'].includes(kind)) this.showGenres();
     if (['track', 'tracks'].includes(kind)) this.updateAnalyze();
     if (['playlists', 'playlist', 'history', 'taglist', 'tracks'].includes(kind)) this.renderTree();
     if (kind === 'settings') { this.renderHead(); this.renderBody(); return; }
@@ -626,6 +644,7 @@ export class Browser {
 
   renderFilter() {
     this.filterBtn.classList.toggle('on', this.filterOpen || this.filterActive());
+    this.genres.refresh();
     if (!this.filterOpen) { this.filterPanel.replaceChildren(); this.filterPanel.hidden = true; return; }
     this.filterPanel.hidden = false;
     const f = this.filter;
@@ -637,7 +656,7 @@ export class Browser {
       return c;
     }));
     const allTags = [...new Set(this.lib.all().flatMap((t) => t.myTags ?? []))].sort();
-    const allGenres = countGenres(this.lib.all()).slice(0, 60).map((g) => g.name);
+    const allGenres = genresIn(this.lib).slice(0, 60).map((g) => g.name);
     const fromDeck = () => {
       const d = this.app.engine.masterDeck ?? this.app.engine.decks.find((x) => x.loaded);
       if (!d?.loaded) { toast(tx('No track loaded on a deck')); return; }
@@ -926,6 +945,12 @@ export class Browser {
       e.dataTransfer.setData('application/x-rb-tracks', JSON.stringify(ids));
       e.dataTransfer.setData('application/x-rb-positions', JSON.stringify({ source: this.source, positions: this.selectedRows().map((x) => x.pos) }));
       e.dataTransfer.effectAllowed = 'copyMove';
+    });
+    row.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes(GENRE_TYPE)) { e.preventDefault(); row.classList.add('drop-genre'); } });
+    row.addEventListener('dragleave', () => row.classList.remove('drop-genre'));
+    row.addEventListener('drop', (e) => {
+      row.classList.remove('drop-genre'); const genre = e.dataTransfer.getData(GENRE_TYPE); if (!genre) return;
+      e.preventDefault(); giveGenre(this.lib, this.selected.has(r.key) ? this.selectedRows().map((x) => x.track.id) : [t.id], genre);
     });
     if (this.lib.findNode(this.source)?.node.type === 'playlist') {
       row.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('application/x-rb-positions')) e.preventDefault(); });

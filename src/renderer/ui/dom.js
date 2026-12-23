@@ -105,6 +105,20 @@ export function closeMenu() { openMenu?.remove(); openMenu = null; }
 document.addEventListener('pointerdown', (e) => { if (openMenu && !openMenu.contains(e.target)) closeMenu(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
 
+/** Top of a menu of this height: down from `below`, else up from `above`, else where all of it shows. */
+function menuTop(below, above, height) {
+  if (below + height <= innerHeight - 4) return Math.max(4, below);
+  return above - height >= 4 && above <= innerHeight - 4 ? above - height : Math.max(4, innerHeight - height - 4);
+}
+
+/** Beside its line, on the side with room. Placed on the screen, so that a menu that scrolls does not cut it. */
+function placeSubmenu(li) {
+  const sub = li.querySelector(':scope > .menu'); const line = li.getBoundingClientRect(); const r = sub.getBoundingClientRect();
+  const right = line.right - 2;
+  sub.style.left = `${right + r.width <= innerWidth - 4 ? right : Math.max(4, line.left + 2 - r.width)}px`;
+  sub.style.top = `${menuTop(line.top - 6, line.bottom + 6, r.height)}px`;
+}
+
 /**
  * @param {number} x
  * @param {number} y
@@ -114,11 +128,16 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(
  */
 export function contextMenu(x, y, items) {
   closeMenu();
-  const build = (list) => h('ul.menu', {}, list.filter(Boolean).map((it) => {
+  const build = (list) => h('ul.menu', { onscroll: (e) => { const li = e.target.querySelector(':scope > li.open'); if (li) placeSubmenu(li); } }, list.filter(Boolean).map((it) => {
     if (it === '-') return h('li.sep');
     const li = h(`li${it.disabled ? '.disabled' : ''}${it.submenu ? '.has-sub' : ''}`, {},
       h('span.check', {}, it.checked ? '✓' : ''), it.img ? h('img.menu-ico.logo', { src: it.img, alt: '' }) : it.icon ? icon(it.icon, 'menu-ico') : it.dot ? h('i.menu-dot', { style: { background: it.dot } }) : null, h('span', {}, it.label));
     if (it.hint) li.title = it.hint; // one sentence, shown when the mouse stays on it
+    // a submenu stays open until the mouse goes to another line of its menu
+    li.addEventListener('mouseenter', () => {
+      for (const o of li.parentElement.querySelectorAll(':scope > li.open')) if (o !== li) o.classList.remove('open');
+      if (it.submenu && !it.disabled) { li.classList.add('open'); placeSubmenu(li); }
+    });
     if (it.submenu) li.append(build(it.submenu));
     else if (!it.disabled) li.addEventListener('click', () => { closeMenu(); it.action?.(); });
     if (it.drag) {
@@ -134,7 +153,7 @@ export function contextMenu(x, y, items) {
   document.body.append(openMenu);
   const r = openMenu.getBoundingClientRect();
   openMenu.style.left = `${Math.min(x, innerWidth - r.width - 4)}px`;
-  openMenu.style.top = `${Math.min(y, innerHeight - r.height - 4)}px`;
+  openMenu.style.top = `${menuTop(y, y, r.height)}px`;
 }
 
 /** Modal with custom body; resolves with the value passed to close(). */

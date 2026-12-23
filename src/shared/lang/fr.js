@@ -2246,4 +2246,12 @@ export const FR = {
   "Search info online": "Chercher les infos en ligne",
   "Find genre, album, year, label, cover… on Deezer, Spotify or Apple Music": "Trouver le genre, l’album, l’année, le label, la jaquette… sur Deezer, Spotify ou Apple Music",
   "Tracks that came without a cover (from your other DJ software, a USB drive, rips…) get one from Deezer, Apple Music, or Spotify when it is linked. You check each cover before it is saved.": "Les morceaux arrivés sans jaquette (de ton autre logiciel DJ, d’une clé USB, de rips…) en reçoivent une de Deezer, d’Apple Music, ou de Spotify s’il est relié. Tu vérifies chaque jaquette avant de l’enregistrer.",
+  "{0}: added to {1} track(s)": "{0} : ajouté à {1} morceau(x)",
+  "{0}: already there": "{0} : déjà présent",
+  "Drag it onto a track, or drop tracks here. Click: only its tracks": "Glisse-le sur un morceau, ou dépose des morceaux ici. Clic : seulement ses morceaux",
+  "No genre with this name.": "Aucun genre de ce nom.",
+  "No genre yet: add one with +.": "Pas encore de genre : ajoutes-en un avec +.",
+  "Find a genre…": "Chercher un genre…",
+  "All the genres beside the tracks, to drag and drop": "Tous les genres à côté des morceaux, à glisser-déposer",
+  "GENRES": "GENRES",
 };
