@@ -193,7 +193,7 @@ export class Browser {
       h('div.list-pane', {},
         h('div.list-tools', {},
           h('div.searchbox', {}, icon('search', 'search-ico'), this.searchInput, this.fieldSelect),
-          this.filterBtn, this.genresBtn, this.count, h('span.spacer'), this.status, this.analyzeBtn, this.stemsBtn),
+          this.filterBtn, this.count, h('span.spacer'), this.status, this.analyzeBtn, this.stemsBtn, this.genresBtn),
         this.relatedEl,
         this.filterPanel,
         h('div.list-body', {}, this.scroller, this.genres.el)));
@@ -490,6 +490,15 @@ export class Browser {
     const exists = builtIn || !!this.lib.findNode(s)?.node || this.lib.histories.some((x) => x.id === s);
     if (exists) this.select(s);
     else this.app.ui.delete('browser.source');
+  }
+
+  /** A track in the collection, chosen and on screen (any search or filter is taken off). */
+  showTrack(id) {
+    this.searchInput.value = ''; this.controller.clear(); this.query = { text: '', field: 'all' };
+    for (const f of Object.values(this.filter)) f.enabled = false;
+    this.renderFilter(); this.select('collection');
+    const i = this.rows.findIndex((r) => r.track.id === id); if (i < 0) return;
+    this.selected = new Set([this.rows[i].key]); this.anchor = i; this.scroller.scrollTop = Math.max(0, i * ROW_H - this.scroller.clientHeight / 2); this.renderBody();
   }
 
   select(source) {

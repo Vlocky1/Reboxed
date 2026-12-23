@@ -49,6 +49,14 @@ const api = {
     onWake: (fn) => ipcRenderer.on('guard:wake', () => fn()),
     onDisplayLost: (fn) => ipcRenderer.on('guard:display', () => fn()),
   },
+  requests: {
+    state: () => ipcRenderer.invoke('requests:state'),
+    start: () => ipcRenderer.invoke('requests:start'),
+    stop: () => ipcRenderer.invoke('requests:stop'),
+    set: (o) => ipcRenderer.invoke('requests:set', o),
+    send: (m) => ipcRenderer.invoke('requests:send', m),
+    onChange: (fn) => ipcRenderer.on('requests:change', (_e, s) => fn(s)),
+  },
   live: {
     enable: (on) => ipcRenderer.invoke('live:enable', !!on),
     frame: (f) => ipcRenderer.send('live:frame', f),

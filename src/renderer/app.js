@@ -49,6 +49,7 @@ import { createCues, mashupCues } from '../shared/autocues.js';
 import { normalizeKeyText, transposeKey } from '../shared/keys.js';
 import { RELEASE_FX } from './audio/deck.js';
 import { STEM_ENGINES, ENGINE_NAMES, pickEngine } from '../shared/stem-engines.js';
+import { RequestsTool } from './ui/requests.js';
 import { h, put, toast, fmtTime, contextMenu, closeMenu, modal, openWiki, promptText, confirmDialog } from './ui/dom.js';
 import { icon } from './ui/icons.js';
 import { exportRekordboxXml, importRekordboxXml } from '../shared/rekordbox-xml.js';
@@ -219,6 +220,9 @@ class App {
     this.updatePill = h('button.update-pill', { hidden: true, title: tx('A new version of Reboxed is available'), onclick: () => openUpdateDialog(this) });
     this.trialPill = h('button.trial-pill', { hidden: true, title: tx('Free trial: activate a licence in Preferences > About'), onclick: () => this.openSettings('about') });
     this.dlBtn.append(this.dlBadge);
+    this.requests = new RequestsTool(this);
+    this.requestsBtn = gtoggle('request', 'REQUESTS', tx('The public asks for tracks on the website, you get them here'), () => this.requests.open());
+    this.requestsBtn.append(this.requests.badge);
     // Lyrics in their own window (can go on a second screen), synced with the deck on air.
     this.lyrics = new LyricsLink(this);
     this.lyricsBtn = gtoggle('lyrics', 'LYRICS', tx('Lyrics of the track on air, synced, in a window you can move to another screen (F11: full screen)'), () => this.lyrics.openWindow());
@@ -281,7 +285,7 @@ class App {
         h('div.gbar-center', {},
           h('div.ggroup', { title: tx('Panels') }, this.fxBtn, this.mixerBtn, this.samplerBtn, this.padsBtn, this.plannerBtn, this.relightedBtn, this.remashedBtn),
           h('div.ggroup', { title: tx('Mixing helpers') }, this.mplBtn, this.automixBtn, this.automixStatus),
-          h('div.ggroup', { title: tx('Tools') }, this.dlBtn, this.lyricsBtn, this.recBtn, this.recTime)),
+          h('div.ggroup', { title: tx('Tools') }, this.dlBtn, this.requestsBtn, this.lyricsBtn, this.recBtn, this.recTime)),
         h('div.gbar-right', {}, this.trialPill, this.updatePill, this.stemStatus, this.perfMeter(), this.midiStatus, this.clock,
           h('button.lbtn.help-btn', { title: tx('Help: the wiki'), onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); contextMenu(r.left, r.bottom + 2, [{ label: tx('Wiki (online) ↗'), action: () => openWiki() }, { label: tx('Accounts to connect ↗'), action: () => openWiki('wiki-comptes') }, '-', { label: tx('Offline manual'), action: () => openManual() }]); } }, '?'),
           h('button.lbtn', { onclick: () => this.openSettings('appearance'), title: tx('Appearance: themes, colours, size') }, icon('palette')),
@@ -4550,6 +4554,26 @@ async function smoke(app) {
         lib.update(t.id, { genre: was.genre ?? '', artwork: was.artwork ?? '' });
       }
 
+      // The public's requests: start, a list by votes, what is owned already, the menu, stop.
+      {
+        const { requestsApi } = await import('./ui/requests.js'); const keep = { ...requestsApi }; const asked = []; const rq = app.requests; const own = lib.all().find((x) => x.title === 'Kick 128');
+        let st = { on: false, live: false, error: '', guests: 0, list: [], code: 'ABC234', password: 'XYZ789', name: '', link: 'https://reboxed.github.io/live.html#ABC234.XYZ789', page: 'reboxed.github.io/live.html' };
+        const req = (key, title, artist, votes, duration) => ({ key, title, artist, votes, duration, status: 'new', at: 1, cover: '', source: 'deezer', id: '1' });
+        Object.assign(requestsApi, { state: async () => st, set: async (o) => (st = { ...st, ...o }), start: async () => (st = { ...st, on: true, live: true, guests: 12, list: [req('a', 'Song A', 'Artist A', 1, 200), req('b', own.title, own.artist, 7, own.duration)] }), stop: async () => (st = { ...st, on: false, live: false }), send: (m) => asked.push(m) });
+        const done = rq.open(); await wait(300); const off = !!document.querySelector('.rq-start'); document.querySelector('.rq-go').click(); await wait(500); await window.rb.smokeShot('requests');
+        const rows = [...document.querySelectorAll('.rq-row')]; const votes = rows.map((r) => r.querySelector('.rq-votes').textContent).join(); const owned = rows[0].querySelector('button').textContent; const get = !!rows[1].querySelector('.dlc-get'); const qr = document.querySelector('.rq-qr').width;
+        rows[1].lastElementChild.click(); [...document.querySelectorAll('.menu.root > li')][0].click(); await wait(50);
+        rows[0].querySelector('button').click(); await wait(300); await done; const shown = b.selectedRows()[0]?.track.id === own.id;
+        rq.update({ ...st, list: [...st.list, req('c', 'Song C', 'C', 1, 200)] }); const badge = rq.badge.textContent; const lit = app.requestsBtn.classList.contains('on'); rq.update(await requestsApi.stop());
+        Object.assign(requestsApi, keep); rq.update({ ...st, list: [] });
+        step('requests: start, sorted by votes, owned ones shown, others to download, badge, stop', off && votes === '7,1' && get && qr === 328 && asked[0]?.t === 'status' && asked[0].status === 'played' && shown && badge === '1' && lit && !app.requestsBtn.classList.contains('on'), `off first ${off} · votes ${votes} · "${owned}" · download ${get} · QR ${qr} · sent ${JSON.stringify(asked)} · shown ${shown} · badge ${badge}`);
+      }
+      {
+        const art = [...document.querySelectorAll('.deck')].map((d) => [getComputedStyle(d).getPropertyValue('--deck').trim(), getComputedStyle(d.querySelector('.deck-art')).backgroundImage]).filter(([, i]) => i.includes('gradient'));
+        const names = [...document.querySelectorAll('.list-tools > *')].at(-1); const all = new Set(art.map(([, i]) => i));
+        step('a deck without a cover has its own colour; GENRES is at the far right', art.length >= 2 && all.size === new Set(art.map(([c]) => c)).size && names === b.genresBtn, `${art.map(([c, i]) => `${c}: ${i.slice(0, 60)}`).join(' | ')}`);
+      }
+
       // Search online (offline: canned answer like the merged Spotify + Deezer one): Genre ticked by
       // default, only ticked fields change.
       const { lookupApi } = await import('./ui/track-lookup.js');
@@ -5170,7 +5194,7 @@ async function smoke(app) {
         const col2 = (await open('manage')).map((li) => li.classList.contains('disabled'));
         document.querySelector('.menu.root')?.remove();
         lib.update(other.id, { analyzed: false });
-        const on = !app.browser.analyzeBtn.disabled && app.browser.analyzeBtn.nextElementSibling === app.browser.stemsBtn && app.browser.stemsBtn === app.browser.stemsBtn.parentElement.lastElementChild;
+        const on = !app.browser.analyzeBtn.disabled && app.browser.analyzeBtn.nextElementSibling === app.browser.stemsBtn && app.browser.genresBtn === app.browser.stemsBtn.nextElementSibling;
         lib.update(other.id, { analyzed: true });
         step('collection bar: Import/Export and Collection menus with logos and explanations, Analyze button',
           io.length === 7 && io.every((x) => x.hint && x.logo) && col.length === 5 && col.every((x) => x.hint) && !col[3].off && col2[3] === lib.all().every((t) => !t.missing) && on,
