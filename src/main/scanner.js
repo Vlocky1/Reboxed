@@ -99,9 +99,10 @@ export async function findFiles(dir, names) {
   return found;
 }
 
-/** Audio files under a folder with their sizes (linking the library to a USB drive). */
-export async function listAudio(dir) {
-  const files = await collect([dir]);
+/** Audio files under a folder with their sizes (linking the library to a USB drive, unused files). deep: with the subfolders. */
+export async function listAudio(dir, deep = true) {
+  const files = deep ? await collect([dir])
+    : (await readdir(dir, { withFileTypes: true })).filter((e) => e.isFile() && !e.name.startsWith('.') && AUDIO_EXTENSIONS.has(extname(e.name).toLowerCase())).map((e) => join(dir, e.name));
   return Promise.all(files.map(async (path) => {
     let size = 0;
     try { size = (await stat(path)).size; } catch { /* unreadable */ }

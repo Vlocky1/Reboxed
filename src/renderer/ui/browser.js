@@ -853,11 +853,11 @@ export class Browser {
   stemCell(cell, t) {
     const job = this.app.stemJobs?.get(t.id);
     const pct = job && job.total > 1 ? Math.round((job.done / job.total) * 100) : 0;
-    const key = job ? `job|${job.state}|${pct}` : `done|${t.stems ?? ''}`;
+    const key = job ? `job|${job.state}|${pct}` : `done|${t.stems ?? ''}|${t.noStems ? 'no' : ''}`;
     if (cell.dataset.stem === key) return;
     cell.dataset.stem = key;
     if (job) cell.replaceChildren(h('span.stem-badge.busy', { style: { '--p': `${pct}%` } }, job.state === 'running' ? `${pct}%` : '…'));
-    else cell.replaceChildren(...(t.stems ? [h(`span.stem-badge.${t.stems === 'hq' ? 'hq' : 'fast'}`, {}, t.stems === 'hq' ? 'HQ' : 'FAST')] : []));
+    else cell.replaceChildren(...(t.stems ? [h(`span.stem-badge.${t.stems === 'hq' ? 'hq' : 'fast'}`, {}, t.stems === 'hq' ? 'HQ' : 'FAST')] : t.noStems ? [h('span.stem-badge.none', { title: tx('Marked without stems') }, tx('NONE'))] : []));
   }
 
   /**
@@ -1165,7 +1165,9 @@ export class Browser {
       { label: tx('Analyze'), action: () => this.app.analyzeTracks(ids) },
       ...(ids.some((id) => lib.get(id)?.beatgrid) ? [{ label: tx('Analyze again (new beatgrid)'), hint: tx('Finds the tempo, bar 1.1 and the phrases again. Locked grids stay.'), action: () => this.app.analyzeAgain(ids.filter((id) => !lib.get(id)?.gridLocked)) }] : []),
       { label: tx('Create cues from phrases'), action: () => ids.forEach((id) => this.app.createCuesFor(id)) },
-      { label: tx('Separate stems'), action: () => ids.forEach((id) => this.app.separateStems(id, { urgent: false })) },
+      { label: tx('Separate stems'), disabled: ids.every((id) => lib.get(id)?.noStems), action: () => ids.forEach((id) => this.app.separateStems(id, { urgent: false })) },
+      { label: tx('No stems for this track'), checked: ids.every((id) => lib.get(id)?.noStems), action: () => this.app.setNoStems(ids, !ids.every((id) => lib.get(id)?.noStems)),
+        hint: tx('Reboxed never makes its stems: not with the whole list, on load or after a download.') },
       ids.length === 1 && lib.get(ids[0])?.mashupProject ? { label: tx('Edit the mashup in Remashed'), action: () => this.app.openRemashed(lib.get(ids[0]).mashupProject) } : null,
       { label: tx('Delete stems'), disabled: !ids.some((id) => lib.get(id)?.stems || this.app.stemJobs?.has(id)), action: () => this.app.deleteStems(ids),
         hint: tx('Deletes the stem files of these tracks. You can separate them again later.') },
@@ -1195,6 +1197,7 @@ export class Browser {
         ? { label: tx('Remove from collection'), action: () => this.removeSelected() }
         : { label: this.source === 'tag-list' ? tx('Remove from Tag List') : this.isHistory(this.source) ? tx('Remove from history') : tx('Remove from playlist'),
           disabled: !(this.source === 'tag-list' || this.isHistory(this.source) || lib.findNode(this.source)?.node.type === 'playlist'), action: () => this.removeSelected() },
+      { label: ids.length > 1 ? tx`Delete the ${ids.length} tracks and their files…` : tx('Delete the track and its file…'), action: () => this.app.deleteTracksAndFiles(ids), hint: tx('Also deletes the file from the disk or the USB drive.') },
     ]);
   }
 
@@ -1224,6 +1227,7 @@ export class Browser {
       CAMELOT.map((k) => h('option', { value: k, selected: t.key === k }, notation === 'musical' ? `${displayKey(k, 'musical')} (${k})` : `${k} (${displayKey(k, 'musical')})`)));
     const bpm = h('input.text', { type: 'number', step: '0.01', min: 0, value: t.bpm ? t.bpm.toFixed(2) : '' });
     const tags = h('input.text', { value: (t.myTags ?? []).join(', '), placeholder: tx('e.g. warm-up, vocal, peak') });
+    const noStems = h('input', { type: 'checkbox', checked: !!t.noStems });
     const cues = t.cues ?? [];
     const kb = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n ? `${Math.round(n / 1024)} kB` : '');
     const info = (label, value) => (value || value === 0 ? [h('label', {}, label), h('div.ti-ro', {}, String(value))] : []);
@@ -1256,6 +1260,7 @@ export class Browser {
             row(tx('Comments'), text('comments', { area: true })),
             row('BPM', bpm, t.beatgrid ? tx('Changing it re-spaces the beatgrid from its first beat') : ''),
             row(tx('Key'), key),
+            row('Stems', h('label.check', {}, noStems, tx('No stems for this track')), tx('Reboxed never makes its stems: not with the whole list, on load or after a download.')),
             row(tx('DJ play count'), text('playCount', { number: true })),
             row(tx('Date added'), (inputs.dateAdded = h('input.text', { type: 'datetime-local', value: dateTimeInput(t) })))),
           h('h4', {}, tx('File (read only)')),
@@ -1289,6 +1294,7 @@ export class Browser {
       if (t.beatgrid) patch.beatgrid = { ...t.beatgrid, bpm: newBpm, beats: undefined };
     }
     this.lib.update(id, patch);
+    if (noStems.checked !== !!t.noStems) this.app.setNoStems([id], noStems.checked);
     this.app.onTrackEdited?.(id);
   }
 

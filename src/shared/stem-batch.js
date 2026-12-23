@@ -6,8 +6,8 @@ const USUAL = 240; // seconds, for a track whose length is not known
 
 export const secondsOf = (t) => t.duration || USUAL;
 
-/** Is there something to do for a track? HQ stems are also good when FAST ones are asked. */
-export const needsStems = (t, quality) => !t.missing && secondsOf(t) <= LONGEST && (quality === 'hq' ? t.stems !== 'hq' : !t.stems);
+/** Is there something to do for a track? Not for one marked without stems. HQ stems are also good when FAST ones are asked. */
+export const needsStems = (t, quality) => !t.missing && !t.noStems && secondsOf(t) <= LONGEST && (quality === 'hq' ? t.stems !== 'hq' : !t.stems);
 
 /** Room taken by the four stems of so many seconds of music (bytes). */
 export const stemsBytes = (seconds, { format = 'mp3', kbps = 256 } = {}) => 4 * seconds * (format === 'wav' ? 176400 : kbps * 125);

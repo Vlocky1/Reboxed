@@ -1819,3 +1819,16 @@ label.check[hidden] { display: none; }
 .rq-row img, .rq-nocover { flex: none; width: 38px; height: 38px; border-radius: 5px; object-fit: cover; background: var(--bg-0); }
 .rq-name { flex: 1; min-width: 0; } .rq-name :is(b, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .rq-name small { color: var(--dim); }
 .rq-row .dbtn { display: inline-flex; align-items: center; gap: 5px; }
+.stem-badge.none { color: var(--dim); box-shadow: inset 0 0 0 1px var(--line-2); }
+.dialog:has(.unused) { width: min(860px, 94vw); max-width: none; }
+.unused { display: flex; flex-direction: column; gap: 10px; }
+.unused .frow { width: 100%; }
+.unused p { margin: 0; }
+.uf-where { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.uf-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.uf-count { color: var(--text-2); font-size: 12px; }
+.uf-list { height: 44vh; max-height: 44vh; }
+.uf-row { display: flex; align-items: center; gap: 10px; padding: 4px; border-radius: 6px; cursor: pointer; content-visibility: auto; contain-intrinsic-size: auto 42px; }
+.uf-row:hover { background: var(--panel-2); }
+.uf-delete { color: #ff7b72; }
+.uf-warn { color: #ffa91f; font-size: 12px; }

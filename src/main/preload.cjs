@@ -75,10 +75,11 @@ const api = {
   },
   perf: () => ipcRenderer.invoke('perf:sample'),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
-  listAudio: (dir) => ipcRenderer.invoke('fs:listAudio', dir),
+  listAudio: (dir, deep) => ipcRenderer.invoke('fs:listAudio', dir, deep),
   readTagsMany: (paths) => ipcRenderer.invoke('tags:readMany', paths),
   copyInto: (src, dir) => ipcRenderer.invoke('fs:copyInto', src, dir),
   trash: (paths) => ipcRenderer.invoke('fs:trash', paths),
+  deleteFiles: (paths, forever) => ipcRenderer.invoke('fs:deleteFiles', paths, forever),
   spotify: {
     status: () => ipcRenderer.invoke('spotify:status'),
     setCredentials: (clientId, secret) => ipcRenderer.invoke('spotify:setCredentials', clientId, secret),
