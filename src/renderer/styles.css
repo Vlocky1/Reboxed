@@ -478,7 +478,7 @@ img.wave-preview { width: 100%; height: 18px; display: block; opacity: .9; }
 
 /* ---------- menus, dialogs, toasts ---------- */
 .menu { list-style: none; margin: 0; padding: 4px 0; background: var(--panel-2); border: 1px solid #000; box-shadow: 0 0 0 1px var(--line), 0 10px 30px rgba(0,0,0,.6); border-radius: 4px; min-width: 200px; }
-.menu.root { position: fixed; z-index: 100; }
+.menu.root { position: fixed; z-index: 201; } /* over a window it was opened from */
 .menu li { padding: 4px 14px 4px 4px; position: relative; display: flex; align-items: center; white-space: nowrap; color: var(--text); }
 .menu li .check { width: 18px; text-align: center; color: var(--accent-2); }
 .menu li:hover { background: var(--accent); color: #fff; }
@@ -1818,3 +1818,4 @@ label.check[hidden] { display: none; }
 .rq-votes { flex: none; min-width: 26px; text-align: center; font-size: 15px; font-variant-numeric: tabular-nums; }
 .rq-row img, .rq-nocover { flex: none; width: 38px; height: 38px; border-radius: 5px; object-fit: cover; background: var(--bg-0); }
 .rq-name { flex: 1; min-width: 0; } .rq-name :is(b, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .rq-name small { color: var(--dim); }
+.rq-row .dbtn { display: inline-flex; align-items: center; gap: 5px; }
