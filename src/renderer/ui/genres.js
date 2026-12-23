@@ -46,12 +46,11 @@ export function genreField(lib, text) {
 /** "Genres" of the menu of the tracks: a tick puts the tag on all of them, or takes it off. */
 export function genreMenu(app, ids) {
   const lib = app.library; const all = allGenres(lib); const tracks = ids.map((id) => lib.get(id)).filter(Boolean);
-  const mine = all.filter((g) => tracks.some((t) => hasGenre(t, g.name))); const shown = [...mine, ...all.filter((g) => !mine.includes(g))];
   const put = (name, on) => ids.forEach((id) => { const t = lib.get(id); if (t) lib.update(id, { genre: on ? addGenres(t.genre, name) : removeGenre(t.genre, name) }); });
   return { label: tx('Genres'), submenu: [
     { label: tx('New genre…'), action: async () => { const n = await promptText(tx('New genre'), ''); if (n?.trim()) put(n, true); } },
-    { label: tx('Colours and names…'), action: () => openGenres(app) }, shown.length ? '-' : null,
-    ...shown.map((g) => { const on = tracks.every((t) => hasGenre(t, g.name)); return { label: g.name, dot: genreColor(g.name, colorsOf(lib)), checked: on, action: () => put(g.name, !on) }; }),
+    { label: tx('Colours and names…'), action: () => openGenres(app) }, all.length ? '-' : null,
+    ...all.map((g) => { const on = tracks.every((t) => hasGenre(t, g.name)); return { label: g.name, dot: genreColor(g.name, colorsOf(lib)), checked: on, action: () => put(g.name, !on) }; }),
   ] };
 }
 

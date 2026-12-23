@@ -29,6 +29,7 @@ import { Spotify, REDIRECT_URI, isCoverUrl } from './spotify.js';
 import { nextSpotifyKeys, readSpotifyKeys } from './spotify-keys.js';
 import { Deezer } from './deezer.js';
 import { ITunes } from './itunes.js';
+import { Requests } from './requests.js';
 import { Lyrics, localLyrics } from './lyrics.js';
 import { Whisper } from './whisper.js';
 import { MetadataLookup } from './metadata.js';
@@ -402,6 +403,13 @@ function registerIpc(win) {
     if (!res.ok) throw new Error(`artwork ${res.status}`);
     return saveArtwork(new Uint8Array(await res.arrayBuffer()));
   });
+  // track requests of the public (a self-test never opens a real room)
+  const requests = new Requests({ file: join(app.getPath('userData'), 'requests.json'), fetch: smoke ? async () => { throw new Error('test'); } : timedFetch, onChange: (s) => { if (win && !win.isDestroyed()) win.webContents.send('requests:change', s); } });
+  ipcMain.handle('requests:state', async () => { await requests.load(); return requests.state(); });
+  ipcMain.handle('requests:start', () => requests.start());
+  ipcMain.handle('requests:stop', () => requests.stop());
+  ipcMain.handle('requests:set', (_e, o) => requests.set({ name: o?.name, password: o?.password }));
+  ipcMain.handle('requests:send', (_e, m) => requests.command(m));
   /** Cover chosen by hand (the page sends a JPEG of at most 600 px). */
   ipcMain.handle('artwork:fromData', (_e, data) => {
     if (!(data instanceof Uint8Array) || !data.length || data.length > 8e6) throw new Error('unsupported picture');

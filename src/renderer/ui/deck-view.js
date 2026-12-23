@@ -405,13 +405,11 @@ export class DeckView {
     this.bpmSub.textContent = `${d.tempoPct >= 0 ? '+' : ''}${d.tempoPct.toFixed(2)}%`;
     this.bpmSub.title = d.originalBpm ? tx`Track BPM ${d.originalBpm.toFixed(2)}` : '';
     this.tempoEl.textContent = `${d.tempoPct >= 0 ? '+' : ''}${d.tempoPct.toFixed(1)}%`;
-    // Artwork (embedded cover), or a placeholder tinted from the title.
+    // Artwork (embedded cover), or a placeholder in the colour of the deck.
     const artKey = t ? `${t.id}|${t.artwork ?? ''}` : '';
     if (this.artKey !== artKey) {
       this.artKey = artKey;
       this.art.style.backgroundImage = t?.artwork ? `url("${mediaUrl(t.artwork)}")` : '';
-      const hue = t ? [...(t.title ?? '')].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7) : 0;
-      this.art.style.setProperty('--art-hue', hue);
       this.art.classList.toggle('empty', !t?.artwork);
       this.art.textContent = t && !t.artwork ? (t.title ?? '?').trim().charAt(0).toUpperCase() : '';
       // a new track: the cover pops and the title slides in (CSS, only with animations)

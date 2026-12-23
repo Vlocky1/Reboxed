@@ -20,8 +20,8 @@ test('a genre text is a list of tags; names with & or / inside stay whole', () =
 test('colours: one per name, or the one chosen', () => {
   assert.match(genreColor('Techno'), /^#[0-9a-f]{6}$/); assert.equal(genreColor('Techno'), genreColor(' techno ')); assert.notEqual(genreColor('Techno'), genreColor('House'));
   assert.equal(genreColor('Techno', { techno: '#ff0000' }), '#ff0000'); assert.equal(genreColor('Techno', { techno: 'url(x)' }), genreColor('Techno'));
-  assert.deepEqual(countGenres([{ genre: 'House, Techno' }, { genre: 'techno' }]), [{ name: 'Techno', n: 2 }, { name: 'House', n: 1 }]);
-  assert.deepEqual(countGenres([{ genre: 'techno' }], ['Techno', 'Dub']), [{ name: 'Techno', n: 1 }, { name: 'Dub', n: 0 }]);
+  assert.deepEqual(countGenres([{ genre: 'House, Techno' }, { genre: 'techno' }]), [{ name: 'House', n: 1 }, { name: 'Techno', n: 2 }]);
+  assert.deepEqual(countGenres([{ genre: 'techno' }], ['Techno', 'Dub']), [{ name: 'Dub', n: 0 }, { name: 'Techno', n: 1 }]);
 });
 
 test('lists, filter, related tracks and auto-tag work on each tag', () => {

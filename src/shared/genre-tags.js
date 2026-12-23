@@ -32,9 +32,9 @@ export function genreColor(g, chosen = {}) {
   return hex(x % 360, 0.65, 0.58);
 }
 
-/** Every genre of the tracks with how many have it, the most used first; `kept`: names no track has yet. */
+/** Every genre of the tracks with how many have it, by name; `kept`: names no track has yet. */
 export function countGenres(tracks, kept = []) {
   const m = new Map(kept.map((name) => [genreKey(name), { name, n: 0 }]));
   for (const t of tracks) for (const g of genresOf(t)) { const k = genreKey(g); const e = m.get(k); if (e) e.n++; else m.set(k, { name: g, n: 1 }); }
-  return [...m.values()].sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
+  return [...m.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
 }
