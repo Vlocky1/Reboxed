@@ -3613,6 +3613,22 @@ async function smoke(app) {
         app.deckViews[0].setPadMode('HOT CUE');
         step('beat jump pads start with 1/4 and 1/2', jumpLabels === '-1/4 +1/4 -1/2 +1/2 -1 +1 -2 +2', jumpLabels);
         d1.setBeatLoopSize(4);
+        // CUE held + PLAY: the preview goes on once CUE is let go; without PLAY it goes back to the cue.
+        d1.exitLoop(); d1.pause(); d1.cuePoint = 3; d1.seek(3); await wait(60);
+        d1.cueDown(); await wait(150); d1.cueUp(); await wait(60);
+        const back = !d1.playing && Math.abs(d1.position() - 3) < 0.02;
+        d1.cueDown(); await wait(150); press(0x90, 0x0b); d1.cueUp(); await wait(200);
+        const goesOn = d1.playing && d1.position() > 3.2;
+        press(0x90, 0x0b); const stops = !d1.playing;
+        step('CUE held + PLAY keeps playing', back && goesOn && stops, `back ${back} · goes on ${goesOn} at ${d1.position().toFixed(2)} s · PLAY pauses ${stops}`);
+        // Round controls are round; the list of effects a controller's button goes through.
+        const oval = [...document.querySelectorAll('.app .knob-dial, .app .transport')].filter((e) => e.offsetWidth && Math.abs(e.offsetWidth - e.offsetHeight) > 1).length;
+        const { showFxList } = await import('./ui/fx-list.js');
+        showFxList('BEAT FX', ['A', 'B', 'C'], 'A'); showFxList('BEAT FX', ['A', 'B', 'C'], 'B');
+        const fxl = document.querySelectorAll('.fx-list');
+        const at = fxl[0]?.querySelector('.on')?.textContent; const pos = fxl[0]?.querySelector('.fx-list-pos')?.textContent;
+        step('round controls; list of effects', !oval && fxl.length === 1 && at === 'B' && pos === '2 / 3', `${oval} not round · ${fxl.length} list, ${at} ${pos}`);
+        d1.play(); // as it was: the tempo check below needs a deck that plays
       }
       // Tempo slider with soft takeover: far away -> ignored, centre -> caught, then moves.
       d1.setTempoPct(0);
@@ -3982,7 +3998,7 @@ async function smoke(app) {
       document.querySelector('.settings-tabs button[data-tab="plugins"]').click();
       await wait(500);
       const cards = [...document.querySelectorAll('.plugin-card b')].map((b) => b.textContent);
-      const live = [...document.querySelectorAll('.plugin-tag.live')].length;
+      const live = [...document.querySelectorAll('.plugin-list:not(.mods-list) .plugin-tag.live')].length;
       await window.rb.smokeShot('plugins');
       // Scrolling a long tab (and focusing its last control) moves the pane only, never the category bar.
       document.querySelector('.settings-tabs button[data-tab="keyboard"]').click();

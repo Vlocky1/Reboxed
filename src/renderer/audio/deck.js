@@ -286,7 +286,11 @@ export class Deck extends EventTarget {
     this.emit('play');
   }
 
-  playPause() { if (this.playing) this.pause(); else this.play(); }
+  playPause() {
+    // PLAY while CUE is held: the preview becomes the playback, letting go of CUE no longer stops it (CDJ).
+    if (this.cueHeld && this.playing) { this.cueHeld = false; this.emit('play'); return; }
+    if (this.playing) this.pause(); else this.play();
+  }
 
   seek(t) {
     const pos = Math.max(-Deck.EDGE, Math.min(this.duration + Deck.EDGE, t));

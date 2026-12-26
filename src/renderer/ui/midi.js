@@ -3,6 +3,7 @@
 import { errText, tx } from '../../shared/i18n.js';
 import { h, toast } from './dom.js';
 import { BEAT_FX } from '../audio/fx.js';
+import { showFxList } from './fx-list.js';
 import { decodeMessage } from '../../shared/midi.js';
 import { parseRekordboxMapping } from '../../shared/controllers/rbcsv.js';
 import { PioneerController } from '../controller/pioneer.js';
@@ -47,10 +48,14 @@ export function buildTargets(app) {
   const fx = app.engine.fx;
   add('fx.on', tx('Beat FX On/Off'), 'button', pressOnly(() => fx.setOn(!fx.on)));
   add('fx.depth', 'Beat FX Level/Depth', 'abs', (m) => fx.setDepth(m.value01));
-  add('fx.next', tx('Beat FX Next Effect'), 'button', pressOnly(() => {
-    const i = BEAT_FX.findIndex((f) => f.id === fx.effectId);
-    fx.setEffect(BEAT_FX[(i + 1) % BEAT_FX.length].id);
-  }));
+  const turnFx = (dir) => {
+    const ids = BEAT_FX.map((f) => f.id);
+    const next = ids[(ids.indexOf(fx.effectId) + dir + ids.length) % ids.length];
+    fx.setEffect(next);
+    showFxList('BEAT FX', ids, next);
+  };
+  add('fx.next', tx('Beat FX Next Effect'), 'button', pressOnly(() => turnFx(1)));
+  add('fx.prev', tx('Beat FX Previous Effect'), 'button', pressOnly(() => turnFx(-1)));
   add('browse.scroll', tx('Browser Scroll (relative)'), 'rel', (m) => app.browser.moveSelection(m.delta));
   return t;
 }
@@ -96,8 +101,10 @@ export class MidiController {
       console.warn('MIDI unavailable', err);
       return;
     }
+    // The self-test brings its own controllers: one really plugged in is left alone.
+    const testing = new URLSearchParams(location.search).has('smoke');
     const bind = () => {
-      for (const input of this.access.inputs.values()) {
+      for (const input of testing ? [] : this.access.inputs.values()) {
         input.onmidimessage = (e) => this.onMessage(e.data, input);
         if (input.state === 'connected') this.attach(input);
       }
