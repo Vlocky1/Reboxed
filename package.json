@@ -1,7 +1,7 @@
 {
   "name": "reboxed",
   "productName": "Reboxed",
-  "version": "1.61.3",
+  "version": "1.61.4",
   "private": true,
   "type": "module",
   "description": "Light, smooth DJ software for Windows, with stems made on your computer.",
@@ -41,6 +41,7 @@
   },
   "build": {
     "appId": "com.reboxed.app",
+    "afterPack": "scripts/check-pack.cjs",
     "productName": "Reboxed",
     "copyright": "Copyright (c) 2026 Vlocky1 and the Reboxed contributors (MIT License)",
     "directories": {
