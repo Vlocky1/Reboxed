@@ -4,9 +4,11 @@
 import { ControllerCore } from '../../shared/controllers/core.js';
 import { BEAT_FX, stepFxBeats } from '../audio/fx.js';
 import { COLOR_FX } from '../ui/mixer-view.js';
+import { showFxList } from '../ui/fx-list.js';
 import { constantGridAt, shiftGrid, tapBpm } from '../../shared/beatgrid.js';
 import { mediaUrl } from '../analysis/analyzer.js';
 import { toast } from '../ui/dom.js';
+import { tx } from '../../shared/i18n.js';
 import { padValue } from '../../shared/pad-tables.js';
 import { modeKeysOf, keyNames } from '../../shared/controllers/mode-keys.js';
 
@@ -85,6 +87,7 @@ export class PioneerController {
     // FLX4, FLX6); the DDJ-FLX10 has separate MEMORY CUE CALL buttons.
     const label = (n) => profile.entries.find((e) => e.name === n)?.label;
     this.callResizesLoop = !!label('LoopHalf') && label('LoopHalf') === label('Parameter1Left_HotCue');
+    this.fxGoesBack = !!label('FX1-1SelectBack'); // SHIFT + BEAT FX SELECT
     this.warned = new Set();
     this.unknown = new Set(); // mapped functions the driver has no handling for
     this.device = profile.device;
@@ -394,8 +397,9 @@ export class PioneerController {
       case 'SamplerCue': if (press) app.sampler.setCue(!app.sampler.cue); break;
       case 'FX1-1Select': case 'FX1-1SelectBack': if (press) {
         const ids = BEAT_FX.map((x) => x.id);
-        fx.setEffect(ids[(ids.indexOf(fx.effectId) + (name.endsWith('Back') ? ids.length - 1 : 1)) % ids.length]);
-        toast(`Beat FX: ${fx.effectId}`, 1200);
+        const next = ids[(ids.indexOf(fx.effectId) + (name.endsWith('Back') ? ids.length - 1 : 1)) % ids.length];
+        fx.setEffect(next);
+        showFxList('BEAT FX', ids, next, this.fxGoesBack ? tx('Button: next · SHIFT + button: previous') : '');
       } break;
 
       // ---- transport
@@ -699,16 +703,18 @@ export class PioneerController {
   cycleCfx(dir = 1) {
     const types = COLOR_FX.filter((t) => t !== 'FILTER');
     const next = types[(types.indexOf(this.cfxType) + dir + types.length) % types.length];
-    if ((this.engine.colorFx ?? 'FILTER') !== 'FILTER') this.setCfx(next);
-    else { this.app.library.setSetting('colorFx', next); toast(`Color FX type: ${next} (CFX ON to use it)`, 1500); }
+    const on = (this.engine.colorFx ?? 'FILTER') !== 'FILTER';
+    if (on) this.setCfx(next, true);
+    else this.app.library.setSetting('colorFx', next);
+    showFxList('COLOR FX', types, next, on ? '' : tx('CFX is off: press CFX to use it'));
   }
 
-  setCfx(type) {
+  setCfx(type, quiet = false) {
     this.engine.setColorFx(type);
     if (type !== 'FILTER') this.app.library.setSetting('colorFx', type);
     const sel = document.querySelector('.cfx-select');
     if (sel) sel.value = type;
-    toast(`Color FX: ${type}`, 1500);
+    if (!quiet) toast(`Color FX: ${type}`, 1500);
   }
 
   faderStart(side, play) {

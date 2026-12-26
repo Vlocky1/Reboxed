@@ -115,6 +115,16 @@ test('DDJ-FLX4 BEAT FX CH SELECT lever: 1 → deck 1, 2 → deck 2, 1&2 → mast
   assert.equal(targets().at(-1), 'ch2');
 });
 
+test('DDJ-FLX4 BEAT FX SELECT: down the list, SHIFT = back up, round at both ends', () => {
+  const r = rig('pioneer-ddj-flx4');
+  const last = () => r.calls('fx.setEffect').at(-1).args[0];
+  const press = (d1) => { r.ctrl.receive([0x94, d1, 0x7f]); r.ctrl.receive([0x94, d1, 0]); };
+  press(99); assert.equal(last(), 'PING PONG');            // after ECHO
+  press(100); assert.equal(last(), 'DELAY');               // before ECHO
+  r.engine.fx.effectId = 'DELAY'; press(100); assert.equal(last(), 'MOBIUS TRI');
+  r.engine.fx.effectId = 'MOBIUS TRI'; press(99); assert.equal(last(), 'DELAY');
+});
+
 test('DDJ-FLX4 "stems" mod: PAD FX → STEMS pads (parts / FX parts), SHIFT+CUE → EQ knobs control the parts, LEDs follow', () => {
   const r = rig('pioneer-ddj-flx4');
   const plugin = JSON.parse(readFileSync(`${PLUGINS}pioneer-ddj-flx4/plugin.json`, 'utf8'));
