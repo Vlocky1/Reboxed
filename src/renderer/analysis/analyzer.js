@@ -1,6 +1,7 @@
 // Track analysis: decode, resample/band-split with OfflineAudioContext (native, fast), then
 // BPM / beatgrid / key / waveform / loudness in a worker.
 import { base64ToU8 } from '../../shared/dsp/waveform.js';
+import { pieces, highCut } from '../../shared/dsp/quality.js';
 import { measureLevel } from '../audio/level.js';
 
 const MONO_RATE = 11025;
@@ -82,18 +83,18 @@ export class Analyzer {
       merger.connect(ctx.destination);
     });
     // Copied once here, then handed over: AudioBuffer channel storage is not reliably detachable.
-    return { mono: mono.getChannelData(0).slice(), bands: [0, 1, 2].map((c) => bands.getChannelData(c).slice()) };
+    return { mono: mono.getChannelData(0).slice(), bands: [0, 1, 2].map((c) => bands.getChannelData(c).slice()), highs: pieces(buffer.getChannelData(0), buffer.sampleRate) };
   }
 
   /** Run the analysis on signals(); the arrays go to the worker and are no longer usable here. */
-  analyzeSignals({ mono, bands }, { bpmRange = null, mode = 'normal', fixedGrid = null, phrasesOnly = false } = {}) {
+  analyzeSignals({ mono, bands, highs = null }, { bpmRange = null, mode = 'normal', fixedGrid = null, phrasesOnly = false } = {}) {
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       this.worker.postMessage({
         id, mono, monoRate: MONO_RATE, bands, bandRate: BAND_RATE,
-        bpmRange: bpmRange ? { min: bpmRange[0], max: bpmRange[1] } : null, mode, fixedGrid, phrasesOnly,
-      }, [mono.buffer, ...bands.map((b) => b.buffer)]);
+        bpmRange: bpmRange ? { min: bpmRange[0], max: bpmRange[1] } : null, mode, fixedGrid, phrasesOnly, highs,
+      }, [mono.buffer, ...bands.map((b) => b.buffer), ...(highs ? [highs.data.buffer] : [])]);
     });
   }
 
@@ -116,6 +117,14 @@ export class Analyzer {
     const signals = await this.signals(buffer);
     buffer = null;
     return { ...await this.analyzeSignals(signals, opts), ...level, duration };
+  }
+
+  /** Only where the highs of a file stop (real quality), for a track analysed before 1.61.5. */
+  async qualityOf(path) {
+    const res = await fetch(mediaUrl(path));
+    if (!res.ok) throw new Error(`Cannot read ${path} (${res.status})`);
+    const buffer = await new OfflineAudioContext(2, 1, ANALYSIS_RATE).decodeAudioData(await res.arrayBuffer());
+    return highCut(pieces(buffer.getChannelData(0), buffer.sampleRate));
   }
 }
 

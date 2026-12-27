@@ -1,4 +1,10 @@
 /* The lyrics window (lyrics.html): big, readable from a distance, dark like the app. */
+/* The interface font: Unbounded (SIL Open Font License, assets/fonts/Unbounded-OFL.txt). It is a third
+   wider than usual interface fonts: drawn at 82 % so the same texts keep fitting. */
+@font-face {
+  font-family: Unbounded; src: url("assets/fonts/Unbounded.ttf") format("truetype"); font-weight: 200 900; font-display: block;
+  size-adjust: 82%; ascent-override: 100%; descent-override: 26%; line-gap-override: 0%;
+}
 :root {
   --bg: #0b0c0f; --panel: #17181c; --panel-2: #212228; --line: #2c2d34;
   --text: #f1f2f5; --text-2: #b4b6bd; --dim: #6f727b; --accent: #1473eb; --accent-2: #3d8dff; --ok: #3ddc84; --warn: #ffb020;
@@ -6,7 +12,7 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.35 "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.35 Unbounded, "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; }
 .ly-boot { display: grid; place-items: center; height: 100%; color: var(--dim); letter-spacing: .3em; }
 button { font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-radius: 5px; padding: 4px 9px; cursor: pointer; }
 button:hover { border-color: #44464f; }

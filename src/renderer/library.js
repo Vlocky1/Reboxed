@@ -28,7 +28,8 @@ export const DEFAULT_SETTINGS = {
   soundBuffer: 'short',        // 'short' | 'medium' | 'long': see shared/recovery.js
   masterCopyDevice: '',        // the master also on this device ('default' = the computer's own output), e.g. with a controller
   theme: 'dark', themeAccent: null, uiScale: 1, topbarLabels: 'full',
-  columns: ['color', 'artwork', 'title', 'artist', 'album', 'genre', 'bpm', 'key', 'preview', 'duration', 'stems', 'rating', 'dateAdded'],
+  columns: ['color', 'artwork', 'title', 'artist', 'album', 'genre', 'bpm', 'key', 'preview', 'duration', 'stems', 'rating', 'bitrate', 'dateAdded'],
+  bitrateColumn: true,         // the Bitrate column was added once (1.61.5); hiding it afterwards sticks
   previewColumn: true,         // the Preview column was added once (1.18); hiding it afterwards sticks
   deckCount: 2,                // 2 | 4
   syncMode: 'beat',            // 'beat' (tempo + phase) | 'bpm' (tempo only)
@@ -92,6 +93,13 @@ export class Library extends EventTarget {
       const at = cols.indexOf('duration');
       cols.splice(at < 0 ? cols.length : at, 0, 'preview');
       this.settings = { ...this.settings, columns: cols, previewColumn: true };
+    }
+    // Libraries from before 1.61.5 get the Bitrate column (real quality) once, before Date Added.
+    if (!data.settings?.bitrateColumn && data.settings?.columns && !this.settings.columns.includes('bitrate')) {
+      const cols = [...this.settings.columns];
+      const at = cols.indexOf('dateAdded');
+      cols.splice(at < 0 ? cols.length : at, 0, 'bitrate');
+      this.settings = { ...this.settings, columns: cols, bitrateColumn: true };
     }
     this.byPath = new Map([...this.tracks.values()].map((t) => [pathKey(t.path), t.id]));
     this.saveTimer = null;
