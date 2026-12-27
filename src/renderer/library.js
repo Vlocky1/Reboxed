@@ -1,6 +1,7 @@
 // Library model: collection, playlist tree (folders/playlists), histories, settings.
 // Persisted through the main process (library.json); tracks are replaced immutably on update
 // so per-track caches (search index) can key on object identity.
+import { isFake320 } from '../shared/quality.js';
 import { normalizeKeyText } from '../shared/keys.js';
 import { evaluateSmartList } from '../shared/smartlist.js';
 import { DEFAULT_RELATED } from '../shared/related.js';
@@ -155,11 +156,18 @@ export class Library extends EventTarget {
   all() { return [...this.tracks.values()]; }
   idForPath(path) { return this.byPath.get(pathKey(path)); }
 
+  /** The track whose file was replaced by a better one (ui/fake320.js), from its old file. */
+  replacedFrom(path) {
+    const k = pathKey(path);
+    for (const t of this.tracks.values()) if (t.replacedPath && pathKey(t.replacedPath) === k) return t.id;
+    return undefined;
+  }
+
   /** Add tag-scan results; existing paths are kept. Returns the ids of new tracks. */
   addScanned(results) {
-    const added = [];
+    const added = []; const old = new Set(this.all().filter((t) => t.replacedPath).map((t) => pathKey(t.replacedPath)));
     for (const r of results) {
-      if (this.byPath.has(pathKey(r.path))) continue;
+      if (this.byPath.has(pathKey(r.path)) || old.has(pathKey(r.path))) continue;
       const t = {
         id: newId(), dateAdded: today(), addedAt: Date.now(), rating: 0, color: '', myTags: [], cues: [], playCount: 0, analyzed: false,
         ...r, key: normalizeKeyText(r.key),
@@ -286,9 +294,11 @@ export class Library extends EventTarget {
       const lost = missing?.has(pathKey(x.path)) && path === x.path;
       if (lost) report.missing++;
       const id = this.idForPath(path) ?? (path !== x.path ? this.idForPath(x.path) : undefined);
+      if (!id && (this.replacedFrom(path) ?? this.replacedFrom(x.path))) { report.updated++; continue; } // it has a better file here: nothing of the old one comes back
       const old = id ? this.tracks.get(id) : null;
       const lead = leads?.get(pathKey(path)) ?? old?.rbLead;
       const patch = { ...trackPatch(old, lead ? { ...x, ...fromTheirClock(x, lead) } : x, opts), path, missing: missing ? !!lost : !!old?.missing };
+      if (old?.bitrateRead) delete patch.bitrate; // read in the file itself
       // nothing taken from the import: the grid and the cues there keep the clock they had
       const took = !!patch.beatgrid || (!!patch.cues?.length && opts.cues !== 'keep' && !!x.cues?.length);
       if (took ? lead !== undefined : old && !onTheirClock(old)) patch.rbLead = lead ?? 0;
@@ -310,7 +320,7 @@ export class Library extends EventTarget {
       if (n.type === 'folder') { report.folders++; return { id: newId(), type: 'folder', name: n.name, children: n.children.map(convert), open: false, src: 'rekordbox' }; }
       report.playlists++;
       return { id: newId(), type: 'playlist', name: n.name, src: 'rekordbox',
-        trackIds: n.paths.map((p) => this.idForPath(remapPath(p, where)) ?? this.idForPath(p)).filter(Boolean) };
+        trackIds: n.paths.map((p) => this.idForPath(remapPath(p, where)) ?? this.idForPath(p) ?? this.replacedFrom(remapPath(p, where)) ?? this.replacedFrom(p)).filter(Boolean) };
     };
     const nodes = lists.map(convert);
     if (placement === 'root') {
@@ -577,6 +587,7 @@ export class Library extends EventTarget {
   rowsFor(source) {
     if (source === 'collection') return this.all().map((t) => ({ track: t, pos: -1 }));
     if (source === 'stems') return this.all().filter((t) => t.stems).map((t) => ({ track: t, pos: -1 }));
+    if (source === 'fake320') return this.all().filter(isFake320).map((t) => ({ track: t, pos: -1 }));
     if (source === 'tag-list') return this.tagList.map((id, pos) => ({ track: this.tracks.get(id), pos })).filter((r) => r.track);
     const node = this.findNode(source)?.node;
     if (node?.type === 'smart') return evaluateSmartList(node.rules, this.all()).map((t) => ({ track: t, pos: -1 }));

@@ -14,7 +14,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { LibraryStore } from './library-store.js';
 import { deleteFiles } from './delete-files.js';
-import { scanPaths, readTags, findFiles, listAudio, AUDIO_EXTENSIONS } from './scanner.js';
+import { scanPaths, readTags, readBitrates, findFiles, listAudio, AUDIO_EXTENSIONS } from './scanner.js';
 import { StemService } from './stems.js';
 import { Storage, migrateLegacyAppDir, hasLibrary, copyDatabase, moveStemsRoot } from './storage.js';
 import { Downloader } from './downloader.js';
@@ -645,6 +645,7 @@ function registerIpc(win) {
 
   ipcMain.handle('scan:paths', (e, paths) => scanPaths(paths, (done, total) => e.sender.send('scan:progress', done, total), { saveArtwork }));
   ipcMain.handle('tags:read', (_e, path) => readTags(path, { saveArtwork }));
+  ipcMain.handle('tags:bitrates', (_e, paths) => readBitrates(paths.map(String)));
   ipcMain.handle('fs:readText', (_e, path) => readFile(path, 'utf8'));
   ipcMain.handle('fs:exists', (_e, path) => access(path).then(() => true, () => false));
   // rekordbox import: check thousands of files at once, find moved ones by file name.

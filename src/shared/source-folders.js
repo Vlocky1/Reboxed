@@ -10,6 +10,15 @@ export function sourceOf(src) {
   return p && SOURCE_FOLDERS[p] ? p : null;
 }
 
+/** Lists Reboxed fills by itself, shown above the playlists: track requests, mashups and sets of Remashed, recordings. */
+const OWN = ['requests', 'mashups', 'remashed', 'recordings'];
+const ownRank = (n) => OWN.indexOf(n.src ?? (n.type === 'playlist' && n.name === 'Recordings' ? 'recordings' : ''));
+
+/** The top level in two: {own: Reboxed's lists in their order, rest: the user's playlists}. */
+export function splitOwn(nodes) {
+  return { own: nodes.filter((n) => ownRank(n) >= 0).sort((a, b) => ownRank(a) - ownRank(b)), rest: nodes.filter((n) => ownRank(n) < 0) };
+}
+
 /** Every node of the tree, folders included. */
 export function walkNodes(nodes) {
   return (nodes ?? []).flatMap((n) => [n, ...(n.type === 'folder' ? walkNodes(n.children) : [])]);

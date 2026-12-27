@@ -62,6 +62,18 @@ export async function readTags(path, { saveArtwork } = {}) {
   }
 }
 
+/** Bitrates (kbps) as the files say, 0 for one that cannot be read. */
+export async function readBitrates(paths) {
+  const out = new Array(paths.length).fill(0); let next = 0;
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    while (next < paths.length) {
+      const i = next++;
+      try { out[i] = Math.round(((await parseFile(paths[i], { duration: false, skipCovers: true })).format.bitrate ?? 0) / 1000); } catch { /* away or unreadable */ }
+    }
+  }));
+  return out;
+}
+
 /** Scan paths and read tags, reporting progress. */
 export async function scanPaths(paths, onProgress, opts) {
   const files = await collect(paths);
