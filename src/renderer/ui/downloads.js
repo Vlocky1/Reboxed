@@ -198,7 +198,7 @@ export class DownloadCenter {
       const key = item.id;
       if (this.jobs.has(key) && ACTIVE.has(this.jobs.get(key).state)) continue;
       this.jobs.set(key, { item, state: 'queued', pct: 0 });
-      window.rb.dl.download({ key, url: item.url }, { folder, format: this.cfg.format })
+      window.rb.dl.download({ key, url: item.url, ...(item.want ? { want: item.want, others: item.others } : {}) }, { folder, format: this.cfg.format })
         .then((file) => this.finished(item, file), () => { /* state already reported through progress */ })
         .catch((err) => this.notAdded(item, err.message));
     }
@@ -274,6 +274,9 @@ export class DownloadCenter {
     }
     // From a Spotify playlist: Spotify's clean title and artist rather than the video's.
     if (id && item.meta) lib.update(id, item.meta);
+    // the stream it came from: an MP3 320 made from it is worth no more
+    const src = this.jobs.get(item.id)?.source;
+    if (id && src?.kbps) lib.update(id, { srcKbps: src.kbps, srcCodec: src.codec });
     // from Spotify / Deezer: the album cover rather than the video's thumbnail
     if (id && item.cover) window.rb.artworkFromUrl(item.cover).then((a) => { if (a && lib.get(id)) lib.update(id, { artwork: a }); }).catch(() => { /* keep the embedded cover */ });
     if (id && this.cfg.playlist) {
@@ -778,6 +781,7 @@ export class DownloadCenter {
       const best = await findOnYoutube(t, search);
       t.match = best?.item ?? null;
       t.longer = !!best?.longer;
+      t.others = (best?.others ?? []).map((x) => x.url);
       t.status = best ? 'found' : 'none';
       if (best && download) this.enqueueSpotify(t, addToPlaylist, list);
     } catch (err) { t.status = 'error'; t.error = err.message; }
@@ -786,7 +790,7 @@ export class DownloadCenter {
 
   enqueueSpotify(t, addToPlaylist = true, list = this.sp) {
     if (!t.match || this.isDone(t.match.id)) return;
-    this.enqueue([{ ...t.match, meta: { title: t.title, artist: t.artist }, cover: t.coverLarge || t.cover || '', addTo: addToPlaylist && list?.name && (!list.search || list.followed) ? { name: list.name, src: list.src } : null, fromSrc: list?.src ?? null }]);
+    this.enqueue([{ ...t.match, meta: { title: t.title, artist: t.artist }, want: { title: t.title, artist: t.artist }, others: t.others ?? [], cover: t.coverLarge || t.cover || '', addTo: addToPlaylist && list?.name && (!list.search || list.followed) ? { name: list.name, src: list.src } : null, fromSrc: list?.src ?? null }]);
   }
 
   /** A Spotify / Deezer list read from a link: its name, progress, download all, the tracks. */

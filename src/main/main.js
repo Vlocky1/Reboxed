@@ -95,7 +95,7 @@ protocol.registerSchemesAsPrivileged([
 
 const MIME = {
   '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm', '.ttf': 'font/ttf',
 };
 
 /** app://rb/<path under src/> -> static file, confined to src/. */

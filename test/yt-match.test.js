@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { matchScore, bestYoutubeMatch, youtubeQuery, findOnYoutube } from '../src/shared/yt-match.js';
+import { matchScore, bestYoutubeMatch, youtubeQuery, findOnYoutube, uploadKind } from '../src/shared/yt-match.js';
+import { saysLive, isUnwantedLive } from '../src/shared/live-title.js';
 import { spotifyLink, embedTracks, embedTrack } from '../src/main/spotify.js';
 import { deezerLink, deezerTrack, isDeezerShortLink, Deezer } from '../src/main/deezer.js';
 
@@ -50,7 +51,7 @@ const track = { title: 'expectations (feat. Chappell Roan)', artist: 'Olivia Rod
 
 test('query: first artist, title without the featured artist, "audio"', () => {
   assert.equal(youtubeQuery(track), 'Olivia Rodrigo expectations audio');
-  assert.equal(youtubeQuery({ title: 'Shadows', artist: 'AKKI (DE)' }, { audio: false }), 'AKKI Shadows');
+  assert.equal(youtubeQuery({ title: 'Shadows', artist: 'AKKI (DE)' }, { words: '' }), 'AKKI Shadows');
 });
 
 test('the studio track wins; other versions and other lengths are left out', () => {
@@ -77,5 +78,58 @@ test('club music: when only the Extended Mix is on YouTube, it is taken (second 
   const best = await findOnYoutube(t, search);
   assert.equal(best.item.id, 'ext');
   assert.equal(best.longer, true);
-  assert.deepEqual(asked, ['Kevin de Vries Obsidian audio', 'Kevin de Vries Obsidian']);
+  assert.deepEqual(asked, ['Kevin de Vries Obsidian audio', 'Kevin de Vries Obsidian lyrics', 'Kevin de Vries Obsidian']);
+});
+
+test('a title says it is live, or only has the word in its name', () => {
+  for (const x of ['Song (Live)', 'Song - Live at Wembley', 'Song - 2012 Live Version', 'Song [MTV Unplugged]', 'Chanson (en concert)', 'Song - Live', 'Canción (En Vivo)']) assert.ok(saysLive(x), x);
+  for (const x of ['Live Forever', 'Long Live', 'Live Your Life (feat. Rihanna)', 'Alive', 'Live and Let Die - Remastered 2018', 'The Way I Live']) assert.ok(!saysLive(x), x);
+});
+
+test('a live version is never taken unless the title says so', () => {
+  const t = { title: 'Yellow', artist: 'Coldplay', duration: 266 };
+  const live = [
+    { id: 'a', title: 'Coldplay - Yellow (Live in Madrid 2011) (Official Audio)', channel: 'Coldplay', duration: 266 },
+    { id: 'b', title: 'Yellow (Live)', channel: 'Coldplay - Topic', duration: 266 },
+    { id: 'c', title: 'Coldplay Yellow live audio', channel: 'fan', duration: 266 },
+    { id: 'd', title: 'Coldplay - Yellow (En Vivo) letra', channel: 'fan', duration: 266 },
+    { id: 'e', title: 'Coldplay - Yellow lyrics', channel: 'KEXP', duration: 266 }];
+  for (const r of live) assert.equal(matchScore(t, r), -1, r.title);
+  assert.equal(bestYoutubeMatch(t, live, { extended: true }), null);
+  // the word belongs to the name
+  const oasis = { title: 'Live Forever', artist: 'Oasis', duration: 276 };
+  assert.equal(bestYoutubeMatch(oasis, [
+    { id: 'k', title: 'Oasis - Live Forever (Live at Knebworth) [Audio]', channel: 'Oasis', duration: 276 },
+    { id: 's', title: 'Oasis - Live Forever (Lyrics)', channel: 'x', duration: 276 }]).item.id, 's');
+  assert.equal(isUnwantedLive({ title: 'Lightning Crashes', artist: 'Live' }, { title: 'Live - Lightning Crashes (Audio)' }), false, 'a band called Live');
+  assert.equal(isUnwantedLive({ title: 'Lightning Crashes', artist: 'Live' }, { title: 'Live - Lightning Crashes (Live at Pinkpop)' }), true);
+  // asked for by its title: the live one
+  const wanted = { title: 'Yellow - Live in Madrid', artist: 'Coldplay', duration: 266 };
+  assert.equal(bestYoutubeMatch(wanted, [{ id: 'st', title: 'Yellow', channel: 'Coldplay - Topic', duration: 266 }, live[0]]).item.id, 'a');
+});
+
+test('the page read before the download: the album or the text says it is live', () => {
+  const t = { title: 'Yellow', artist: 'Coldplay' };
+  const page = (o) => isUnwantedLive(t, { title: 'Yellow', channel: 'Coldplay - Topic', ...o });
+  assert.ok(page({ album: 'Live 2012' })); assert.ok(page({ album: 'Live in Buenos Aires' })); assert.ok(page({ album: 'Love in Tokyo (Live)' }));
+  assert.ok(page({ description: 'Coldplay, recorded live at the BBC' }));
+  assert.ok(!page({ album: 'Parachutes', description: 'See Coldplay live on tour this summer' }));
+  assert.ok(!page({ album: 'Live Through This' }), 'a studio album');
+});
+
+test('official audio, lyrics and visualizer, never a music video', async () => {
+  const t = { title: 'Yellow', artist: 'Coldplay', duration: 266 };
+  const r = (title, channel = 'Coldplay') => ({ id: title + channel, title, channel, duration: 266 });
+  for (const x of ['Coldplay - Yellow (Official Video)', 'Coldplay - Yellow (Clip officiel)', 'Coldplay - Yellow [MV]', 'Coldplay - Yellow (Video Oficial)', 'Coldplay - Yellow (Official Music Video) 4K']) {
+    assert.equal(uploadKind(t, r(x)), 'clip', x); assert.equal(matchScore(t, r(x)), -1, x);
+  }
+  assert.equal(uploadKind(t, r('Coldplay - Yellow', 'ColdplayVEVO')), 'clip');
+  for (const x of ['Coldplay - Yellow (Official Audio)', 'Coldplay - Yellow (Official Lyric Video)', 'Coldplay - Yellow (Visualizer)', 'Coldplay - Yellow (Paroles)']) assert.equal(uploadKind(t, r(x)), 'audio', x);
+  assert.equal(uploadKind({ title: 'Video Games' }, r('Lana Del Rey - Video Games')), 'plain', 'a word of its own title');
+  // an upload that says nothing waits for the lyrics search
+  const asked = [];
+  const best = await findOnYoutube(t, async (q) => { asked.push(q); return / lyrics$/.test(q) ? [r('Coldplay - Yellow (Lyrics)', 'Vibes')] : [r('Coldplay - Yellow'), r('Coldplay - Yellow (Official Video)')]; });
+  assert.equal(best.item.title, 'Coldplay - Yellow (Lyrics)');
+  assert.deepEqual(best.others.map((x) => x.title), ['Coldplay - Yellow']);
+  assert.equal(asked.length, 2);
 });

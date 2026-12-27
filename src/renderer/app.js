@@ -6,6 +6,7 @@ import { UiMemory } from './ui-memory.js';
 import { AudioEngine } from './audio/engine.js';
 import { Analyzer, mediaUrl, waveformArrays } from './analysis/analyzer.js';
 import { wavePreview } from '../shared/dsp/waveform.js';
+import { realQuality } from '../shared/quality.js';
 import { lowMemoryWanted, interleave16Steps, takeOffsetOut16 } from '../shared/pcm.js';
 import { STEMS_VERSION, stemsFault } from '../shared/stem-check.js';
 import { clockPatch, exportLead, onTheirClock, toTheirClock } from '../shared/mp3-lead.js';
@@ -993,7 +994,7 @@ class App {
     await window.rb.putAnalysis(trackId, result);
     if (t) {
       const wf = waveformArrays(result);
-      const patch = { analyzed: true, key: ((t.source === 'rekordbox' || t.mashup) && t.key) || result.key || t.key, duration: duration || t.duration, features: result.features,
+      const patch = { analyzed: true, key: ((t.source === 'rekordbox' || t.mashup) && t.key) || result.key || t.key, duration: duration || t.duration, features: result.features, ...(result.quality !== undefined ? { quality: result.quality } : {}),
         ...(wf ? { wavePreview: wavePreview(wf) } : {}) };
       if (result.beatgrid && !t.gridLocked && (again || !t.beatgrid)) { patch.beatgrid = result.beatgrid; patch.bpm = result.beatgrid.bpm; patch.gridEngine = GRID_ENGINE; }
       // Intelligent cue creation (Preferences > Analysis), never overwriting the DJ's cues.
@@ -1033,6 +1034,46 @@ class App {
       this.previewRunning = false;
     })();
   }
+
+  /**
+   * The real quality of tracks analysed before 1.61.5 (where their highs stop). Rows on screen ask for
+   * theirs: only while nothing plays, the last ones shown first. asked: from the menu, all of them.
+   */
+  checkQuality(ids, { asked = false } = {}) {
+    this.qualityTried ??= new Set(); this.qualityQueue ??= [];
+    const fresh = ids.filter((id) => { const t = this.library.get(id); return t && !t.missing && (asked || (t.quality === undefined && !this.qualityTried.has(id))); });
+    if (!fresh.length) return;
+    fresh.forEach((id) => this.qualityTried.add(id));
+    if (asked) { this.qualityQueue.unshift(...fresh); this.qualityAsked = new Set([...(this.qualityAsked ?? []), ...fresh]); toast(tx`Checking the quality of ${fresh.length} track(s)…`); }
+    else {
+      this.qualityQueue.push(...fresh);
+      // scrolled past: they ask again when they come back
+      const own = this.qualityQueue.filter((id) => !this.qualityAsked?.has(id));
+      if (own.length > 60) { const old = new Set(own.slice(0, own.length - 60)); old.forEach((id) => this.qualityTried.delete(id)); this.qualityQueue = this.qualityQueue.filter((id) => !old.has(id)); }
+    }
+    if (!this.qualityRunning) this.runQuality();
+  }
+
+  async runQuality() {
+    this.qualityRunning = true;
+    let fakes = 0; let done = 0;
+    while (this.qualityQueue.length) {
+      const id = this.qualityQueue.shift(); const asked = !!this.qualityAsked?.delete(id);
+      await this.quietTurn();
+      while (!asked && !this.qualityAsked?.size && (this.analyzing || this.engine.decks.some((d) => d.playing || d.loading))) await new Promise((r) => setTimeout(r, 1000));
+      const t = this.library.get(id);
+      if (!t) continue;
+      try {
+        const fresh = this.library.update(id, { quality: await this.analyzer.qualityOf(t.path) });
+        if (asked) { done++; if (realQuality(fresh).state === 'fake') fakes++; }
+      } catch (err) { console.warn('quality', err.message); }
+      if (asked && !this.qualityAsked.size) { toast(tx`Quality checked: ${fakes} of ${done} track(s) are below the bitrate they show`, 9000); fakes = 0; done = 0; }
+    }
+    this.qualityRunning = false;
+  }
+
+  /** Stop the check asked from the menu. */
+  stopQuality() { this.qualityQueue = []; this.qualityAsked?.clear(); }
 
   /** Deck/browser action: add phrase-based cues to a track (keeps existing hot cue slots). */
   async createCuesFor(trackId) {

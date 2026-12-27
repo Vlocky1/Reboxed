@@ -6,6 +6,7 @@ import { displayKey, compatibleKeys, transposeKey } from '../../shared/keys.js';
 import { TRACK_COLORS } from '../../shared/rekordbox-xml.js';
 import { findRelated } from '../../shared/related.js';
 import { danceability } from '../../shared/planner.js';
+import { realQuality } from '../../shared/quality.js';
 import { bpmFits, danceColor, keyColor, keyFits, SOURCE_COLORS } from '../../shared/look.js';
 import { sourceOf } from '../../shared/source-folders.js';
 import { suggestNext, aiPrompt, parseAiAnswer, MOODS } from '../../shared/suggest-ai.js';
@@ -66,11 +67,21 @@ export const COLUMNS = {
   composer: { label: tx('Composer'), width: 120, get: (r) => r.track.composer, sort: (r) => (r.track.composer ?? '').toLowerCase() },
   mixName: { label: tx('Mix Name'), width: 120, get: (r) => r.track.mixName, sort: (r) => (r.track.mixName ?? '').toLowerCase() },
   playCount: { label: tx('DJ Play Count'), width: 60, get: (r) => r.track.playCount || '', sort: (r) => r.track.playCount ?? 0, num: true },
-  bitrate: { label: tx('Bitrate'), width: 60, get: (r) => (r.track.bitrate ? `${r.track.bitrate}` : ''), sort: (r) => r.track.bitrate ?? 0, num: true },
+  bitrate: { label: tx('Bitrate'), width: 100, get: (r) => (r.track.bitrate ? `${r.track.bitrate}` : ''), sort: (r) => realQuality(r.track).real * 1e5 + (r.track.bitrate ?? 0), num: true },
   kind: { label: tx('File Type'), width: 60, get: (r) => r.track.kind, sort: (r) => r.track.kind ?? '' },
   myTags: { label: 'My Tag', width: 140, get: (r) => (r.track.myTags ?? []).join(', '), sort: (r) => (r.track.myTags ?? []).join(',') },
   location: { label: tx('Location'), width: 280, get: (r) => r.track.path, sort: (r) => r.track.path },
 };
+
+/** What the quality mark of a track means, in words. */
+function qualityText(t, q = realQuality(t)) {
+  if (q.state === 'unknown') return t.bitrate ? tx('Real quality not checked yet') : '';
+  if (q.state === 'ok') return tx('Nothing says this file is less than it shows');
+  if (q.why === 'source') return tx`Downloaded from a ${q.real} kbps stream, then converted: the file is bigger, the sound is not better`;
+  const cut = (t.quality.cut / 1000).toFixed(1);
+  return q.state === 'fake' ? tx`Fake: the highs stop dead at ${cut} kHz, as in a file of about ${q.real} kbps converted to a bigger one`
+    : tx`Doubtful: the highs stop at ${cut} kHz, as in a file of about ${q.real} kbps`;
+}
 
 /** Preview images by track waveform data, width and colour style (rows are re-created on scroll). */
 const previewCache = new Map();
@@ -819,7 +830,7 @@ export class Browser {
   autoFit(c) {
     const def = COLUMNS[c];
     const sample = this.body.querySelector(`.td.c-${c}`) ?? this.body.querySelector('.td');
-    const font = sample ? getComputedStyle(sample).font : '12px "Segoe UI"';
+    const font = sample ? getComputedStyle(sample).font : '12px Unbounded, "Segoe UI"';
     const g = (this.measureCtx ??= document.createElement('canvas').getContext('2d'));
     g.font = font;
     let max = g.measureText(def.label ?? '').width + 18;
@@ -935,6 +946,12 @@ export class Browser {
         cell.append(h(`span.keypill${fit ? '.fit' : ''}`, { style: { '--key-c': keyColor(t.key) }, title: fit ? tx("Mixes with the master deck's key") : '' }, def.get(r, settings) ?? ''));
       }
       else if (c === 'genre' && t.genre) { cell.classList.add('gtags'); cell.title = t.genre; cell.append(...genresOf(t).map((g) => genreChip(this.lib, g))); }
+      else if (c === 'bitrate' && t.bitrate) {
+        const q = realQuality(t);
+        cell.classList.add('qcell'); cell.title = qualityText(t, q);
+        cell.append(h('span', {}, String(t.bitrate)), h(`span.qmark.${q.state}`, {}, q.state === 'fake' || q.state === 'doubt' ? `≈${q.real}` : ''));
+        if (t.quality === undefined && !t.srcKbps && t.analyzed) this.app.checkQuality?.([t.id]);
+      }
       else if (c === 'danceability' && danceability(t) != null) {
         const v = danceability(t);
         cell.append(h('span.dancebar', { style: { '--dance-c': danceColor(v), '--dance': `${v}%` } }), h('span', {}, String(v)));
@@ -1164,6 +1181,8 @@ export class Browser {
       '-',
       { label: tx('Analyze'), action: () => this.app.analyzeTracks(ids) },
       ...(ids.some((id) => lib.get(id)?.beatgrid) ? [{ label: tx('Analyze again (new beatgrid)'), hint: tx('Finds the tempo, bar 1.1 and the phrases again. Locked grids stay.'), action: () => this.app.analyzeAgain(ids.filter((id) => !lib.get(id)?.gridLocked)) }] : []),
+      this.app.qualityAsked?.size ? { label: tx('Stop checking the quality'), action: () => this.app.stopQuality() }
+        : { label: tx('Check the real quality (fake 320)'), hint: tx('Finds the files converted from a lower bitrate. Sort by Bitrate to see them together.'), action: () => this.app.checkQuality(ids, { asked: true }) },
       { label: tx('Create cues from phrases'), action: () => ids.forEach((id) => this.app.createCuesFor(id)) },
       { label: tx('Separate stems'), disabled: ids.every((id) => lib.get(id)?.noStems), action: () => ids.forEach((id) => this.app.separateStems(id, { urgent: false })) },
       { label: tx('No stems for this track'), checked: ids.every((id) => lib.get(id)?.noStems), action: () => this.app.setNoStems(ids, !ids.every((id) => lib.get(id)?.noStems)),
@@ -1269,6 +1288,7 @@ export class Browser {
             ...info('Type', t.kind || t.path.split('.').pop().toUpperCase()),
             ...info(tx('Duration'), t.duration ? fmtTime(t.duration) : ''),
             ...info(tx('Bitrate'), t.bitrate ? `${t.bitrate} kbps` : ''),
+            ...info(tx('Real quality'), qualityText(t)),
             ...info(tx('Sample rate'), t.sampleRate ? `${(t.sampleRate / 1000).toFixed(1)} kHz` : ''),
             ...info(tx('Size'), kb(t.fileSize)),
             ...info(tx('Analysis'), t.analyzed ? 'analysed' : tx('not analysed yet')),

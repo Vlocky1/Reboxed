@@ -110,7 +110,7 @@ export function drawDetail(canvas, deck, opts) {
   if (!deck.loaded) {
     g.fillStyle = themeColor.bg;
     g.fillRect(0, 0, w, h);
-    g.fillStyle = themeColor.text; g.font = `${12 * dpr}px system-ui`; g.textAlign = 'center';
+    g.fillStyle = themeColor.text; g.font = `${12 * dpr}px Unbounded, system-ui`; g.textAlign = 'center';
     g.fillText(deck.loading ? tx('Loading…') : tx`Deck ${deck.index + 1} — drop a track`, cx, h / 2 + 4 * dpr);
     return;
   }
@@ -128,7 +128,7 @@ export function drawDetail(canvas, deck, opts) {
   drawBody(g, canvas, deck, wf, opts, { t0, spp: secPerPx, w, h, dpr });
 
   if (!wf) {
-    g.fillStyle = themeColor.text; g.font = `${11 * dpr}px system-ui`; g.textAlign = 'center';
+    g.fillStyle = themeColor.text; g.font = `${11 * dpr}px Unbounded, system-ui`; g.textAlign = 'center';
     g.fillText(tx('Analyzing…'), cx, 14 * dpr);
   }
 
@@ -142,7 +142,7 @@ export function drawDetail(canvas, deck, opts) {
     g.fillRect(a, 0, b - a - dpr, 4 * dpr);
     g.globalAlpha = 1;
     if (a > -200) {
-      g.font = `bold ${9 * dpr}px system-ui`; g.textAlign = 'left';
+      g.font = `bold ${9 * dpr}px Unbounded, system-ui`; g.textAlign = 'left';
       g.fillText(`${p.label}${p.num > 1 ? ` ${p.num}` : ''}`, Math.max(a, 0) + 3 * dpr, 14 * dpr);
     }
   }
@@ -195,7 +195,7 @@ export function drawDetail(canvas, deck, opts) {
       g.fillStyle = col;
       g.fillRect(Math.round(x), 0, dpr, h);
       g.fillRect(Math.round(x) - (c.kind === 'mixout' ? 22 * dpr : 0), h - 12 * dpr, 22 * dpr, 12 * dpr);
-      g.fillStyle = '#000'; g.font = `bold ${9 * dpr}px system-ui`; g.textAlign = 'center';
+      g.fillStyle = '#000'; g.font = `bold ${9 * dpr}px Unbounded, system-ui`; g.textAlign = 'center';
       g.fillText(c.kind === 'mixin' ? 'IN' : 'OUT', Math.round(x) + (c.kind === 'mixout' ? -11 : 11) * dpr, h - 3 * dpr);
       continue;
     }
@@ -204,7 +204,7 @@ export function drawDetail(canvas, deck, opts) {
     g.fillRect(Math.round(x), 0, dpr, h);
     if (c.kind === 'hot') {
       g.fillRect(Math.round(x), 0, 14 * dpr, 12 * dpr);
-      g.fillStyle = '#000'; g.font = `bold ${10 * dpr}px system-ui`; g.textAlign = 'left';
+      g.fillStyle = '#000'; g.font = `bold ${10 * dpr}px Unbounded, system-ui`; g.textAlign = 'left';
       g.fillText(String.fromCharCode(65 + c.slot), x + 3 * dpr, 10 * dpr);
     } else {
       g.beginPath(); g.moveTo(x - 5 * dpr, h); g.lineTo(x + 5 * dpr, h); g.lineTo(x, h - 7 * dpr); g.fill();
@@ -266,7 +266,7 @@ function drawLoop(g, deck, t0, secPerPx, w, h, dpr) {
   g.fillRect(a, h - edge, b - a, edge);
   // Length tab, kept on screen while the loop start is off the left side.
   const text = loopLabel(deck.loop);
-  g.font = `bold ${10 * dpr}px system-ui`; g.textAlign = 'left';
+  g.font = `bold ${10 * dpr}px Unbounded, system-ui`; g.textAlign = 'left';
   const tw = g.measureText(text).width + 10 * dpr;
   const tx = Math.max(0, Math.min(a, w - tw));
   g.fillRect(tx, 0, tw, 15 * dpr);

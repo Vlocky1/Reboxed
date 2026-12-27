@@ -3,11 +3,12 @@
 // Tools (yt-dlp, ffmpeg, deno for YouTube's JS challenges) are found in a folder chosen in the
 // Preferences, Reboxed's tools folder (installed from the app, see tools.js), ~/.stacher when
 // Stacher is installed, or the PATH. Nothing is bundled.
-import { spawn } from 'node:child_process';
-import { access, stat } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { access, readdir, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { locateDownload } from '../shared/dl-recover.js';
+import { isUnwantedLive } from '../shared/live-title.js';
 
 const EXE = process.platform === 'win32' ? '.exe' : '';
 
@@ -15,6 +16,25 @@ const EXE = process.platform === 'win32' ? '.exe' : '';
 // an accent, Japanese or an emoji then names a file that does not exist.
 const UTF8_ENV = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' };
 const usable = (p) => stat(p).then((s) => s.isFile() && s.size > 0, () => false);
+
+/** Stop yt-dlp for good: its .exe starts a second process, which would go on without the first. */
+function stopTree(child) {
+  if (!child?.pid) return;
+  if (process.platform === 'win32') execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => child.kill());
+  else child.kill();
+}
+
+/** What a download stopped on its way left beside the music: its picture and its unfinished parts. */
+async function clearLeftovers(file) {
+  if (!file) return;
+  const stem = basename(file).replace(/\.[^.]+$/, '');
+  for (const f of await readdir(dirname(file)).catch(() => [])) {
+    if (f.startsWith(`${stem}.`) && /^\.(webp|jpe?g|png|image|(.*\.)?(part|ytdl)(-Frag\d+)?)$/i.test(f.slice(stem.length))) await rm(join(dirname(file), f), { force: true }).catch(() => {});
+  }
+}
+
+/** This upload cannot be had, another one may be. */
+const GONE = /not available|unavailable|private video|removed|age.restricted|confirm your age/i;
 
 /** Audio formats: yt-dlp arguments. m4a keeps YouTube's AAC stream as is (no re-encode). */
 export const FORMATS = {
@@ -63,6 +83,9 @@ export function downloadArgs(url, format, out, base = []) {
     '--no-playlist', '--windows-filenames', '--no-mtime', '--trim-filenames', '150',
     ...(FORMATS[format] ?? FORMATS.mp3), ...METADATA, ...base,
     '-o', out, '--newline', '--progress', '--progress-template', PROGRESS,
+    '--print', 'pre_process:[rbpage] %(.{title,channel,album,description})j',
+    '--print', 'video:[rbbase] %(filename)s',
+    '--print', 'before_dl:[rbsource] %(abr,tbr)s|%(acodec)s',
     '--print', 'before_dl:[rbname] %(filename)s',
     '--print', 'after_move:[rbfile] %(filepath)s',
     '--', ytTarget(url),
@@ -265,7 +288,9 @@ export class Downloader {
 
   /**
    * Queue a download. Progress: 'dl:progress' (key, {state, pct, speed, eta, file, error}).
-   * @param {{key: string, url: string}} item
+   * item.want: the playlist's track. Its title does not say "live" and the page read just before the
+   * download does: that upload is left, the next of item.others is taken.
+   * @param {{key: string, url: string, want?: {title: string, artist: string}, others?: string[]}} item
    * @param {{folder: string, format: keyof FORMATS}} opts
    */
   download(item, opts) {
@@ -283,7 +308,8 @@ export class Downloader {
       job.reject(new Error('cancelled'));
       this.send('dl:progress', key, { state: 'cancelled' });
     }
-    this.running.get(key)?.kill();
+    const child = this.running.get(key);
+    if (child) { child.cancelled = true; stopTree(child); }
   }
 
   async pump() {
@@ -295,12 +321,20 @@ export class Downloader {
   }
 
   async run({ item, opts }) {
+    const urls = [item.url, ...(item.others ?? [])];
+    for (let i = 0; ; i++) {
+      try { return await this.runOne({ ...item, url: urls[i] }, opts, i === urls.length - 1); }
+      catch (err) { if (!(err.live || err.gone) || i === urls.length - 1) throw err; }
+    }
+  }
+
+  async runOne(item, opts, last) {
     const key = item.key;
     const progress = (p) => this.send('dl:progress', key, p);
     try {
       const { exe, args } = await this.base();
       const out = join(opts.folder, '%(meta_artist,artist,uploader)s - %(meta_title,title)s.%(ext)s');
-      let file = null; let expected = null;
+      let file = null; let expected = null; let base = null; let source = null; let live = false; let child = null;
       const onLine = (line) => {
         if (line.startsWith('[rb] ')) {
           const [pct, speed, eta] = line.slice(5).split('|').map((s) => s.trim());
@@ -308,9 +342,17 @@ export class Downloader {
           progress({ state: p >= 100 ? 'converting' : 'downloading', pct: Number.isFinite(p) ? p : 0, speed, eta });
         } else if (line.startsWith('[rbfile] ')) file = line.slice(9).trim();
         else if (line.startsWith('[rbname] ')) expected = line.slice(9).trim();
+        else if (line.startsWith('[rbbase] ')) base = line.slice(9).trim();
+        else if (line.startsWith('[rbsource] ')) {
+          const [kbps, codec] = line.slice(11).split('|').map((s) => s.trim());
+          if (parseFloat(kbps) > 0) source = { kbps: Math.round(parseFloat(kbps)), codec: codec === 'NA' ? '' : codec.split('.')[0] };
+        } else if (line.startsWith('[rbpage] ') && item.want && !live) {
+          try { live = isUnwantedLive(item.want, JSON.parse(line.slice(9))); } catch { /* unreadable page: the search already chose on the title */ }
+          if (live) stopTree(child);
+        }
       };
       progress({ state: 'starting', pct: 0 });
-      const child = spawn(exe, downloadArgs(item.url, opts.format, out, args), { windowsHide: true, env: UTF8_ENV });
+      child = spawn(exe, downloadArgs(item.url, opts.format, out, args), { windowsHide: true, env: UTF8_ENV });
       this.running.set(key, child);
       const result = await new Promise((res, rej) => {
         let err = ''; let buf = '';
@@ -320,7 +362,13 @@ export class Downloader {
         child.on('error', rej);
         child.on('close', (code, signal) => { if (buf) onLine(buf); res({ code, signal, err }); });
       });
-      if (result.signal) {
+      if (live) {
+        await clearLeftovers(base);
+        const error = 'Only live versions were found';
+        if (last) progress({ state: 'error', error });
+        throw Object.assign(new Error(error), { reported: true, live: true });
+      }
+      if (result.signal || child.cancelled) {
         progress({ state: 'cancelled', error: 'cancelled' });
         throw new Error('cancelled');
       }
@@ -328,10 +376,11 @@ export class Downloader {
       const found = await locateDownload(file, expected, opts.format in FORMATS ? opts.format : 'mp3', usable);
       if (!found) {
         const error = lastError(result.err) || (result.code !== 0 ? `yt-dlp exited with ${result.code}` : 'yt-dlp finished but its file was not found');
-        progress({ state: 'error', error });
-        throw Object.assign(new Error(error), { reported: true });
+        const gone = GONE.test(error);
+        if (last || !gone) progress({ state: 'error', error });
+        throw Object.assign(new Error(error), { reported: true, gone });
       }
-      progress({ state: 'done', pct: 100, file: found });
+      progress({ state: 'done', pct: 100, file: found, source });
       return found;
     } catch (err) {
       if (!err.reported && err.message !== 'cancelled') progress({ state: 'error', error: err.message });

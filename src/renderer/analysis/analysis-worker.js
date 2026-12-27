@@ -4,6 +4,7 @@ import { findGrid, listen, tableOf } from '../../shared/dsp/grid.js';
 import { findPhrases, PHRASES_VERSION } from '../../shared/dsp/phrase.js';
 import { audioFeatures } from '../../shared/dsp/features.js';
 import { reduceBands, loudnessDb, u8ToBase64 } from '../../shared/dsp/waveform.js';
+import { highCut } from '../../shared/dsp/quality.js';
 import { Beatgrid } from '../../shared/beatgrid.js';
 import { toCamelot } from '../../shared/keys.js';
 
@@ -18,7 +19,7 @@ function phrasesOn(sound, mono, rate, grid) {
 }
 
 self.onmessage = (e) => {
-  const { id, mono, monoRate, bands, bandRate, bpmRange, mode = 'normal', fixedGrid = null, phrasesOnly = false } = e.data;
+  const { id, mono, monoRate, bands, bandRate, bpmRange, mode = 'normal', fixedGrid = null, phrasesOnly = false, highs = null } = e.data;
   try {
     const sound = listen(bands, bandRate);
     // Phrases only, on the track's grid (tracks analysed before the phrase analysis changed).
@@ -40,6 +41,7 @@ self.onmessage = (e) => {
         key: key ? toCamelot(key) : '',
         keyConfidence: key?.confidence ?? 0,
         loudness: loudnessDb(mono, monoRate),
+        quality: highs ? highCut(highs) : null,
         phrases: grid ? phrasesOn(sound, mono, monoRate, grid) : null,
         features: audioFeatures(mono, monoRate, grid?.bpm ?? 0, { chroma, onset: onsetEnvelope(mono.subarray(0, 60 * monoRate), monoRate) }),
         ...(wf ? { waveform: { pps: wf.pps, low: u8ToBase64(wf.low), mid: u8ToBase64(wf.mid), high: u8ToBase64(wf.high) } } : {}),

@@ -952,7 +952,7 @@ export class Planner {
     let open = false;
     for (const q of pts) { if (!q) { open = false; continue; } if (open) ctx.lineTo(q.x, q.y); else { ctx.moveTo(q.x, q.y); open = true; } }
     ctx.stroke();
-    ctx.font = '600 9px "Segoe UI", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '600 9px Unbounded, "Segoe UI", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     pts.forEach((q, i) => {
       if (!q) return;
       const t = this.lib.get(plan[i]);
@@ -1010,7 +1010,7 @@ export class Planner {
     if (img) ctx.drawImage(img, ix, iy, s, s);
     else {
       ctx.fillStyle = this.colorOf(t); ctx.fillRect(ix, iy, s, s);
-      ctx.fillStyle = 'rgba(0,0,0,.45)'; ctx.font = `700 ${Math.round(s * 0.36)}px "Segoe UI", sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(0,0,0,.45)'; ctx.font = `700 ${Math.round(s * 0.36)}px Unbounded, "Segoe UI", sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(((t.title || '?').trim()[0] ?? '?').toUpperCase(), q.x, q.y + 1);
     }
     ctx.restore();
@@ -1021,14 +1021,14 @@ export class Planner {
       return `${str}…`;
     };
     ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
-    ctx.fillStyle = '#f0f0f2'; ctx.font = '600 10px "Segoe UI", sans-serif';
+    ctx.fillStyle = '#f0f0f2'; ctx.font = '600 10px Unbounded, "Segoe UI", sans-serif';
     ctx.fillText(fit(t.title || '—', w - 6), q.x, iy + s + 13);
-    ctx.fillStyle = '#9a9aa0'; ctx.font = '9px "Segoe UI", sans-serif';
+    ctx.fillStyle = '#9a9aa0'; ctx.font = '9px Unbounded, "Segoe UI", sans-serif';
     ctx.fillText(fit(t.artist || '', w - 6), q.x, iy + s + 24);
     // BPM · key (coloured) · energy
     const e = this.energy?.get(t.id);
     const parts = [t.bpm > 0 ? String(Math.round(t.bpm)) : '', t.key ? displayKey(t.key, this.lib.settings.keyNotation) : '', e != null ? `E${e}` : ''].filter(Boolean);
-    ctx.font = '700 9px "Segoe UI", sans-serif';
+    ctx.font = '700 9px Unbounded, "Segoe UI", sans-serif';
     const widths = parts.map((x) => ctx.measureText(x).width + 6);
     let x = q.x - (widths.reduce((a, b) => a + b, 0) + 2 * (parts.length - 1)) / 2;
     parts.forEach((txt, k) => {
@@ -1043,7 +1043,7 @@ export class Planner {
     if (num) {
       ctx.fillStyle = '#ffffff';
       ctx.beginPath(); ctx.arc(x0 + 2, y0 + 2, 9, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#000'; ctx.font = '700 10px "Segoe UI", sans-serif'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#000'; ctx.font = '700 10px Unbounded, "Segoe UI", sans-serif'; ctx.textBaseline = 'middle';
       ctx.fillText(String(num), x0 + 2, y0 + 2.5);
     }
     ctx.globalAlpha = 1;
@@ -1053,7 +1053,7 @@ export class Planner {
   drawGuides(ctx) {
     const mode = this.cfg.mapMode;
     ctx.strokeStyle = 'rgba(255,255,255,.07)'; ctx.fillStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 1;
-    ctx.font = '10px "Segoe UI", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '10px Unbounded, "Segoe UI", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     if (mode === 'key') {
       const c = this.toScreen({ x: 0.5, y: 0.5 });
       const rx = (this.toScreen({ x: 1, y: 0.5 }).x - c.x) / 0.5; // pixels for the whole map width
@@ -1306,7 +1306,7 @@ export class Planner {
       }
       ctx.stroke(); ctx.setLineDash([]);
     }
-    if (!tracks.length) { ctx.fillStyle = 'rgba(255,255,255,.35)'; ctx.font = '11px "Segoe UI", sans-serif'; ctx.textAlign = 'center'; ctx.fillText(tx('Energy curve of the set'), W / 2, H / 2); }
+    if (!tracks.length) { ctx.fillStyle = 'rgba(255,255,255,.35)'; ctx.font = '11px Unbounded, "Segoe UI", sans-serif'; ctx.textAlign = 'center'; ctx.fillText(tx('Energy curve of the set'), W / 2, H / 2); }
   }
 
   // ---- suggestions -------------------------------------------------------------------------------
