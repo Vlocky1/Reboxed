@@ -371,7 +371,7 @@ export async function downloadsSection(app, library) {
   return h('div.form-grid', {},
     h('label', {}, tx('Audio quality')), h('select', { onchange: (e) => save({ format: e.target.value, formatChosen: true }) },
       FORMAT_LABELS.map(([v, l]) => h('option', { value: v, selected: c.format === v }, l))),
-    h('label', {}, tx('Real size')), h('div', {}, h('input', { type: 'checkbox', checked: c.realSize, onchange: (e) => save({ realSize: e.target.checked }) }), h('small.hint', {}, tx('Keeps the file of the site as it is (about 128 kbps in M4A on YouTube) instead of a bigger one made from it. Off: converted to the quality above, which keeps a little more highs.'))),
+    h('label', {}, tx('Real size')), h('div', {}, h('input', { type: 'checkbox', checked: c.realSize, onchange: (e) => save({ realSize: e.target.checked }) }), h('small.hint', {}, tx("Keeps the site's own file (YouTube: M4A, about 128 kbps). Off: converted to the quality above, bigger, with a little more highs."))),
     h('label', {}, tx('Download folder')), h('div', {}, folder, ' ',
       h('button.dbtn.small', { onclick: async () => { const [d] = await window.rb.openFolder(); if (d) { save({ folder: d }); showFolder(); } } }, tx('Change…'))),
     h('label', {}, tx('Add to the "Downloads" playlist')), h('input', { type: 'checkbox', checked: c.playlist, onchange: (e) => save({ playlist: e.target.checked }) }),
