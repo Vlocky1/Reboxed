@@ -1,7 +1,7 @@
 {
   "name": "reboxed",
   "productName": "Reboxed",
-  "version": "1.61.6",
+  "version": "1.61.7",
   "private": true,
   "type": "module",
   "description": "Light, smooth DJ software for Windows, with stems made on your computer.",
