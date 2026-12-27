@@ -34,31 +34,44 @@ export function sameTake(a, b, rate) {
   const no = { same: false, shift: 0, score: 0 };
   if (a.length < rate * 20 || b.length < rate * 20) return no;
   const ea = rises(a, rate); const eb = rises(b, rate);
-  let best = -1; let coarse = 0;
+  const by = []; // how well the two follow each other, by lag
   for (let lag = -RANGE * HOP; lag <= RANGE * HOP; lag++) {
     const from = Math.max(0, -lag); const to = Math.min(ea.length, eb.length - lag);
     if (to - from < ea.length * 0.5) continue;
     let ab = 0; let aa = 0; let bb = 0;
     for (let i = from; i < to; i++) { const u = ea[i]; const v = eb[i + lag]; ab += u * v; aa += u * u; bb += v * v; }
-    const s = aa && bb ? ab / Math.sqrt(aa * bb) : 0;
-    if (s > best) { best = s; coarse = lag; }
+    by.push({ lag, s: aa && bb ? ab / Math.sqrt(aa * bb) : 0 });
   }
-  // the new file holds the whole track (a few seconds of silence less at the end do not matter)
-  const from = Math.max(0, -coarse / HOP); const to = Math.min(a.length / rate, b.length / rate - coarse / HOP);
-  if (from > 3 || to < (a.length / rate) * 0.95) return { ...no, score: best };
-  const len = 2 * rate; const reach = Math.round(0.03 * rate); const mid = Math.round((coarse * rate) / HOP);
-  const found = [];
-  for (let w = 0; w < WINDOWS; w++) {
-    const at = Math.round((from + ((to - from - 3) * (w + 0.5)) / WINDOWS) * rate);
-    let e = 0; for (let i = at; i < at + len; i += 8) e += a[i] * a[i];
-    if (e / (len / 8) < 1e-6) continue; // silence says nothing
-    let lag = 0; let r = 0;
-    for (let d = -reach; d <= reach; d++) { const s = alike(a, b, at, len, mid + d, 2); if (s > r) { r = s; lag = mid + d; } }
-    found.push({ r, lag });
+  const top = by.reduce((m, x) => Math.max(m, x.s), 0);
+  // a steady beat follows itself one beat later as well: every such lag is a candidate, the sound itself decides
+  const peaks = by.filter((x, i) => x.s > 0 && x.s >= top * 0.6 && x.s >= (by[i - 1]?.s ?? -1) && x.s > (by[i + 1]?.s ?? -1));
+  const len = 2 * rate; const reach = Math.round(0.03 * rate);
+  const span = (lag) => ({ from: Math.max(0, -lag / HOP), to: Math.min(a.length / rate, b.length / rate - lag / HOP) });
+  /** Best match of one window of a around a lag. */
+  const match = (lag, at, step) => {
+    const mid = Math.round((lag * rate) / HOP); const start = Math.round(at * rate); let best = { r: 0, lag: mid };
+    for (let d = -reach; d <= reach; d++) { const r = alike(a, b, start, len, mid + d, step); if (r > best.r) best = { r, lag: mid + d }; }
+    return best;
+  };
+  for (const p of peaks) { const { from, to } = span(p.lag); p.first = [0.3, 0.62].reduce((v, f) => v + match(p.lag, from + (to - from - 3) * f, 5).r, p.s); }
+  peaks.sort((x, y) => y.first - x.first);
+  let best = no;
+  for (const { lag } of peaks.slice(0, 4)) {
+    // the new file holds the whole track (a few seconds of silence less at the end do not matter)
+    const { from, to } = span(lag);
+    if (from > 3 || to < (a.length / rate) * 0.95) continue;
+    const found = [];
+    for (let w = 0; w < WINDOWS; w++) {
+      const at = from + ((to - from - 3) * (w + 0.5)) / WINDOWS; const start = Math.round(at * rate);
+      let e = 0; for (let i = start; i < start + len; i += 8) e += a[i] * a[i];
+      if (e / (len / 8) >= 1e-6) found.push(match(lag, at, 2)); // silence says nothing
+    }
+    if (found.length < 5) continue;
+    const middle = found.map((f) => f.lag).sort((x, y) => x - y)[found.length >> 1];
+    const good = found.filter((f) => f.r >= 0.6 && Math.abs(f.lag - middle) <= rate * 0.004);
+    const score = good.length / found.length; const sum = good.reduce((v, f) => v + f.r, 0) / found.length;
+    if (sum > (best.sum ?? 0)) best = { same: score >= 0.75, shift: middle / rate, score, sum };
   }
-  if (found.length < 5) return { ...no, score: best };
-  const middle = found.map((f) => f.lag).sort((x, y) => x - y)[found.length >> 1];
-  const good = found.filter((f) => f.r >= 0.6 && Math.abs(f.lag - middle) <= rate * 0.004);
-  const score = good.length / found.length;
-  return { same: score >= 0.75, shift: middle / rate, score };
+  const { same, shift, score } = best;
+  return { same, shift, score };
 }

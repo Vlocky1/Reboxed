@@ -5,13 +5,11 @@ import { errText, tx } from '../../shared/i18n.js';
 import { h, toast, confirmDialog } from './dom.js';
 import { findOnYoutube } from '../../shared/yt-match.js';
 import { isFake320 } from '../../shared/quality.js';
-import { sameTake } from '../../shared/dsp/same-take.js';
 import { shiftPhrases } from '../../shared/dsp/phrase.js';
 import { shiftGrid } from '../../shared/beatgrid.js';
 import { onTheirClock, shiftCue } from '../../shared/mp3-lead.js';
 import { walkNodes } from '../../shared/source-folders.js';
 
-const RATE = 11025;
 const MORE_HIGHS = 1500; // Hz more than the old file, or the new one is not worth it
 const TRIES = 3;
 const WHY = {
@@ -124,8 +122,7 @@ export class Better {
       const old = lib.get(id);
       if (!old || onTheirClock(old)) return await drop('error');
       if (!quality || !old.quality || quality.cut < old.quality.cut + MORE_HIGHS) return await drop('same');
-      const a = await app.analyzer.monoOf(old.path, RATE); const b = await app.analyzer.monoOf(file, RATE);
-      const { same, shift } = sameTake(a, b, RATE);
+      const { same, shift } = await app.analyzer.compare(old.path, file);
       if (!same) return await drop('other');
       const read = await window.rb.readTags(file);
       if (read.error) throw new Error(read.error);

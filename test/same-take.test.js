@@ -8,9 +8,9 @@ import { Library } from '../src/renderer/library.js';
 
 const RATE = 11025;
 /** Something like music: a kick on each beat, notes that change, a little noise. speed: played faster. */
-function song({ seconds = 60, seed = 7, late = 0, speed = 1, dirt = 0 } = {}) {
+function song({ seconds = 60, seed = 7, late = 0, speed = 1, dirt = 0, flat = false } = {}) {
   let s = seed; const rnd = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
-  const notes = Array.from({ length: 400 }, () => [110 * 2 ** (Math.floor(rnd() * 24) / 12), rnd() > 0.3 ? 0.4 : 0.05]);
+  const notes = Array.from({ length: 400 }, () => [110 * 2 ** (Math.floor(rnd() * 24) / 12), rnd() > 0.3 || flat ? 0.4 : 0.05]);
   const x = new Float32Array(Math.round((seconds + late) * RATE)); let q = 99;
   for (let i = 0; i < x.length; i++) {
     const t = (i / RATE - late) * speed; q = (q * 16807) % 2147483647;
@@ -30,6 +30,11 @@ test('the same recording, found with the time it starts later', () => {
   const back = sameTake(song({ late: 1.5 }), a, RATE);
   assert.ok(back.same && Math.abs(back.shift + 1.5) < 0.001, `earlier: ${JSON.stringify(back)}`);
   assert.ok(sameTake(a, song().map((v) => -v), RATE).same, 'upside down');
+});
+
+test('a steady beat does not hide the right place', () => {
+  const r = sameTake(song({ flat: true, seconds: 30 }), song({ flat: true, seconds: 30, late: 0.5 }), RATE);
+  assert.ok(r.same && Math.abs(r.shift - 0.5) < 0.001, JSON.stringify(r));
 });
 
 test('another version is refused', () => {

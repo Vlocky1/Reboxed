@@ -16,6 +16,8 @@ export function mediaUrl(path) {
   return `media://local/${encodeURIComponent(path)}`;
 }
 
+const COMPARE_RATE = 11025; // the beat and the notes are all there, eight times less to compare
+
 export class Analyzer {
   /** @param {BaseAudioContext} decodeCtx context used for decodeAudioData */
   constructor(decodeCtx) {
@@ -127,6 +129,12 @@ export class Analyzer {
     const out = buffer.getChannelData(0).slice(); const n = buffer.numberOfChannels;
     for (let c = 1; c < n; c++) { const x = buffer.getChannelData(c); for (let i = 0; i < out.length; i++) out[i] += x[i]; }
     return out;
+  }
+
+  /** Is the second file the same recording as the first (shared/dsp/same-take.js)? Listened to in the worker. */
+  async compare(was, now) {
+    const a = await this.monoOf(was, COMPARE_RATE); const b = await this.monoOf(now, COMPARE_RATE); const id = ++this.seq;
+    return new Promise((resolve, reject) => { this.pending.set(id, { resolve, reject }); this.worker.postMessage({ id, compare: [a, b, COMPARE_RATE] }, [a.buffer, b.buffer]); });
   }
 
   /** Only where the highs of a file stop (real quality), for a track analysed before 1.61.5. */

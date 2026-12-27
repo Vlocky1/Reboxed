@@ -5,6 +5,7 @@ import { findPhrases, PHRASES_VERSION } from '../../shared/dsp/phrase.js';
 import { audioFeatures } from '../../shared/dsp/features.js';
 import { reduceBands, loudnessDb, u8ToBase64 } from '../../shared/dsp/waveform.js';
 import { highCut } from '../../shared/dsp/quality.js';
+import { sameTake } from '../../shared/dsp/same-take.js';
 import { Beatgrid } from '../../shared/beatgrid.js';
 import { toCamelot } from '../../shared/keys.js';
 
@@ -21,6 +22,7 @@ function phrasesOn(sound, mono, rate, grid) {
 self.onmessage = (e) => {
   const { id, mono, monoRate, bands, bandRate, bpmRange, mode = 'normal', fixedGrid = null, phrasesOnly = false, highs = null } = e.data;
   try {
+    if (e.data.compare) { self.postMessage({ id, ok: true, result: sameTake(...e.data.compare) }); return; }
     const sound = listen(bands, bandRate);
     // Phrases only, on the track's grid (tracks analysed before the phrase analysis changed).
     if (phrasesOnly) {

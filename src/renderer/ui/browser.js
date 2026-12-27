@@ -589,7 +589,7 @@ export class Browser {
       this.renderDiscover();
       return;
     }
-    if (this.source === 'fake320') { this.renderFakes(); return; }
+    if (this.source === 'fake320') { clearTimeout(this.fakesTimer); this.fakesTimer = null; this.fakesAt = -1e9; this.renderFakes(); return; }
     if (this.source !== 'related') { this.relatedEl.replaceChildren(); return; }
     this.relatedEl.replaceChildren(relatedPanel(s.related, s.relatedSeed, s.deckCount, (criteria, seed) => {
       this.lib.settings = { ...this.lib.settings, related: criteria, relatedSeed: seed };
