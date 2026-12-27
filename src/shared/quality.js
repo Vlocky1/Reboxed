@@ -17,8 +17,9 @@ const isLossless = (t) => LOSSLESS.test(String(t.path ?? '').split('.').pop()) |
 export function realQuality(t) {
   const lossless = isLossless(t); const said = t.bitrate || 0;
   // known for sure: a stream downloaded and converted to a bigger file
-  if (t.srcKbps && (lossless || said >= t.srcKbps * 1.4)) return { state: 'fake', real: t.srcKbps, why: 'source' };
+  // (its highs all there, as YouTube's better streams: less than it shows, far from a file cut at 16 kHz)
   const q = t.quality;
+  if (t.srcKbps && (lossless || said >= t.srcKbps * 1.4)) return { state: q && (q.cliff < CLIFF || q.cut > 19000) ? 'doubt' : 'fake', real: t.srcKbps, why: 'source' };
   if (!q || !said) return { state: 'unknown', real: said, why: '' };
   if (q.cliff < CLIFF) return { state: 'ok', real: said, why: '' };
   if (lossless) {
@@ -30,3 +31,6 @@ export function realQuality(t) {
   // 192 and variable bitrates leave out the top of a dark track by themselves
   return { state: said >= 256 && real <= 128 || said >= 310 ? 'fake' : 'doubt', real, why: 'cut' };
 }
+
+/** In the "Fake 320" list: its highs are cut, and it was not replaced yet. */
+export const isFake320 = (t) => { const q = realQuality(t); return q.state === 'fake' && !!t.quality && !t.replacedPath; };

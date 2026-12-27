@@ -1886,3 +1886,7 @@ label.check[hidden] { display: none; }
 .decks.four .deck-headbtns .dbtn:not(.master, .sync, .keysync) { padding: 0 4px; }
 .decks.four .row.stems .dbtn.stem { font-size: 6.1px; padding: 0; letter-spacing: 0; }
 .decks.four .dbtn.stem-sep { min-width: 46px; font-size: 9px; }
+
+/* ---- 1.61.6: the bar of the "Fake 320" list ---- */
+.fakes-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 10px; border-bottom: 1px solid var(--line); font-size: 11px; }
+.fakes-text { color: var(--text-2); font-variant-numeric: tabular-nums; }

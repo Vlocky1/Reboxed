@@ -245,6 +245,7 @@ export function openRekordboxImport(app, file = null, live = null) {
         setButtons([{ label: tx('Back'), onclick: () => stepPreview() }, { label: tx('Close'), onclick: () => close(null) }]);
         return;
       }
+      app.readBitrates().catch((err) => console.warn('bitrates', err));
       lib.setSetting('rekordboxImport', { ...opts, lastPath: live ? saved.lastPath : st.path });
       if (opts.analyze) {
         const ids = lib.all().filter((t) => t.source === 'rekordbox' && !t.analyzed && !t.missing).map((t) => t.id);

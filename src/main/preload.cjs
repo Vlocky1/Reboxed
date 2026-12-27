@@ -76,6 +76,7 @@ const api = {
   perf: () => ipcRenderer.invoke('perf:sample'),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   listAudio: (dir, deep) => ipcRenderer.invoke('fs:listAudio', dir, deep),
+  readBitrates: (paths) => ipcRenderer.invoke('tags:bitrates', paths),
   readTagsMany: (paths) => ipcRenderer.invoke('tags:readMany', paths),
   copyInto: (src, dir) => ipcRenderer.invoke('fs:copyInto', src, dir),
   trash: (paths) => ipcRenderer.invoke('fs:trash', paths),

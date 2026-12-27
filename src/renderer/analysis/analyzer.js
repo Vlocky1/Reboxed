@@ -119,6 +119,16 @@ export class Analyzer {
     return { ...await this.analyzeSignals(signals, opts), ...level, duration };
   }
 
+  /** The sound of a file in one channel at a low rate, to compare two files. */
+  async monoOf(path, rate) {
+    const res = await fetch(mediaUrl(path));
+    if (!res.ok) throw new Error(`Cannot read ${path} (${res.status})`);
+    const buffer = await new OfflineAudioContext(1, 1, rate).decodeAudioData(await res.arrayBuffer());
+    const out = buffer.getChannelData(0).slice(); const n = buffer.numberOfChannels;
+    for (let c = 1; c < n; c++) { const x = buffer.getChannelData(c); for (let i = 0; i < out.length; i++) out[i] += x[i]; }
+    return out;
+  }
+
   /** Only where the highs of a file stop (real quality), for a track analysed before 1.61.5. */
   async qualityOf(path) {
     const res = await fetch(mediaUrl(path));

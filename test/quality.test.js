@@ -37,6 +37,7 @@ test('fake 320, real 320, lossless, unknown', () => {
   assert.equal(t(900, 16000, 50, { path: 'x.flac' }).state, 'fake');
   assert.equal(t(900, 21300, 27, { path: 'x.flac' }).state, 'ok', 'the top of a CD');
   assert.equal(realQuality({ path: 'x.mp3', bitrate: 320 }).state, 'unknown');
-  assert.deepEqual(realQuality({ path: 'x.mp3', bitrate: 320, srcKbps: 133, quality: { cut: 20000, cliff: 40 } }), { state: 'fake', real: 133, why: 'source' }, 'known from the download');
+  assert.deepEqual(realQuality({ path: 'x.mp3', bitrate: 320, srcKbps: 133, quality: { cut: 20000, cliff: 40 } }), { state: 'doubt', real: 133, why: 'source' }, 'known from the download, all its highs');
+  assert.equal(realQuality({ path: 'x.mp3', bitrate: 320, srcKbps: 128, quality: { cut: 16000, cliff: 40 } }).state, 'fake');
   assert.equal(realQuality({ path: 'x.m4a', bitrate: 129, srcKbps: 129 }).state !== 'fake', true, 'kept as it came');
 });

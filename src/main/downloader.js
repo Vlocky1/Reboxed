@@ -4,9 +4,9 @@
 // Preferences, Reboxed's tools folder (installed from the app, see tools.js), ~/.stacher when
 // Stacher is installed, or the PATH. Nothing is bundled.
 import { execFile, spawn } from 'node:child_process';
-import { access, readdir, rm, stat } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, extname, join } from 'node:path';
 import { locateDownload } from '../shared/dl-recover.js';
 import { isUnwantedLive } from '../shared/live-title.js';
 
@@ -291,7 +291,8 @@ export class Downloader {
    * item.want: the playlist's track. Its title does not say "live" and the page read just before the
    * download does: that upload is left, the next of item.others is taken.
    * @param {{key: string, url: string, want?: {title: string, artist: string}, others?: string[]}} item
-   * @param {{folder: string, format: keyof FORMATS}} opts
+   * opts.fresh: a new file whatever the folder already holds (never written over, never taken for it).
+   * @param {{folder: string, format: keyof FORMATS, fresh?: boolean}} opts
    */
   download(item, opts) {
     return new Promise((resolve, reject) => {
@@ -321,6 +322,13 @@ export class Downloader {
   }
 
   async run({ item, opts }) {
+    if (!opts.fresh) return this.runAny(item, opts);
+    await mkdir(opts.folder, { recursive: true });
+    const own = await mkdtemp(join(opts.folder, '.new-'));
+    try { return await moveIn(await this.runAny(item, { ...opts, folder: own }), opts.folder); } finally { await rm(own, { recursive: true, force: true }).catch(() => {}); }
+  }
+
+  async runAny(item, opts) {
     const urls = [item.url, ...(item.others ?? [])];
     for (let i = 0; ; i++) {
       try { return await this.runOne({ ...item, url: urls[i] }, opts, i === urls.length - 1); }
@@ -387,6 +395,18 @@ export class Downloader {
       throw err;
     }
   }
+}
+
+/** A file into a folder, under a name nothing has there. */
+async function moveIn(file, dir) {
+  const ext = extname(file); const name = basename(file, ext);
+  for (let i = 1; i < 1000; i++) {
+    const to = join(dir, `${name}${i > 1 ? ` (${i})` : ''}${ext}`);
+    if (await access(to).then(() => true, () => false)) continue;
+    await rename(file, to);
+    return to;
+  }
+  throw new Error(`no free name for ${name}`);
 }
 
 function lastError(text) {

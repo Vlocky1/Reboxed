@@ -6,9 +6,10 @@ import { displayKey, compatibleKeys, transposeKey } from '../../shared/keys.js';
 import { TRACK_COLORS } from '../../shared/rekordbox-xml.js';
 import { findRelated } from '../../shared/related.js';
 import { danceability } from '../../shared/planner.js';
-import { realQuality } from '../../shared/quality.js';
+import { isFake320, realQuality } from '../../shared/quality.js';
 import { bpmFits, danceColor, keyColor, keyFits, SOURCE_COLORS } from '../../shared/look.js';
-import { sourceOf } from '../../shared/source-folders.js';
+import { sourceOf, splitOwn } from '../../shared/source-folders.js';
+import { Better, noBetterText } from './fake320.js';
 import { suggestNext, aiPrompt, parseAiAnswer, MOODS } from '../../shared/suggest-ai.js';
 import { icon } from './icons.js';
 import { mediaUrl } from '../analysis/analyzer.js';
@@ -254,10 +255,13 @@ export class Browser {
   onLibraryChange({ kind, id }) {
     if (['track', 'tracks', 'settings'].includes(kind)) this.showGenres();
     if (['track', 'tracks'].includes(kind)) this.updateAnalyze();
+    if (kind === 'tracks') this.renderFakes();
     if (['playlists', 'playlist', 'history', 'taglist', 'tracks'].includes(kind)) this.renderTree();
     if (kind === 'settings') { this.renderHead(); this.renderBody(); return; }
     if (kind === 'track') {
       if (this.stemsBadge) this.stemsBadge.textContent = `${this.lib.all().filter((t) => t.stems).length}`;
+      this.renderFakes();
+      if (this.source === 'fake320') return;
       if (this.source === 'stems') { this.refreshRows(); return; }
       const track = this.lib.get(id);
       if (!track) return;
@@ -324,10 +328,12 @@ export class Browser {
       row.addEventListener('dragend', clearMarks);
       return row;
     };
-    const nodes = (list, depth) => list.flatMap((n) => {
+    // fixed: Reboxed's own lists keep their place above the playlists
+    const nodes = (list, depth, fixed = false) => list.flatMap((n) => {
+      const place = fixed ? (row) => row : movable;
       const pad = { style: { paddingLeft: `${10 + depth * 14}px` } };
       if (n.type === 'folder') {
-        const row = movable(item(n.id, h('span', {}, h('span.twisty', { onclick: (e) => { e.stopPropagation(); lib.toggleFolder(n.id); } }, n.open ? '▾' : '▸'), icon('folder'), n.name), 'folder', pad), n);
+        const row = place(item(n.id, h('span', {}, h('span.twisty', { onclick: (e) => { e.stopPropagation(); lib.toggleFolder(n.id); } }, n.open ? '▾' : '▸'), icon('folder'), n.name), 'folder', pad), n);
         const fsrc = /^folder:(\w+)$/.exec(n.src ?? '')?.[1];
         if (SOURCE_COLORS[fsrc]) { row.classList.add('src-tint'); row.style.setProperty('--src-c', SOURCE_COLORS[fsrc]); }
         row.addEventListener('contextmenu', (e) => this.nodeMenu(e, n));
@@ -340,7 +346,7 @@ export class Browser {
         return [row];
       }
       const linked = linkedLists(lib.settings.playlistLinks, n.id);
-      const row = movable(item(n.id, h('span', {}, icon('playlist'), n.name,
+      const row = place(item(n.id, h('span', {}, icon('playlist'), n.name,
         linked.length ? h('span.plink-mark', { title: tx`Linked to ${linked.map((l) => l.name || l.src).join(', ')}: its downloads land here too` }, '🔗') : '',
         n.mix ? h('span.aimix-mark', { title: tx('AI set: Automix on this playlist replays Gemini\'s transitions') }, '✦') : '',
         h('span.dim.count-badge', {}, `${n.trackIds.length}`)), 'playlist', pad), n);
@@ -370,6 +376,7 @@ export class Browser {
         { label: tx('Clear Tag List'), disabled: !lib.tagList.length, action: () => lib.clearTagList() },
       ]);
     });
+    const { own, rest } = splitOwn(lib.playlists);
     this.tree.replaceChildren(
       item('collection', h('span', {}, icon('collection'), tx('Collection'), h('span.dim.count-badge', {}, `${lib.tracks.size}`)), 'collection'),
       tagItem,
@@ -379,8 +386,11 @@ export class Browser {
         { title: tx('Tracks that match by their tags and analysis: key, BPM, genre, artist, rating… (criteria you choose)') }),
       item('suggest', h('span', {}, icon('suggest'), tx('Track Suggestion')), 'suggest',
         { title: tx('Tracks that sound alike, from the audio itself (timbre, harmony, energy, groove)') }),
+      ...nodes(own, 0, true),
+      item('fake320', h('span', {}, icon('warn'), tx('Fake 320'), (this.fakesBadge = h('span.dim.count-badge', {}, `${lib.rowsFor('fake320').length}`))), 'fake320',
+        { title: tx('Files converted from a lower bitrate: their highs are cut. They can be downloaded again from here.') }),
       playlistsHeader,
-      ...nodes(lib.playlists, 0),
+      ...nodes(rest, 0),
       h('div.tree-section', {}, h('span', {}, tx('Histories')),
         lib.histories.length ? h('button.icon', { title: tx('Delete all histories'), onclick: () => this.clearHistories() }, icon('trash')) : null),
       ...lib.histories.map((x) => {
@@ -497,7 +507,7 @@ export class Browser {
   restoreUi() {
     const s = this.app.ui?.get('browser.source');
     if (!s || s === this.source || s === 'related' || s === 'suggest') return;
-    const builtIn = ['collection', 'stems', 'tag-list'].includes(s);
+    const builtIn = ['collection', 'stems', 'tag-list', 'fake320'].includes(s);
     const exists = builtIn || !!this.lib.findNode(s)?.node || this.lib.histories.some((x) => x.id === s);
     if (exists) this.select(s);
     else this.app.ui.delete('browser.source');
@@ -516,7 +526,7 @@ export class Browser {
     this.source = source;
     this.selected.clear();
     const node = this.lib.findNode(source)?.node;
-    const byDefault = source === 'collection' || source === 'stems' || node?.type === 'smart' ? { col: 'dateAdded', dir: -1 }
+    const byDefault = source === 'collection' || source === 'stems' || source === 'fake320' || node?.type === 'smart' ? { col: 'dateAdded', dir: -1 }
       : source === 'related' || source === 'suggest' ? { col: null, dir: 1 } // keep relevance order
         : { col: 'pos', dir: 1 };
     // the sort this list had last time (each list keeps its own)
@@ -579,6 +589,7 @@ export class Browser {
       this.renderDiscover();
       return;
     }
+    if (this.source === 'fake320') { this.renderFakes(); return; }
     if (this.source !== 'related') { this.relatedEl.replaceChildren(); return; }
     this.relatedEl.replaceChildren(relatedPanel(s.related, s.relatedSeed, s.deckCount, (criteria, seed) => {
       this.lib.settings = { ...this.lib.settings, related: criteria, relatedSeed: seed };
@@ -586,6 +597,25 @@ export class Browser {
       this.refreshRows();
     }));
   }
+
+  /** The bar of the "Fake 320" list, at most twice a second (a check or a download moves it all the time). */
+  renderFakes() {
+    if (this.fakesTimer) return;
+    const draw = () => {
+      this.fakesTimer = null;
+      if (this.fakesBadge) this.fakesBadge.textContent = `${this.lib.rowsFor('fake320').length}`;
+      if (this.source !== 'fake320') return;
+      this.refreshRows();
+      const bar = this.better.bar(() => this.rows.filter((r) => this.selected.has(r.key)).map((r) => r.track.id));
+      // same buttons: only the text changes, so that a click under way is not lost
+      const was = this.relatedEl.querySelector('.fakes-bar'); const labels = (el) => [...el.querySelectorAll('button')].map((b) => b.textContent).join('|');
+      if (was && labels(was) === labels(bar)) was.querySelector('.fakes-text').textContent = bar.querySelector('.fakes-text').textContent;
+      else this.relatedEl.replaceChildren(bar);
+    };
+    if (performance.now() - (this.fakesAt ?? -1e9) > 500) { this.fakesAt = performance.now(); draw(); } else this.fakesTimer = setTimeout(() => { this.fakesAt = performance.now(); draw(); }, 500);
+  }
+
+  get better() { return (this.betterOne ??= new Better(this.app)); }
 
   relatedSeedTrack() {
     const { relatedSeed } = this.lib.settings;
@@ -948,7 +978,7 @@ export class Browser {
       else if (c === 'genre' && t.genre) { cell.classList.add('gtags'); cell.title = t.genre; cell.append(...genresOf(t).map((g) => genreChip(this.lib, g))); }
       else if (c === 'bitrate' && t.bitrate) {
         const q = realQuality(t);
-        cell.classList.add('qcell'); cell.title = qualityText(t, q);
+        cell.classList.add('qcell'); cell.title = [qualityText(t, q), noBetterText(t)].filter(Boolean).join('\n');
         cell.append(h('span', {}, String(t.bitrate)), h(`span.qmark.${q.state}`, {}, q.state === 'fake' || q.state === 'doubt' ? `≈${q.real}` : ''));
         if (t.quality === undefined && !t.srcKbps && t.analyzed) this.app.checkQuality?.([t.id]);
       }
@@ -1041,9 +1071,9 @@ export class Browser {
 
   /** Selectable tree items in display order (open folders expanded). */
   treeItems() {
-    const out = ['collection', 'tag-list', 'stems', 'related', 'suggest'];
+    const out = ['collection', 'tag-list', 'stems', 'related', 'suggest']; const { own, rest } = splitOwn(this.lib.playlists);
     const walk = (nodes) => nodes.forEach((n) => { out.push(n.id); if (n.type === 'folder' && n.open) walk(n.children); });
-    walk(this.lib.playlists);
+    walk(own); out.push('fake320'); walk(rest);
     this.lib.histories.forEach((h) => out.push(h.id));
     return out;
   }
@@ -1183,6 +1213,7 @@ export class Browser {
       ...(ids.some((id) => lib.get(id)?.beatgrid) ? [{ label: tx('Analyze again (new beatgrid)'), hint: tx('Finds the tempo, bar 1.1 and the phrases again. Locked grids stay.'), action: () => this.app.analyzeAgain(ids.filter((id) => !lib.get(id)?.gridLocked)) }] : []),
       this.app.qualityAsked?.size ? { label: tx('Stop checking the quality'), action: () => this.app.stopQuality() }
         : { label: tx('Check the real quality (fake 320)'), hint: tx('Finds the files converted from a lower bitrate. Sort by Bitrate to see them together.'), action: () => this.app.checkQuality(ids, { asked: true }) },
+      ...(ids.some((id) => isFake320(lib.get(id) ?? {})) ? [{ label: tx('Download again in better quality'), hint: tx('Replaces the file by the same version with more highs, when there is one. Cues, grid and playlists stay.'), action: () => this.better.start(ids) }] : []),
       { label: tx('Create cues from phrases'), action: () => ids.forEach((id) => this.app.createCuesFor(id)) },
       { label: tx('Separate stems'), disabled: ids.every((id) => lib.get(id)?.noStems), action: () => ids.forEach((id) => this.app.separateStems(id, { urgent: false })) },
       { label: tx('No stems for this track'), checked: ids.every((id) => lib.get(id)?.noStems), action: () => this.app.setNoStems(ids, !ids.every((id) => lib.get(id)?.noStems)),

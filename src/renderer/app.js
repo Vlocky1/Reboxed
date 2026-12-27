@@ -43,6 +43,7 @@ import { openManual } from './ui/manual.js';
 import { Automix } from './automix.js';
 import { Guard } from './guard.js';
 import { automixPrompt, parseAutomixPlan, mixToJson, mixFromJson, mixCoverage } from '../shared/automix-ai.js';
+import { walkNodes } from '../shared/source-folders.js';
 import { DrumSwap } from './audio/groove.js';
 import { BeatFxUnit, PAD_FX, BEAT_FX } from './audio/fx.js';
 import { encodeWav } from '../shared/wav.js';
@@ -346,6 +347,7 @@ class App {
     }
     if (!new URLSearchParams(location.search).has('smoke') && !new URLSearchParams(location.search).has('shots')) {
       setTimeout(() => this.downloads.recoverLost().catch((err) => console.warn('recover downloads', err)), 4000);
+      setTimeout(() => this.readBitrates().catch((err) => console.warn('bitrates', err)), 6000);
       setTimeout(() => this.stemBatch.restore().catch((err) => console.warn('stems in the background', err)), 15000);
       setTimeout(() => this.resumeAnalysis().catch((err) => console.warn('analysis again', err)), 20000);
       if (usual) setTimeout(() => this.tellNewEngine(), 9000);
@@ -1070,6 +1072,25 @@ class App {
       if (asked && !this.qualityAsked.size) { toast(tx`Quality checked: ${fakes} of ${done} track(s) are below the bitrate they show`, 9000); fakes = 0; done = 0; }
     }
     this.qualityRunning = false;
+  }
+
+  /**
+   * Imports bring the bitrate the other software wrote down (32 kbps for many variable bitrate files):
+   * it is read once in the files themselves.
+   */
+  async readBitrates() {
+    const lib = this.library; let changed = 0;
+    const todo = lib.all().filter((t) => t.source === 'rekordbox' && !t.bitrateRead && !t.missing);
+    for (let i = 0; i < todo.length; i += 40) {
+      await this.quietTurn();
+      const part = todo.slice(i, i + 40);
+      for (const [k, bitrate] of (await window.rb.readBitrates(part.map((t) => t.path))).entries()) {
+        if (!bitrate || lib.get(part[k].id)?.path !== part[k].path) continue;
+        lib.update(part[k].id, { bitrate, bitrateRead: true }, { silent: true }); changed++;
+      }
+    }
+    if (changed) lib.emit('tracks', {});
+    return changed;
   }
 
   /** Stop the check asked from the menu. */
@@ -2512,8 +2533,8 @@ class App {
   async keepRecording(r) {
     const [id] = this.library.addScanned([await window.rb.readTags(r.path)]);
     if (id) {
-      let node = this.library.playlistList().find((p) => p.label === 'Recordings');
-      if (!node) node = this.library.createNode('playlist', 'Recordings');
+      let node = walkNodes(this.library.playlists).find((n) => n.src === 'recordings') ?? this.library.playlistList().find((p) => p.label === 'Recordings');
+      if (!node) { node = this.library.createNode('playlist', 'Recordings'); node.src = 'recordings'; }
       this.library.addToPlaylist(node.id, [id]);
     }
     toast(tx`Recording saved: ${r.path}`, 6000);
@@ -3942,6 +3963,34 @@ async function smoke(app) {
       step('imported MP3: grid and cues on the beat heard here, given back to the other software as they were', moved === 1 && late.beatgrid.firstBeat === 0.5 && late.cues[0].start === 10
         && out.beatgrid.firstBeat === 0.525 && out.cues[0].start === 10.025 && await app.alignImported(['late']) === 0, JSON.stringify({ moved, late, out }));
       lib.removeTracks(['late']);
+    }
+
+    // ---- 1.61.6: a fake 320 replaced by a better file; the bitrate read in the files; Reboxed's own lists ----
+    {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const make = async (name, late) => {
+        const sr = 44100; const x = new Float32Array((30 + late) * sr); let s = 5; const rnd = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
+        const notes = Array.from({ length: 130 }, () => 110 * 2 ** (Math.floor(rnd() * 24) / 12));
+        for (let i = 0; i < 30 * sr; i++) { const t = i / sr; const b = t % 0.5; x[i + Math.round(late * sr)] = 0.5 * Math.exp(-b * 18) * Math.sin(345 * b) + 0.2 * Math.exp(-(t % 0.25) * 6) * Math.sin(6.2832 * notes[Math.floor(t * 4)] * t) + 0.12 * Math.exp(-((t + 0.25) % 0.5) * 20) * (rnd() - 0.5); }
+        await window.rb.writeFile(`${dir}/${name}.wav`, encodeWav([x, x], sr));
+        return `${dir}/${name}.wav`;
+      };
+      const [was, now] = [await make('fake', 0), await make('better', 0.5)];
+      const [id] = lib.addScanned([{ path: was, title: 'Fake', source: 'rekordbox', bitrate: 32, rbLead: 0, quality: { cut: 16000, cliff: 40 }, beatgrid: { bpm: 120, firstBeat: 0, beat: 1 }, cues: [{ kind: 'hot', slot: 0, start: 4 }] }]);
+      await app.readBitrates(); const read = lib.get(id).bitrate;
+      const pl = lib.createNode('playlist', 'With a fake'); lib.addToPlaylist(pl.id, [id]);
+      const b = app.browser; const { source } = b; b.select('fake320'); await wait(100);
+      const listed = b.rows.some((r) => r.track.id === id) && !!document.querySelector('.fakes-bar .dlc-primary');
+      await window.rb.smokeShot('fake320');
+      const done = await b.better.compare(id, now, { kbps: 133, codec: 'opus' });
+      for (let k = 0; k < 200 && !lib.get(id).analyzed; k++) await wait(100);
+      const t = lib.get(id); await wait(700);
+      step('fake 320: replaced by the better file, cues and grid follow, the old file stays', read > 1000 && listed && done === 'ok' && t.path === now && Math.abs(t.cues[0].start - 4.5) < 0.002 && Math.abs(((t.beatgrid.firstBeat % 0.5) + 0.25) % 0.5 - 0.25) < 0.002
+        && t.analyzed && pl.trackIds.includes(id) && !b.rows.some((r) => r.track.id === id) && await window.rb.exists(was), JSON.stringify({ read, listed, done, cue: t.cues[0].start, grid: t.beatgrid.firstBeat, analyzed: t.analyzed }));
+      const mine = lib.createNode('playlist', 'Requests'); mine.src = 'requests'; b.renderTree();
+      const order = b.treeItems(); const shown = [...document.querySelectorAll('.tree-item')].map((e) => e.dataset.id);
+      step("Reboxed's own lists above the playlists", order.indexOf(mine.id) === order.indexOf('suggest') + 1 && order.indexOf('fake320') < order.indexOf(pl.id) && order.every((x, i) => shown[i] === x), `${order.length} rows`);
+      lib.deleteNode(pl.id); lib.deleteNode(mine.id); lib.removeTracks([id]); b.select(source);
     }
 
     // ---- download centre (yt-dlp); the real network test only with REBOXED_DL_TEST=1 ----
