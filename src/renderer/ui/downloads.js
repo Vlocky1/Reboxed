@@ -198,7 +198,7 @@ export class DownloadCenter {
       const key = item.id;
       if (this.jobs.has(key) && ACTIVE.has(this.jobs.get(key).state)) continue;
       this.jobs.set(key, { item, state: 'queued', pct: 0 });
-      window.rb.dl.download({ key, url: item.url, ...(item.want ? { want: item.want, others: item.others } : {}) }, { folder, format: this.cfg.format })
+      window.rb.dl.download({ key, url: item.url, ...(item.want ? { want: item.want, others: item.others } : {}) }, { folder, format: this.cfg.format, real: this.cfg.realSize })
         .then((file) => this.finished(item, file), () => { /* state already reported through progress */ })
         .catch((err) => this.notAdded(item, err.message));
     }
@@ -488,7 +488,7 @@ export class DownloadCenter {
     this.qRows = new Map();
     this.toolsLine = h('div.dlc-tools');
     const folderEl = h('span.dlc-folder');
-    const summary = async () => { const f = await this.folder(); folderEl.textContent = `${FORMAT_NAMES[this.cfg.format] ?? this.cfg.format} → ${f}`; folderEl.title = f; };
+    const summary = async () => { const f = await this.folder(); folderEl.textContent = `${this.cfg.realSize && this.cfg.format !== 'm4a' ? tx('Original file') : FORMAT_NAMES[this.cfg.format] ?? this.cfg.format} → ${f}`; folderEl.title = f; };
     summary();
     const footer = h('div.dlc-footer', {},
       h('label', {}, tx('Saving as ')), folderEl,

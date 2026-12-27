@@ -44,6 +44,15 @@ export const FORMATS = {
   wav: ['-f', 'bestaudio', '--extract-audio', '--audio-format', 'wav'],
 };
 
+/**
+ * The site's own file, not converted: its size says what its sound is worth. An artist's original
+ * (SoundCloud) first, then AAC or MP3 as they are. Only what other DJ software cannot read is
+ * converted: Opus to MP3, a lossless original to the format chosen.
+ */
+const keepSource = (format) => ['-f', 'download/bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio', '--extract-audio',
+  '--audio-format', `${['wav', 'flac', 'aiff', 'aif'].map((x) => `${x}>${format}`).join('/')}/webm>mp3/opus>mp3/ogg>mp3/best`, '--audio-quality', '320K',
+  ...(format === 'wav' ? [] : ['--embed-thumbnail', '--convert-thumbnails', 'jpg'])];
+
 /** "Artist - Title (Official Video)" -> artist / title tags, without the video decorations. */
 export const METADATA = [
   '--embed-metadata',
@@ -78,10 +87,10 @@ export function ytTarget(target) {
 }
 
 /** yt-dlp arguments for one download: every option first, then "--", then the link alone. */
-export function downloadArgs(url, format, out, base = []) {
+export function downloadArgs(url, format, out, base = [], { real = false } = {}) {
   return [
     '--no-playlist', '--windows-filenames', '--no-mtime', '--trim-filenames', '150',
-    ...(FORMATS[format] ?? FORMATS.mp3), ...METADATA, ...base,
+    ...(real && format in FORMATS && format !== 'm4a' ? keepSource(format) : FORMATS[format] ?? FORMATS.mp3), ...METADATA, ...base,
     '-o', out, '--newline', '--progress', '--progress-template', PROGRESS,
     '--print', 'pre_process:[rbpage] %(.{title,channel,album,description})j',
     '--print', 'video:[rbbase] %(filename)s',
@@ -292,7 +301,8 @@ export class Downloader {
    * download does: that upload is left, the next of item.others is taken.
    * @param {{key: string, url: string, want?: {title: string, artist: string}, others?: string[]}} item
    * opts.fresh: a new file whatever the folder already holds (never written over, never taken for it).
-   * @param {{folder: string, format: keyof FORMATS, fresh?: boolean}} opts
+   * opts.real: the site's own file, not a bigger one made from it (keepSource).
+   * @param {{folder: string, format: keyof FORMATS, fresh?: boolean, real?: boolean}} opts
    */
   download(item, opts) {
     return new Promise((resolve, reject) => {
@@ -330,9 +340,13 @@ export class Downloader {
 
   async runAny(item, opts) {
     const urls = [item.url, ...(item.others ?? [])];
+    let again = true; // YouTube refuses now and then (403): asked once more, a little later
     for (let i = 0; ; i++) {
-      try { return await this.runOne({ ...item, url: urls[i] }, opts, i === urls.length - 1); }
-      catch (err) { if (!(err.live || err.gone) || i === urls.length - 1) throw err; }
+      try { return await this.runOne({ ...item, url: urls[i], again }, opts, i === urls.length - 1); }
+      catch (err) {
+        if (err.refused && again) { again = false; i--; await new Promise((r) => setTimeout(r, 3000)); continue; }
+        if (!(err.live || err.gone) || i === urls.length - 1) throw err;
+      }
     }
   }
 
@@ -360,7 +374,7 @@ export class Downloader {
         }
       };
       progress({ state: 'starting', pct: 0 });
-      child = spawn(exe, downloadArgs(item.url, opts.format, out, args), { windowsHide: true, env: UTF8_ENV });
+      child = spawn(exe, downloadArgs(item.url, opts.format, out, args, { real: opts.real }), { windowsHide: true, env: UTF8_ENV });
       this.running.set(key, child);
       const result = await new Promise((res, rej) => {
         let err = ''; let buf = '';
@@ -384,9 +398,9 @@ export class Downloader {
       const found = await locateDownload(file, expected, opts.format in FORMATS ? opts.format : 'mp3', usable);
       if (!found) {
         const error = lastError(result.err) || (result.code !== 0 ? `yt-dlp exited with ${result.code}` : 'yt-dlp finished but its file was not found');
-        const gone = GONE.test(error);
-        if (last || !gone) progress({ state: 'error', error });
-        throw Object.assign(new Error(error), { reported: true, gone });
+        const gone = GONE.test(error); const refused = /HTTP Error 403/.test(error);
+        if ((last || !gone) && !(refused && item.again)) progress({ state: 'error', error });
+        throw Object.assign(new Error(error), { reported: true, gone, refused });
       }
       progress({ state: 'done', pct: 100, file: found, source });
       return found;

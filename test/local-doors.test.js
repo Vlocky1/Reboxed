@@ -68,6 +68,10 @@ test('yt-dlp: the link comes last, after "--", and never reads as an option', ()
   const args = downloadArgs('https://www.youtube.com/watch?v=abcdefghijk', 'mp3', 'C:\\out\\%(title)s.%(ext)s', ['--force-ipv4']);
   assert.deepEqual(args.slice(-2), ['--', 'https://www.youtube.com/watch?v=abcdefghijk']);
   assert.equal(args.indexOf('--'), args.length - 2);
+  const real = downloadArgs('https://www.youtube.com/watch?v=abcdefghijk', 'mp3', 'x', [], { real: true });
+  assert.match(real[real.indexOf('-f') + 1], /^download\/bestaudio\[ext=m4a\]/, 'real size: the file of the site');
+  assert.match(real[real.indexOf('--audio-format') + 1], /^wav>mp3.*\/best$/, 'kept as it is, unless nothing else reads it');
+  assert.ok(args.includes('320K') && args[args.indexOf('--audio-format') + 1] === 'mp3', 'off: converted');
   assert.throws(() => downloadArgs('--exec=calc.exe', 'mp3', 'x'), /Not a YouTube or SoundCloud link/);
   assert.equal(ytTarget(' ytsearch20:artist - title '), 'ytsearch20:artist - title');
   assert.equal(ytTarget('scsearch5:-dash first'), 'scsearch5:-dash first');
