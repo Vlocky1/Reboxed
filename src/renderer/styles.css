@@ -1881,3 +1881,8 @@ label.check[hidden] { display: none; }
 .deck-title { font-size: 13px; }
 .deck-headbtns .dbtn:is(.master, .sync, .keysync) { font-size: 9px; padding: 0 5px; min-width: 0; }
 .mixer .strip:not(.master) .knob-label { letter-spacing: 0; font-size: calc(6.8 * var(--u)); }
+.decks.four .deck-headbtns { gap: 2px; max-width: 100%; }
+.decks.four .deck-headbtns .dbtn:is(.master, .sync, .keysync) { font-size: 8px; padding: 0 3px; }
+.decks.four .deck-headbtns .dbtn:not(.master, .sync, .keysync) { padding: 0 4px; }
+.decks.four .row.stems .dbtn.stem { font-size: 6.1px; padding: 0; letter-spacing: 0; }
+.decks.four .dbtn.stem-sep { min-width: 46px; font-size: 9px; }
