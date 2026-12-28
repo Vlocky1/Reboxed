@@ -1,4 +1,4 @@
-// "Write directly into my other DJ software's library" (experimental, off the official paths).
+// "Write directly into my other DJ software's library" (off the official paths).
 // That software keeps its collection in <AppData>/Pioneer/rekordbox/master.db, an SQLite database
 // encrypted with SQLCipher 4 under one fixed key (public: github.com/liamcottle/pioneer-rekordbox-
 // database-encryption, pyrekordbox). Reboxed adds its tracks, cues and playlists the way that

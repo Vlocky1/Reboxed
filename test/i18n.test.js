@@ -42,12 +42,13 @@ test('every text wrapped with tx(\'…\') has a French entry', () => {
   assert.deepEqual(missing, []);
 });
 
-test('French entries: no unknown placeholder, outer spaces kept, the other software never named', () => {
+test('French entries: no unknown placeholder, outer spaces kept, the other software named only in the note of its export', () => {
+  const named = [/^Reboxed copies your rekordbox library before each send/, /^rekordbox does not officially allow this/];
   for (const [en, fr] of Object.entries(FR)) {
     for (const p of fr.match(/\{\d+\}/g) ?? []) assert.ok(en.includes(p), `${en} -> ${fr}`);
     assert.equal(/^\s*/.exec(fr)[0], /^\s*/.exec(en)[0], en);
     assert.equal(/\s*$/.exec(fr)[0], /\s*$/.exec(en)[0], en);
-    assert.ok(!/rekordbox|\bCDJ\b/i.test(fr), fr);
+    if (!named.some((re) => re.test(en))) assert.ok(!/rekordbox|\bCDJ\b/i.test(fr), fr);
   }
 });
 

@@ -1,5 +1,5 @@
-// "Write into my other DJ software's library" (experimental): adds tracks, cues and playlists straight
-// into that software's own library on this computer. A warning and an "I understand" box every time;
+// "Write into my other DJ software's library": adds tracks, cues and playlists straight
+// into that software's own library on this computer. A note and an "I understand" box every time;
 // the main process puts a full copy of that library aside before each send (restorable here).
 import { errText, locale, tx } from '../../shared/i18n.js';
 import { h, modal, toast } from './dom.js';
@@ -58,18 +58,17 @@ export async function openDjLibrary(app) {
 
   const ok = await modal(tx("Write into my other DJ software's library"), h('div.transfer', {},
     h('div.djlib-warning', {},
-      h('b', {}, tx('⚠ Experimental: read this every time.')),
-      h('p', {}, tx('Reboxed writes straight into the library of your other DJ software, which does not allow it officially. An update of that software can make this fail, and in the worst case its library could be damaged.')),
-      h('p', {}, tx('A full copy of that library is put aside before each send, and can be restored below. Tracks already there are never changed (Reboxed only adds its cues when they have none).'))),
+      h('p', {}, tx('Reboxed copies your rekordbox library before each send, and you can restore it here. Tracks already there are not changed: Reboxed only adds its cues to those that have none.')),
+      h('p', {}, tx('rekordbox does not officially allow this: after one of its updates, the send can fail.'))),
     state,
     h('label.transfer-row', {}, radios.some, h('b', {}, tx('Only these playlists'))),
     h('div.transfer-list', {}, ...(rows.length ? rows : [h('p.dim', {}, tx('No playlists yet.'))])),
     h('label.transfer-row', {}, radios.all, h('b', {}, tx('The whole collection')), h('span.dim', {}, tx` ${lib.tracks.size} tracks, every playlist`)),
-    h('label.transfer-row', {}, understood, h('b', {}, tx('I understand the risk, write into that library'))),
+    h('label.transfer-row', {}, understood, h('b', {}, tx('I understand, write into my library'))),
     restoreBox),
   [{ label: tx('Write'), primary: true, value: () => (understood.checked ? 'go' : 'unchecked') }, { label: tx('Cancel'), value: null }]);
   if (!ok) return;
-  if (ok === 'unchecked') { toast(tx('Tick "I understand the risk" first'), 5000); return; }
+  if (ok === 'unchecked') { toast(tx('Tick "I understand" first'), 5000); return; }
   if (!st.found) { toast(tx("Your other DJ software's library was not found on this computer."), 6000); return; }
   if (st.running) { toast(tx('Your other DJ software is open: close it, then open this window again.'), 6000); return; }
   const all = scope.value === 'all';

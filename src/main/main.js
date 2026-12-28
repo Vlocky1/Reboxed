@@ -425,7 +425,7 @@ function registerIpc(win) {
   }));
   // Undo an export: only a backup-… folder of that drive's PIONEER\rekordbox
   ipcMain.handle('cdj:backups', (_e, root) => listBackups(String(root)));
-  // Write straight into the other DJ software's library (experimental, a copy put aside first).
+  // Write straight into the other DJ software's library (a copy put aside first).
   const djlib = libraryPaths(app.getPath('appData'));
   const sqlcipher = () => createRequire(import.meta.url)('better-sqlite3-multiple-ciphers');
   // the driver loads and encrypts (a small file in the temp folder: keys need a real file)
