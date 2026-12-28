@@ -556,7 +556,7 @@ export class DownloadCenter {
       } else if (own && !job) {
         action.replaceChildren(this.ownedBadge(own, item.duration),
           h('button.dbtn.small', { title: tx`${this.ownedLabel(own, item.duration)}. Download it anyway`, onclick: () => this.enqueue([item]) }, icon('download')),
-          opts.feed ? h('button.dbtn.small.dlc-ignore', { title: tx('Hide it from New releases for good'), onclick: () => this.ignoreFeed(item) }, tx('Ignore')) : null);
+          opts.feed ? h('button.dbtn.small.dlc-ignore', { title: tx('Hide it from New releases for good'), onclick: () => this.ignoreFeed(item) }, tx('Ignore')) : '');
       } else {
         const get = h('button.dbtn.small.dlc-get', { onclick: () => this.enqueue([item]) }, icon('download'), tx(' Download'));
         action.replaceChildren(...(job?.state === 'error' ? [h('span.rbi-error', { title: job.error }, tx('Failed ')), get] : [get]));
@@ -905,7 +905,7 @@ export class DownloadCenter {
     ]);
     this.body.replaceChildren(
       this.newCount ? h('div.dlc-bar.dlc-seen-all', {}, h('span', {}, tx`${this.newCount} new`), h('span.spacer'),
-        h('button.dbtn', { title: tx('Everything new is seen: New releases empties until the next uploads'), onclick: () => { this.markSeen(); this.renderTab(false); } }, tx('Mark all as seen'))) : null,
+        h('button.dbtn', { title: tx('Everything new is seen: New releases empties until the next uploads'), onclick: () => { this.markSeen(); this.renderTab(false); } }, tx('Mark all as seen'))) : '',
       h('div.dlc-subs', {},
         c.subs.map((s) => h('span.chip', { title: s.url }, s.name, h('button.dlc-unfollow', { title: tx('Unfollow'), onclick: () => { this.unfollow(s.url); this.feedItems = null; this.checkFeeds(); } }, '×'))),
         lists.map((l) => h('span.chip.dlc-chip-list', { title: tx`${l.url}\nFollowed playlist: its new tracks show here` }, h('span.dlc-logo.tiny', { innerHTML: LOGOS[l.platform] ?? '' }), `★ ${l.name}`,
