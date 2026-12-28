@@ -259,7 +259,7 @@ export function openRekordboxImport(app, file = null, live = null) {
         line(report.playlists, tx`playlists in ${report.folders} folder(s)`),
         report.relocated ? line(report.relocated, tx('files relocated')) : null,
         report.missing ? line(report.missing, tx('files still missing (shown in red)')) : null),
-        opts.analyze ? h('p.dim', {}, tx('New tracks are being analysed in the background for their waveforms.')) : null);
+        opts.analyze ? h('p.dim', {}, tx('New tracks are being analysed in the background for their waveforms.')) : '');
       setButtons([{ label: tx('Close'), primary: true, onclick: () => close(report) }]);
     }
 
