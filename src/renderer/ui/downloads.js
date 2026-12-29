@@ -213,7 +213,7 @@ export class DownloadCenter {
     const job = this.jobs.get(key);
     if (!job) return;
     Object.assign(job, p);
-    if (p.state === 'error') toast(tx`Download failed: ${job.item.title} — ${p.error}`, 7000);
+    if (p.state === 'error') { toast(tx`Download failed: ${job.item.title} — ${p.error}`, 7000); this.app.notices?.add('dl-fail', tx`Download failed: ${job.item.title}`, 'downloads'); }
     this.changed();
   }
 
@@ -221,7 +221,9 @@ export class DownloadCenter {
   notAdded(item, reason) {
     const job = this.jobs.get(item.id);
     if (job) Object.assign(job, { state: 'error', error: reason });
-    toast(tx`"${item.title}" was downloaded but not added to the library: ${reason}`, 9000);
+    const text = tx`"${item.title}" was downloaded but not added to the library: ${reason}`;
+    toast(text, 9000);
+    this.app.notices?.add('dl-lost', text, 'downloads');
     this.changed();
   }
 
@@ -363,7 +365,7 @@ export class DownloadCenter {
     this.listNews.forEach((x) => { x.list.tracks = x.tracks; });
     const listCount = this.listNews.reduce((n, x) => n + x.tracks.length, 0);
     if (listCount > before) toast(tx`${listCount} new track${listCount > 1 ? 's' : ''} in your followed playlists (${this.listNews.map((x) => x.list.name).join(', ')}): see New releases`, 8000);
-    if (!subs.length) { this.feedItems = []; this.newCount = listCount; this.checking = false; this.changed(true); return []; }
+    if (!subs.length) { this.feedItems = []; this.newCount = listCount; this.tellNew(); this.checking = false; this.changed(true); return []; }
     const results = [];
     for (let i = 0; i < subs.length; i += 3) {
       const part = await Promise.all(subs.slice(i, i + 3).map((s) => window.rb.dl.feed(s.url, 15)
@@ -378,9 +380,15 @@ export class DownloadCenter {
     const fits = (it) => !maxMinutes || !it.duration || it.duration <= maxMinutes * 60;
     this.feedItems.forEach((it) => { it.isNew = !seenSet.has(it.id) && !this.isDone(it.id); });
     this.newCount = this.feedItems.filter((it) => it.isNew && fits(it)).length + listCount;
+    this.tellNew();
     this.checking = false;
     this.changed(true);
     return this.feedItems;
+  }
+
+  /** New releases: said by the bell, once per count. */
+  tellNew() {
+    if (this.newCount) this.app.notices?.add('feeds', tx`${this.newCount} new release(s) from what you follow`, 'feeds'); else this.app.notices?.drop('feeds');
   }
 
   markSeen() {
@@ -390,7 +398,7 @@ export class DownloadCenter {
     const lists = (this.cfg.lists ?? []).map((l) => (this.listRead?.has(l.url) ? markListSeen(l, this.listRead.get(l.url)) : l));
     this.save({ seen: [...seen].slice(-5000), lists });
     this.listNews = [];
-    this.newCount = 0;
+    this.newCount = 0; this.tellNew();
     this.changed();
   }
 

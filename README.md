@@ -56,7 +56,7 @@ Chaque fonction a sa page dans le **[wiki](https://reboxed.github.io/wiki.html)*
 ## Compatibilité
 
 - **Rekordbox** : import de la collection (XML), export en XML, écriture dans sa bibliothèque (expérimental). Voir **[Reboxed et Rekordbox](https://reboxed.github.io/wiki-rekordbox.html)**.
-- **Platines du club** (lecteurs de club, platines autonomes) : la clé USB se prépare dans Rekordbox, à partir de ta collection Reboxed. Quand le club n’a pas de platines, tu mixes avec Reboxed et ton contrôleur.
+- **Platines du club** (lecteurs de club, platines autonomes) : Reboxed écrit lui-même la clé USB qu’elles lisent (playlists, cues, grilles). Ça marche sur XDJ-RX ; ce n’est pas encore testé sur CDJ, donc essaie la clé avant une soirée. Quand le club n’a pas de platines, tu mixes avec Reboxed et ton contrôleur.
 - **Contrôleurs** : plusieurs contrôleurs Pioneer DJ et Numark sont pris en charge, une partie déjà testée sur l’appareil ; tout autre contrôleur MIDI marche en MIDI learn. Liste à jour : **[Matériel compatible](https://reboxed.github.io/materiel.html)**.
 
 ## Comptes optionnels

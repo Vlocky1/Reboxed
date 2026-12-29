@@ -1,9 +1,9 @@
-// "Play in a club (USB drive)": club players and standalone units read a drive made by the other DJ
-// software. Reboxed hands it the collection (written into its library, or as XML); the drive is
-// exported from there. Drives exported by earlier Reboxed versions can still be put back.
+// "Play in a club (USB drive)": Reboxed writes the drive that club players and standalone units read.
+// Going through the other DJ software stays possible. A drive can be put back as it was.
 import { errText, tx } from '../../shared/i18n.js';
 import { h, toast, modal, help, openWiki } from './dom.js';
 import { openDjLibrary } from './dj-library.js';
+import { openCdjExport } from './cdj-export.js';
 
 export async function openClubUsb(app) {
   const drives = await window.rb.cdj.drives().catch(() => []);
@@ -12,18 +12,18 @@ export async function openClubUsb(app) {
     const close = (v) => { overlay.remove(); resolve(v); };
     const step = (n, text) => h('li', {}, h('b', {}, `${n}. `), text);
     const body = h('div.dialog-body.club-usb', {},
-      h('p', {}, tx('Club players and standalone units read a USB drive made by your other DJ software. Reboxed gives it your collection, cues and playlists included; the drive is exported from there.')),
+      h('p', {}, tx('Reboxed writes a USB drive that club players and standalone units read, with your playlists and cues.')),
       h('ol.club-steps', {},
-        step(1, tx('Send your tracks and playlists to your other DJ software (button below).')),
-        step(2, tx('Open your other DJ software: they are in the "Reboxed" folder, already analysed.')),
-        step(3, tx('Export the USB drive from there, as usual.'))),
+        step(1, tx('Plug in the USB drive and click the button below.')),
+        step(2, tx('Choose the playlists to put on it.')),
+        step(3, tx('Try it on a player before a night out: it works on standalone units, club players are not tested yet.'))),
       help(tx('To mix with Reboxed itself, plug in your controller: no USB drive needed.'), null, { wiki: 'wiki-cle-usb' }),
-      undoable.length ? h('div.frow.club-undo', {}, h('span.dim', {}, tx`A drive exported by an earlier Reboxed can be put back as it was: ${undoable.map((d) => d.root).join(', ')}`),
+      undoable.length ? h('div.frow.club-undo', {}, h('span.dim', {}, tx`A drive written by Reboxed can be put back as it was: ${undoable.map((d) => d.root).join(', ')}`),
         h('button.dbtn.small', { onclick: () => undoLast(undoable[0].root) }, tx('Put it back…'))) : null);
     const buttons = h('div.dialog-buttons', {},
       h('button', { onclick: () => close(null) }, tx('Close')),
-      h('button', { onclick: () => { close('xml'); app.exportXml(); } }, tx('Export collection as XML…')),
-      h('button.primary', { onclick: () => { close('djlib'); openDjLibrary(app); } }, tx('Write into my other DJ software…')));
+      h('button', { onclick: () => { close('djlib'); openDjLibrary(app); } }, tx('Write into my other DJ software…')),
+      h('button.primary', { onclick: () => { close('drive'); openCdjExport(app); } }, tx('Write the USB drive…')));
     const overlay = h('div.overlay', { onclick: (e) => { if (e.target === overlay) close(null); } },
       h('div.dialog.club-usb-dialog', { role: 'dialog' }, h('h2', {}, tx('Play in a club (USB drive)')), body, buttons));
     overlay.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(null); e.stopPropagation(); });

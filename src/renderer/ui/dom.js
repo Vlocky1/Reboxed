@@ -224,6 +224,27 @@ export function help(short, more = null, { tag = 'p', wiki = null } = {}) {
   return h('div.help', {}, line, body);
 }
 
+/**
+ * A line of text that slides slowly when it is longer than its box, and stays still when it fits
+ * (with the animations off: cut, with an ellipsis).
+ * @returns {(text: string) => void} writes the text
+ */
+export function sliding(el) {
+  const line = h('span.slide-line');
+  el.classList.add('slides'); el.append(line);
+  const fit = () => {
+    const over = Math.ceil(line.getBoundingClientRect().width - el.clientWidth);
+    const on = el.clientWidth > 0 && over > 1;
+    el.classList.toggle('over', on);
+    if (!on) return;
+    el.style.setProperty('--slide', `${-over - 14}px`);
+    el.style.setProperty('--slide-time', `${Math.max(6, (over + 14) / 16).toFixed(1)}s`);
+  };
+  new ResizeObserver(fit).observe(el);
+  document.fonts?.ready.then(fit);
+  return (text) => { if (line.textContent === text) return; line.textContent = text; el.title = text; fit(); };
+}
+
 export function toast(text, ms = 3000) {
   let host = document.querySelector('.toasts');
   if (!host) { host = h('div.toasts'); document.body.append(host); }

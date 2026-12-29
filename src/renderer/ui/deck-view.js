@@ -1,5 +1,5 @@
 import { tx } from '../../shared/i18n.js';
-import { h, put, fmtTime, fader, knob, contextMenu, promptText, toast } from './dom.js';
+import { h, sliding, put, fmtTime, fader, knob, contextMenu, promptText, toast } from './dom.js';
 import { Overview } from './waveform.js';
 import { TEMPO_RANGES, BEAT_LOOP_SIZES, BEAT_JUMP_SIZES } from '../audio/deck.js';
 import { PAD_FX } from '../audio/fx.js';
@@ -39,8 +39,8 @@ export class DeckView {
     const d = deck;
     const btn = (label, cls, onclick, title) => h(`button.dbtn${cls ? `.${cls}` : ''}`, { onclick, title }, label);
 
-    this.title = h('div.deck-title');
-    this.artist = h('div.deck-artist');
+    this.title = h('div.deck-title'); this.putTitle = sliding(this.title);
+    this.artist = h('div.deck-artist'); this.putArtist = sliding(this.artist);
     this.bpm = h('div.deck-bpm');
     this.bpmSub = h('div.deck-bpm-sub');
     this.keyEl = h('div.deck-key');
@@ -387,8 +387,8 @@ export class DeckView {
     const d = this.deck;
     const t = d.track;
     const notation = this.app.library.settings.keyNotation;
-    this.title.textContent = t ? t.title || tx('(untitled)') : tx('No track');
-    this.artist.textContent = t ? t.artist || '' : '';
+    this.putTitle(t ? t.title || tx('(untitled)') : tx('No track'));
+    this.putArtist(t ? t.artist || '' : '');
     const key = d.key;
     const shifted = d.keyShift ? transposeKey(key, d.keyShift) : key;
     this.keyEl.textContent = key ? displayKey(shifted, notation) : '—';

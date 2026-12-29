@@ -1,6 +1,6 @@
 // Licence: Preferences > About section, the beta / trial pill in the top bar, and the dialog shown when a
 // key is needed: to join the open beta (free beta key), when the beta is over (beta testers see their
-// discount), when the trial is over or the key no longer works. It only closes once a key is activated.
+// free key), when the trial is over or the key no longer works. It only closes once a key is activated.
 // "Buy me a coffee" donations wherever a donation link is set.
 import { errText, locale, tx } from '../../shared/i18n.js';
 import { h, toast } from './dom.js';
@@ -80,7 +80,7 @@ export function openLicenseGate(app, st) {
     toast(s.mode === 'beta' ? tx('Beta key activated: welcome to the beta!') : tx('Licence activated: thank you!'));
   }, joining ? tx('Beta key (from the e-mail)') : tx('Licence key (from your purchase e-mail)'));
   const discount = st.reason === 'betaOver' && st.betaTester && st.product.betaDiscount
-    ? h('p.license-discount', {}, tx`🎁 Beta tester discount: ${st.product.betaDiscount}`) : null;
+    ? h('p.license-discount', {}, tx`🎁 For you, beta tester: ${st.product.betaDiscount}`) : null;
   const overlay = h('div.overlay.license-gate', {},
     h('div.dialog', { role: 'dialog' },
       h('h2', {}, joining ? tx('Join the open beta') : st.reason === 'betaOver' ? tx('Thank you for the beta!') : tx('Activate Reboxed')),

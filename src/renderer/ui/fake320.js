@@ -52,7 +52,7 @@ export class Better {
 
   finish() {
     const c = this.count; this.count = null;
-    if (c?.done) toast(tx`${c.better} of ${c.done} track(s) replaced by a better file`, 9000);
+    if (c?.done) { const text = tx`${c.better} of ${c.done} track(s) replaced by a better file`; toast(text, 9000); this.app.notices?.add('better', text, 'fake320'); }
     if (this.queue.length) this.start(this.queue.splice(0), { ask: false }); else this.paint();
   }
 
@@ -67,7 +67,7 @@ export class Better {
       if (run.stop && why !== 'ok') continue;
       // refused again and again: going on would only make it last
       this.refused = why === 'error' ? (this.refused ?? 0) + 1 : 0;
-      if (this.refused >= 6 && this.queue.length) { this.refused = 0; this.queue = []; toast(tx('YouTube refuses the downloads for now: stopped, try again later'), 9000); }
+      if (this.refused >= 6 && this.queue.length) { this.refused = 0; this.queue = []; const text = tx('YouTube refuses the downloads for now: stopped, try again later'); toast(text, 9000); this.app.notices?.add('refused', text, 'fake320'); }
       this.count.done++;
       if (why === 'ok') this.count.better++; else if (this.lib.get(id)) this.lib.update(id, { noBetter: why });
       this.paint();

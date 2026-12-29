@@ -105,7 +105,7 @@ export class StemBatch extends EventTarget {
     if (!this.job) return;
     Object.assign(this.job, { paused: true, why });
     this.keep(); this.hush(); this.changed();
-    if (why) toast(why, 9000);
+    if (why) { toast(why, 9000); this.app.notices?.add('stems', why, 'stems'); }
   }
 
   async resume() {
@@ -244,6 +244,8 @@ export class StemBatch extends EventTarget {
     const { made, failed } = this.job;
     this.close();
     const names = [...failed.keys()].slice(0, 3).map((id) => this.lib.get(id)?.title).filter(Boolean).join(', ');
-    toast(failed.size ? tx`Stems in the background: ${made} track(s) done, ${failed.size} could not be separated (${names}${failed.size > 3 ? '…' : ''})` : tx`Stems in the background: all done, ${made} track(s)`, 9000);
+    const text = failed.size ? tx`Stems in the background: ${made} track(s) done, ${failed.size} could not be separated (${names}${failed.size > 3 ? '…' : ''})` : tx`Stems in the background: all done, ${made} track(s)`;
+    toast(text, 9000);
+    this.app.notices?.add('stems', text);
   }
 }
