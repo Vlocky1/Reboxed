@@ -87,6 +87,8 @@ if (process.platform === 'win32') app.setAppUserModelId('com.reboxed.app');
 // The decks' audio thread at real-time priority: decoding, analysis and stems then wait for it,
 // not the other way round (already the default in recent Chromium on some systems).
 app.commandLine.appendSwitch('enable-features', 'AudioWorkletRealtimeThread');
+// lets the window hand the memory of a track back as soon as it leaves a deck (tidyMemory in app.js)
+app.commandLine.appendSwitch('js-flags', '--expose-gc');
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },

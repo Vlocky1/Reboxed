@@ -6,7 +6,7 @@ import { displayKey, compatibleKeys, transposeKey } from '../../shared/keys.js';
 import { TRACK_COLORS } from '../../shared/rekordbox-xml.js';
 import { findRelated } from '../../shared/related.js';
 import { danceability } from '../../shared/planner.js';
-import { isFake320, realQuality } from '../../shared/quality.js';
+import { isFake320, isIrreplaceable, realQuality } from '../../shared/quality.js';
 import { bpmFits, danceColor, keyColor, keyFits, SOURCE_COLORS } from '../../shared/look.js';
 import { sourceOf, splitOwn } from '../../shared/source-folders.js';
 import { Better, noBetterText } from './fake320.js';
@@ -68,7 +68,7 @@ export const COLUMNS = {
   composer: { label: tx('Composer'), width: 120, get: (r) => r.track.composer, sort: (r) => (r.track.composer ?? '').toLowerCase() },
   mixName: { label: tx('Mix Name'), width: 120, get: (r) => r.track.mixName, sort: (r) => (r.track.mixName ?? '').toLowerCase() },
   playCount: { label: tx('DJ Play Count'), width: 60, get: (r) => r.track.playCount || '', sort: (r) => r.track.playCount ?? 0, num: true },
-  bitrate: { label: tx('Bitrate'), width: 100, get: (r) => (r.track.bitrate ? `${r.track.bitrate}` : ''), sort: (r) => realQuality(r.track).real * 1e5 + (r.track.bitrate ?? 0), num: true },
+  bitrate: { label: tx('Bitrate'), width: 116, get: (r) => (r.track.bitrate ? `${r.track.bitrate}` : ''), sort: (r) => realQuality(r.track).real * 1e5 + (r.track.bitrate ?? 0), num: true },
   kind: { label: tx('File Type'), width: 60, get: (r) => r.track.kind, sort: (r) => r.track.kind ?? '' },
   myTags: { label: 'My Tag', width: 140, get: (r) => (r.track.myTags ?? []).join(', '), sort: (r) => (r.track.myTags ?? []).join(',') },
   location: { label: tx('Location'), width: 280, get: (r) => r.track.path, sort: (r) => r.track.path },
@@ -980,6 +980,7 @@ export class Browser {
         const q = realQuality(t);
         cell.classList.add('qcell'); cell.title = [qualityText(t, q), noBetterText(t)].filter(Boolean).join('\n');
         cell.append(h('span', {}, String(t.bitrate)), h(`span.qmark.${q.state}`, {}, q.state === 'fake' || q.state === 'doubt' ? `≈${q.real}` : ''));
+        if (isIrreplaceable(t)) { cell.append(h('span.qmark.ir', {}, 'IR')); cell.title += `\n${tx('IR: irreplaceable, nothing better was found')}`; }
         if (t.quality === undefined && !t.srcKbps && t.analyzed) this.app.checkQuality?.([t.id]);
       }
       else if (c === 'danceability' && danceability(t) != null) {

@@ -1,7 +1,7 @@
 // Licence state, without I/O: an open beta (until a date), then a licence key (Dodo Payments) that is
 // re-validated online now and then and keeps working offline for a while. Newcomers after the beta get a
 // trial first; beta testers get a discount instead.
-export const TRIAL_DAYS = 14;
+export const TRIAL_DAYS = 7;
 export const RECHECK_DAYS = 7; // re-validate an activated key this often
 export const OFFLINE_DAYS = 30; // an activated key keeps working this long without reaching the server
 const DAY = 86400000;

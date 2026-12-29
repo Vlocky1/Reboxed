@@ -199,7 +199,7 @@ class DeckProcessor extends AudioWorkletProcessor {
   release(...bufs) {
     const list = [];
     for (const b of bufs.flat()) if (b?.buffer && b.buffer.byteLength) list.push(b.buffer);
-    if (list.length) this.port.postMessage({ type: 'free', n: list.length }, list);
+    if (list.length) this.port.postMessage({ type: 'free', n: list.length, bufs: list }, list);
   }
 
   onMessage(m) {

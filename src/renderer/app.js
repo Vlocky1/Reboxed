@@ -7,7 +7,7 @@ import { AudioEngine } from './audio/engine.js';
 import { Analyzer, mediaUrl, waveformArrays } from './analysis/analyzer.js';
 import { wavePreview } from '../shared/dsp/waveform.js';
 import { realQuality } from '../shared/quality.js';
-import { lowMemoryWanted, interleave16Steps, takeOffsetOut16 } from '../shared/pcm.js';
+import { letGo, lowMemoryWanted, interleave16Steps, takeOffsetOut16 } from '../shared/pcm.js';
 import { STEMS_VERSION, stemsFault } from '../shared/stem-check.js';
 import { clockPatch, exportLead, onTheirClock, toTheirClock } from '../shared/mp3-lead.js';
 import { Pacer, setListening } from './audio/pace.js';
@@ -84,7 +84,9 @@ async function readStem(meta, name) {
   const skip = meta.mp3Delay ?? 0;
   const l = b.getChannelData(0); const r = b.numberOfChannels > 1 ? b.getChannelData(1) : l;
   const n = meta.frames ?? b.length - skip;
-  return new Pacer().run(interleave16Steps(l, r, skip, n));
+  const pcm = await new Pacer().run(interleave16Steps(l, r, skip, n));
+  letGo(b);
+  return pcm;
 }
 
 /** An audio buffer as 16 kHz mono samples (what the speech recogniser reads). */
@@ -175,8 +177,9 @@ class App {
     // Deck bar: [MASTER BEAT SYNC KEY SYNC] [pinned beatgrid buttons] [beatgrid menu] [deck menu].
     this.gridQuickBars = this.deckViews.map((v, i) => {
       const bar = this.gridQuickBar();
+      v.ejectBtn = h('button.dbtn.small.icon-btn.eject', { title: tx('Eject: take the track off this deck and out of the memory'), disabled: true, onclick: () => this.ejectDeck(i) }, icon('eject'));
       v.el.querySelector('.deck-headbtns').append(bar, this.gridBpmField(i),
-        h('button.dbtn.small.icon-btn', { title: tx('Beatgrid'), onclick: (e) => this.gridMenu(e, i) }, icon('grid')),
+        h('button.dbtn.small.icon-btn', { title: tx('Beatgrid'), onclick: (e) => this.gridMenu(e, i) }, icon('grid')), v.ejectBtn,
         h('button.dbtn.small.icon-btn', { title: tx('Deck menu'), onclick: (e) => this.deckMenu(e, i) }, icon('more')));
       return bar;
     });
@@ -804,6 +807,32 @@ class App {
     this.loadTrack(target.index, trackId);
   }
 
+  /**
+   * What a track leaves behind (decoder, pictures) goes back to the system a moment after it left,
+   * once nothing plays or loads: a pause of the window would show on a moving waveform.
+   */
+  tidyMemory() {
+    clearTimeout(this.tidyTimer);
+    if (typeof window.gc !== 'function') return;
+    this.tidyTimer = setTimeout(() => {
+      if (this.engine.decks.some((d) => d.playing || d.loading)) return;
+      requestIdleCallback(() => { try { window.gc({ type: 'major', execution: 'async' }); } catch { /* the browser does it when it wants */ } }, { timeout: 2000 });
+    }, 600);
+  }
+
+  /** Take the track off a deck: its sound, its stems and its waveform leave the memory. */
+  ejectDeck(i) {
+    const d = this.engine.decks[i];
+    if (!d || (!d.track && !d.loading)) return false;
+    // the load lock: a playing deck is not emptied by mistake
+    if (d.playing && !this.library.settings.loadOnPlaying) { toast(tx`Deck ${i + 1} is playing: pause it to eject its track`, 3500); return false; }
+    if (d.loading) { d.loadTurn = (d.loadTurn ?? 0) + 1; d.loading = false; d.loadInfo = null; } // a track on its way does not come back
+    d.unload();
+    d.emit('loading');
+    this.tidyMemory();
+    return true;
+  }
+
   async loadTrack(deckIndex, trackId) {
     const deck = this.engine.decks[deckIndex];
     let track = this.library.get(trackId);
@@ -837,13 +866,16 @@ class App {
       }
       const fresh = this.constantGridIfAsked(this.library.get(trackId));
       deck.setLoaded(fresh, prepared, this.deckAnalysis(fresh, stored));
+      const reading = []; // what still needs the decoded sound
       // Phrases from an older analysis (counted a bar off on many tracks) are redone in the background;
       // phrases corrected by hand are kept.
       if (stored?.phrases && !stored.phrases.edited && stored.phrases.v !== PHRASES_VERSION && (fresh.beatgrid ?? stored.beatgrid)) {
-        this.refreshPhrases(trackId, buffer, fresh.beatgrid ?? stored.beatgrid);
+        reading.push(this.refreshPhrases(trackId, buffer, fresh.beatgrid ?? stored.beatgrid));
       }
-      if (stored && !Number.isFinite(stored.lufs)) this.refreshLevel(trackId, buffer); // analysed before 1.59
-      buffer = null; // the deck has its own copy: no reason to keep twice the track in memory
+      if (stored && !Number.isFinite(stored.lufs)) reading.push(this.refreshLevel(trackId, buffer)); // analysed before 1.59
+      // the deck has its own copy: no reason to keep twice the track in memory
+      const decoded = buffer; buffer = null;
+      Promise.allSettled(reading).then(() => { letGo(decoded); this.tidyMemory(); });
       if (fresh.missing) this.library.update(trackId, { missing: false });
       if (stored?.vocals) deck.vocals = stored.vocals;
       if (this.stemJobs.has(trackId)) window.rb.stems.listen(trackId); // being separated in the background: the deck hears what is still to come
@@ -1542,7 +1574,7 @@ class App {
       { label: tx('Set MIX OUT at play head'), disabled: !d.loaded, action: () => d.setMixPoint('mixout') },
       { label: tx('Clear mix points'), disabled: !d.mixPoint('mixin') && !d.mixPoint('mixout'), action: () => d.setCues(d.track.cues.filter((c) => c.kind !== 'mixin' && c.kind !== 'mixout')) }]),
       '-',
-      { label: tx('Eject'), disabled: !d.loaded || d.playing, action: () => d.unload() },
+      { label: tx('Eject'), disabled: !d.loaded || d.playing, action: () => this.ejectDeck(i) },
       '-',
       { label: tx('Load while playing (all decks)'), checked: !!this.library.settings.loadOnPlaying, action: () => this.toggleLoadOnPlaying() },
     ]);
@@ -3037,6 +3069,25 @@ async function smoke(app) {
         `bar "${first.text}" · ${first.n} updates rising ${first.rising} · hidden after ${first.hidden} · buffers given back ${freed}`);
       step('loading beside a playing deck never holds the main thread', Math.max(first.maxGap, second.maxGap) < 120,
         `longest pause ${Math.round(first.maxGap)} / ${Math.round(second.maxGap)} ms`);
+      // the genres under the artist, then the eject button: nothing of the track is left on the deck
+      {
+        const was = lib.get(id128).genre;
+        lib.update(id128, { genre: 'House, Techno' });
+        await new Promise((r) => setTimeout(r, 60));
+        const chips = [...dv3.genres.querySelectorAll('.gtag')].map((x) => x.textContent).join('+');
+        d3.pause();
+        const before = d3.freed ?? 0; const ready = !dv3.ejectBtn.disabled;
+        d1.playing || d1.play(); const lock = lib.settings.loadOnPlaying;
+        lib.setSetting('loadOnPlaying', false); const refused = app.ejectDeck(0) === false && d1.loaded; lib.setSetting('loadOnPlaying', lock);
+        dv3.ejectBtn.click();
+        for (let k = 0; k < 40 && (d3.freed ?? 0) === before; k++) await new Promise((r) => setTimeout(r, 50));
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const empty = !d3.loaded && !d3.track && !d3.analysis && !d3.fine && !d3.stemMeta && (d3.freed ?? 0) > before;
+        step('genres under the artist; eject empties the deck and its memory, never a deck that plays',
+          chips === 'House+Techno' && ready && refused && empty && dv3.ejectBtn.disabled && !dv3.genres.childElementCount, `${chips} · refused while playing ${refused} · empty ${empty}`);
+        lib.update(id128, { genre: was });
+        await app.loadTrack(2, id128);
+      }
       // the look of a longer load, held for the screenshot on the empty deck 4
       const dv4 = app.deckViews[3];
       d4.loadInfo = { track: lib.get(id128), phase: 'decode', pct: 0.46 }; d4.emit('loading');
@@ -4164,10 +4215,10 @@ async function smoke(app) {
       const joinOk = !!join && /Join the open beta/.test(join.textContent) && /Get my free beta key/.test(join.textContent) && /31 January 2027/.test(join.textContent);
       join?.remove();
       step('licence: join the open beta with a free beta key', joinOk, join?.querySelector('h2')?.textContent ?? 'none');
-      // During the open beta a fresh install is in beta; afterwards, in its 14-day trial.
+      // During the open beta a fresh install is in beta; afterwards, in its 7-day trial.
       const lic = await window.rb.license.status();
       const fresh = lic.mode === 'beta' ? /Open beta: free until/.test(licText) && /^Beta · \d+ days?$/.test(app.trialPill.textContent)
-        : lic.mode === 'trial' && /14 days left/.test(licText) && app.trialPill.textContent === 'Trial · 14 days';
+        : lic.mode === 'trial' && /7 days left/.test(licText) && app.trialPill.textContent === 'Trial · 7 days';
       step('licence: open beta or trial, wrong key refused', fresh && !app.trialPill.hidden && !!licErr,
         `${lic.mode} · ${licText} · pill "${app.trialPill.textContent}" · ${licErr}`);
       document.querySelector('.settings-close').click();

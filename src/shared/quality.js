@@ -34,3 +34,6 @@ export function realQuality(t) {
 
 /** In the "Fake 320" list: its highs are cut, and it was not replaced yet. */
 export const isFake320 = (t) => { const q = realQuality(t); return q.state === 'fake' && !!t.quality && !t.replacedPath; };
+
+/** A fake 320 already searched, with nothing better found: "IR" in the list. A failed download is not one. */
+export const isIrreplaceable = (t) => !!t.noBetter && t.noBetter !== 'error' && isFake320(t);

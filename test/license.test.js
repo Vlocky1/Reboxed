@@ -12,7 +12,7 @@ const T0 = Date.UTC(2026, 9, 21);
 
 test('trial (no beta): days left from the first run, over after TRIAL_DAYS, clock set back ends it', () => {
   assert.deepEqual(licenseStatus({ firstRun: T0 }, T0), { mode: 'trial', daysLeft: TRIAL_DAYS });
-  assert.equal(licenseStatus({ firstRun: T0 }, T0 + 13.5 * DAY).daysLeft, 1);
+  assert.equal(licenseStatus({ firstRun: T0 }, T0 + (TRIAL_DAYS - 0.5) * DAY).daysLeft, 1);
   assert.deepEqual(licenseStatus({ firstRun: T0 }, T0 + TRIAL_DAYS * DAY), { mode: 'expired', reason: 'trial' });
   assert.equal(licenseStatus({ firstRun: T0, lastSeen: T0 + 5 * DAY }, T0 + 2 * DAY).reason, 'clock');
 });
