@@ -17,6 +17,8 @@ import { GRID_ENGINE, toAnalyse } from '../shared/analyse-again.js';
 import { longTime } from '../shared/stem-batch.js';
 import { PHRASE_LABELS, PHRASES_VERSION, phraseAt, relabelPhrase, splitPhrase, mergePhrase, moveBoundary, shiftPhrases } from '../shared/dsp/phrase.js';
 import { DeckView } from './ui/deck-view.js';
+import { Notices } from './ui/notices.js';
+import { fitBar } from './ui/fit-bar.js';
 import { MixerView, FxView, deckOrder } from './ui/mixer-view.js';
 import { Browser } from './ui/browser.js';
 import { drawDetail } from './ui/waveform.js';
@@ -223,6 +225,7 @@ class App {
     this.updatePill = h('button.update-pill', { hidden: true, title: tx('A new version of Reboxed is available'), onclick: () => openUpdateDialog(this) });
     this.trialPill = h('button.trial-pill', { hidden: true, title: tx('Free trial: activate a licence in Preferences > About'), onclick: () => this.openSettings('about') });
     this.dlBtn.append(this.dlBadge);
+    this.notices = new Notices(this);
     this.requests = new RequestsTool(this);
     this.requestsBtn = gtoggle('request', 'REQUESTS', tx('The public asks for tracks on the website, you get them here'), () => this.requests.open());
     this.requestsBtn.append(this.requests.badge);
@@ -259,12 +262,13 @@ class App {
     this.relightedDot = h('i.rl-dot');
     this.relightedBtn = gtoggle('wave', 'RELIGHTED', '', () => this.openRelighted());
     this.relightedBtn.querySelector('.ico').replaceChildren(h('img.app-logo', { src: 'assets/relighted.svg', alt: '' }));
-    this.relightedBtn.classList.add('rl-btn');
+    this.relightedBtn.classList.add('rl-btn', 'logo-only');
     this.relightedBtn.prepend(this.relightedDot);
     this.refreshRelighted();
     // REMASHED (extension, off by default): opens the separate app
     this.remashedBtn = gtoggle('automix', 'REMASHED', '', () => this.openRemashed());
     this.remashedBtn.querySelector('.ico').replaceChildren(h('img.app-logo', { src: 'assets/remashed.svg', alt: '' }));
+    this.remashedBtn.classList.add('logo-only');
     this.refreshRemashed();
     this.modeSel.classList.toggle('perf', this.modeSel.value === 'performance');
     this.layoutBtns = [
@@ -273,14 +277,14 @@ class App {
       h('button.lbtn', { title: tx('Full browser (Space)'), onclick: () => this.toggleLayout() }, icon('browser')),
     ];
     this.midiStatus = h('span.gstat.midi.clickable', { title: tx('MIDI controller: click to open the Modder (choose what the pad mode keys open)'), onclick: () => this.modder.toggle() }, icon('midi'), h('span', {}, '—'));
-    this.stemStatus = h('button.stem-status', { hidden: true, title: tx('Stem separation: click for the queue (sort, reorder, remove)'), onclick: () => openStemQueue(this) }, h('span.ss-dot'), h('span.ss-label', {}, 'STEMS'), h('span.ss-text'));
+    this.stemStatus = h('button.stem-status', { hidden: true, title: tx('Stem separation: click for the queue (sort, reorder, remove)'), onclick: () => openStemQueue(this) }, h('span.ss-dot'), h('span.ss-label', {}, 'STEMS'), h('span.ss-text'), h('span.ss-more'));
     this.clock = h('span.gstat.clock');
     this.fxPanel = h('section.fxpanel', {}, this.fxView.el);
     this.lastPos = [];
     const root = h('div.app', {},
       // Top bar, grouped by use: [logo · mode · layout]   [panels shown | mixing helpers]
       // [tools: download, record]   [status: stems, MIDI, clock · appearance · preferences].
-      h('header.gbar', {},
+      (this.bar = h('header.gbar', {},
         h('div.gbar-left', {},
           h('div.wordmark', {}, h('img', { src: 'assets/logo.svg', alt: '' }), h('span', {}, 're', h('b', {}, 'box'), 'ed')),
           this.modeSel,
@@ -289,10 +293,10 @@ class App {
           h('div.ggroup', { title: tx('Panels') }, this.fxBtn, this.mixerBtn, this.samplerBtn, this.padsBtn, this.plannerBtn, this.relightedBtn, this.remashedBtn),
           h('div.ggroup', { title: tx('Mixing helpers') }, this.mplBtn, this.automixBtn, this.automixStatus),
           h('div.ggroup', { title: tx('Tools') }, this.dlBtn, this.requestsBtn, this.lyricsBtn, this.recBtn, this.recTime)),
-        h('div.gbar-right', {}, this.trialPill, this.updatePill, this.stemStatus, this.perfMeter(), this.midiStatus, this.clock,
+        h('div.gbar-right', {}, this.trialPill, this.updatePill, this.stemStatus, this.perfMeter(), this.midiStatus, this.clock, this.notices.btn,
           h('button.lbtn.help-btn', { title: tx('Help: the wiki'), onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); contextMenu(r.left, r.bottom + 2, [{ label: tx('Wiki (online) ↗'), action: () => openWiki() }, { label: tx('Accounts to connect ↗'), action: () => openWiki('wiki-comptes') }, '-', { label: tx('Offline manual'), action: () => openManual() }]); } }, '?'),
           h('button.lbtn', { onclick: () => this.openSettings('appearance'), title: tx('Appearance: themes, colours, size') }, icon('palette')),
-          h('button.lbtn', { onclick: () => this.openSettings(), title: tx('Preferences') }, icon('gear')))),
+          h('button.lbtn', { onclick: () => this.openSettings(), title: tx('Preferences') }, icon('gear'))))),
       this.fxPanel,
       (this.wavesEl = h('section.waves')),
       (this.decksEl = h('section.decks')),
@@ -305,6 +309,7 @@ class App {
     // keep the launch intro (moving it would restart its animation)
     for (const c of [...document.body.children]) if (!c.classList.contains('intro')) c.remove();
     document.body.prepend(root);
+    this.barFit = fitBar(this.bar);
     // tests and screenshots run without motion (a step switches it on to check it)
     if (/[?&](smoke|shots)/.test(location.search)) document.documentElement.dataset.animForce = 'off';
     applyTheme(this.library.settings);
@@ -503,6 +508,7 @@ class App {
     const n = on ? this.liveLink.listeners : 0;
     this.relightedBtn.hidden = !on;
     this.relightedBtn.classList.toggle('linked', n > 0);
+    this.relightedBtn.setAttribute('aria-label', 'Relighted');
     this.relightedBtn.title = n > 0 ? tx('Relighted is linked: it gets the decks, stems and controller. Click to bring it to the front.')
       : tx('Relighted is not linked yet. Click to open it (it links by itself).');
     this.onRelightedChange?.(n);
@@ -520,6 +526,7 @@ class App {
   refreshRemashed() {
     if (!this.remashedBtn) return;
     this.remashedBtn.hidden = !this.remashedEnabled;
+    this.remashedBtn.setAttribute('aria-label', 'Remashed');
     this.remashedBtn.title = tx('Open Remashed, the mashup editor: what you export there comes into your collection, in the playlist Remashed.');
   }
 
@@ -1069,7 +1076,7 @@ class App {
         const fresh = this.library.update(id, { quality: await this.analyzer.qualityOf(t.path) });
         if (asked) { done++; if (realQuality(fresh).state === 'fake') fakes++; }
       } catch (err) { console.warn('quality', err.message); }
-      if (asked && !this.qualityAsked.size) { toast(tx`Quality checked: ${fakes} of ${done} track(s) are below the bitrate they show`, 9000); fakes = 0; done = 0; }
+      if (asked && !this.qualityAsked.size) { this.notices.add('quality', tx`Quality checked: ${fakes} of ${done} track(s) are below the bitrate they show`, fakes ? 'fake320' : null); toast(tx`Quality checked: ${fakes} of ${done} track(s) are below the bitrate they show`, 9000); fakes = 0; done = 0; }
     }
     this.qualityRunning = false;
   }
@@ -1882,7 +1889,7 @@ class App {
       if (/cancelled/.test(String(err?.message ?? err))) job.cancelled = true;
       job.error = err;
       // in the background nobody waits for it: the failures are told together, at the end
-      if (!job.cancelled && !this.stemBatch.running.has(trackId)) toast(tx`Stem separation failed: ${errText(err)}`, 6000);
+      if (!job.cancelled && !this.stemBatch.running.has(trackId)) { toast(tx`Stem separation failed: ${errText(err)}`, 6000); this.notices.add('stem-error', tx`Stem separation failed: ${t.title ?? ''}`, 'stems'); }
       meta = null;
       return null;
     } finally {
@@ -1904,13 +1911,16 @@ class App {
     this.trialPill.hidden = st.mode !== 'trial' && st.mode !== 'beta';
     if (!this.trialPill.hidden) this.trialPill.textContent = tx`${st.mode === 'beta' ? 'Beta' : tx('Trial')} · ${st.daysLeft} day${st.daysLeft > 1 ? 's' : ''}`;
     this.trialPill.title = st.mode === 'beta' ? tx('Open beta: free until its end date (Preferences > About)') : tx('Free trial: activate a licence in Preferences > About');
+    if (st.mode === 'beta' && [14, 7, 3, 1].includes(st.daysLeft)) this.notices.add('beta', tx`The open beta ends in ${st.daysLeft} day(s): beta testers get a free key.`, 'about');
     if (st.mode === 'expired') openLicenseGate(this, st);
   }
 
   refreshUpdatePill() {
     const info = this.updateInfo;
     this.updatePill.hidden = !info?.newer;
-    if (info?.newer) this.updatePill.textContent = tx`⬆ Update ${info.latest}`;
+    if (!info?.newer) { if (info) this.notices.drop('update'); return; }
+    this.updatePill.textContent = tx`⬆ Update ${info.latest}`;
+    this.notices.add('update', tx`Reboxed ${info.latest} is available`, 'update');
   }
 
   refreshDownloadStatus() {
@@ -1941,10 +1951,14 @@ class App {
     const eta = j.started && j.done > 0 && !j.saving && !j.background ? ((performance.now() - j.started) / j.done) * (j.total - j.done) / 1000 : null;
     const batch = this.stemBatch.state();
     const others = jobs.filter(([, x]) => !x.background).length - (j.background ? 0 : 1);
-    put(this.stemStatus.querySelector('.ss-text'), [
-      `${j.quality.toUpperCase()} ${held ? tx('Paused') : `${j.saving ? `${tx('Saving')} ` : ''}${running ? `${pct}%` : 'queued'}`}`,
-      this.library.get(id)?.title ?? '', eta && eta > 1 ? `${Math.ceil(eta)} s` : '', others > 0 ? `+${others}` : '', batch ? `${batch.made} / ${batch.total}` : '',
-    ].filter(Boolean).join(' · '));
+    const state = `${j.quality.toUpperCase()} ${held ? tx('Paused') : running ? `${pct}%` : 'queued'}`;
+    put(this.stemStatus.querySelector('.ss-text'), state);
+    const more = [
+      j.saving && !held ? tx('Saving') : '', this.library.get(id)?.title ?? '', eta && eta > 1 ? `${Math.ceil(eta)} s` : '', others > 0 ? `+${others}` : '', batch ? `${batch.made} / ${batch.total}` : '',
+    ].filter(Boolean).join(' · ');
+    put(this.stemStatus.querySelector('.ss-more'), more);
+    // the bar shows what fits: the whole line is in the tooltip
+    this.stemStatus.title = `STEMS · ${state}${more ? ` · ${more}` : ''}\n${tx('Stem separation: click for the queue (sort, reorder, remove)')}`;
     this.stemStatus.style.setProperty('--p', `${pct}%`);
   }
 
@@ -4195,6 +4209,33 @@ async function smoke(app) {
       (await import('./themes.js')).applyTheme(app.library.settings);
       step('appearance: themes, accent, top bar', cards >= 8 && before === '#0e0e0f' && midnight === '#0b1020' && accent === '#ff4f8b' && labelHidden
         && groups.join() === 'Panels,Mixing helpers,Tools' && bg() === '#0e0e0f', `${cards} themes · bg ${before} → ${midnight} · accent ${accent} · gbtn ${panelBg} · groups ${groups}`);
+    }
+
+    {
+      // the top bar holds on one line at any width; a title too long for its box slides; the bell only glows
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const bad = []; const steps = [];
+      app.stemJobs.set('smoke-bar', { state: 'running', quality: 'hq', done: 22, total: 100, saving: true }); app.refreshStemStatus();
+      for (const w of [1080, 1330, 1600, 2560]) {
+        app.bar.style.width = `${w}px`; app.barFit.fit(); steps.push(`${w}:${app.barFit.step || 'full'}`);
+        const end = app.bar.getBoundingClientRect().right;
+        for (const el of app.bar.querySelectorAll('button, .gstat')) {
+          const r = el.getBoundingClientRect();
+          if (r.width && (r.right > end + 1 || r.height > 30 || el.scrollWidth > el.clientWidth + 3)) bad.push(`${w} ${el.className}`);
+        }
+      }
+      app.bar.style.width = ''; app.stemJobs.delete('smoke-bar'); app.refreshStemStatus(); app.barFit.fit();
+      const logos = [app.relightedBtn, app.remashedBtn].every((b) => getComputedStyle(b.querySelector('span:not(.ico)')).display === 'none' && b.getAttribute('aria-label'));
+      step('top bar: one line at any width, logos without words', !bad.length && logos, `${steps.join(' · ')}${bad.length ? ` · over: ${bad.slice(0, 4).join(', ')}` : ''}`);
+      const v = app.deckViews[0]; const was = v.title.textContent;
+      v.putTitle('A very long title '.repeat(20)); await wait(60); const slides = v.title.classList.contains('over');
+      v.putTitle('Short'); await wait(60); const still = !v.title.classList.contains('over'); v.putTitle(was);
+      step('deck: a title too long slides, a short one stays still', slides && still, `${slides} ${still}`);
+      const kept = app.notices.list; app.notices.list = []; app.notices.paint(); const calm = !app.notices.btn.classList.contains('unread');
+      app.notices.add('smoke', 'Smoke notice'); const glows = app.notices.btn.classList.contains('unread'); const quietly = !document.querySelector('.bell-panel');
+      app.notices.btn.click(); const row = document.querySelector('.bell-panel .bell-row')?.textContent ?? ''; const seen = !app.notices.btn.classList.contains('unread');
+      app.notices.btn.click(); const shut = !document.querySelector('.bell-panel'); app.notices.list = kept; app.notices.keep();
+      step('bell: glows, opens on a click, then rests', calm && glows && quietly && /Smoke notice/.test(row) && seen && shut, `${calm} ${glows} ${quietly} "${row}" ${seen} ${shut}`);
     }
 
     {

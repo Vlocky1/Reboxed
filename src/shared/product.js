@@ -1,6 +1,6 @@
 // Where Reboxed is sold: Dodo Payments. Two products: the lifetime licence and the free beta key.
 // A key of any other product (or shop) is refused. Discount codes are made in the Dodo dashboard.
-// The links (buy, donate, beta key), the product ids and the beta discount text can also come from the
+// The links (buy, donate, beta key), the product ids and the text for beta testers can also come from the
 // website's app-config.json, so they change without a new version.
 export const PRODUCT = {
   name: 'Reboxed',
@@ -8,7 +8,7 @@ export const PRODUCT = {
   buyUrl: 'https://checkout.dodopayments.com/buy/pdt_0NsHIOSRfFGFzVqkzq5ca?quantity=1',
   dodoProductId: 'pdt_0NsHIOSRfFGFzVqkzq5ca',
   // Open beta: its last day (included). Beta keys stop working the next day at local midnight
-  // (1 February 2027); beta testers get a discount. The website's app-config.json can move it.
+  // (1 February 2027); beta testers get a free key. The website's app-config.json can move it.
   betaEndsAt: '2027-01-31',
   // Free "Reboxed Beta" product (0 €) whose keys register the testers.
   betaUrl: 'https://checkout.dodopayments.com/buy/pdt_0NsUxzJBBnEqtA4jnmpwP?quantity=1',

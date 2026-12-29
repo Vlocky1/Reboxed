@@ -33,7 +33,7 @@ function switchStep(app) {
       tx('Later: Preferences, where the library is kept'), () => openRelink(app)),
     tool(5, tx('Keep both programs in sync'), tx('Write your Reboxed playlists, cues and colours back into your other DJ software (a copy of its library is put aside first).'),
       tx('Later: Import/Export button above the playlists'), () => openDjLibrary(app)),
-    tool(6, tx('Play in a club'), tx('Club players read drives made by your other DJ software: Reboxed sends it your playlists.'),
+    tool(6, tx('Play in a club'), tx('Reboxed writes a USB drive that club players and standalone units read, with your playlists and cues.'),
       tx('Later: Import/Export button above the playlists'), () => openClubUsb(app)),
     help(tx('Nothing is required here.'), tx('Coming from nowhere? Skip this step: add your music with the folder button at the end.')));
 }
