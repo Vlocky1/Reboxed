@@ -169,7 +169,7 @@ export class Better {
     const run = [...this.now][0];
     const text = this.running ? tx`Downloading again: ${this.count?.done ?? 0} done, ${this.queue.length + this.now.size} left${run ? ` · ${lib.get(run[0].slice(7))?.title ?? ''} ${run[1].pct ? `${Math.round(run[1].pct)}%` : ''}` : ''}`
       : checking ? tx`Checking the quality: ${checking} track(s) left`
-        : fresh.length < fakes.length ? tx`${fakes.length} fake 320, ${fakes.length - fresh.length} without a better file found` : tx`${fakes.length} fake 320`;
+        : fresh.length < fakes.length ? tx`${fakes.length} fake 320, ${fakes.length - fresh.length} irreplaceable (IR)` : tx`${fakes.length} fake 320`;
     return h('div.fakes-bar', {}, h('span.fakes-text', {}, text), h('span.spacer'),
       checking ? h('button.dbtn', { onclick: () => { app.stopQuality(); this.paint(); } }, tx('Stop checking'))
         : left.length ? h('button.dbtn', { title: tx('Listens to every track not checked yet. You can go on mixing.'), onclick: () => { app.checkQuality(left.map((t) => t.id), { asked: true }); this.paint(); } }, tx`Check the ${left.length} other track(s)`) : null,

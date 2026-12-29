@@ -196,7 +196,10 @@ canvas.overview { display: block; cursor: pointer; }
 .deck-transport { display: flex; flex-direction: column; justify-content: space-between; align-items: center; gap: 8px; width: clamp(108px, 11vw, 168px); }
 .transport-row { display: flex; gap: 10px; justify-content: center; }
 /* Jog wheel: platter canvas + centre (BPM, tempo, ranges). */
-.jog { position: relative; width: 100%; aspect-ratio: 1; flex: 0 1 auto; max-height: calc(100% - 70px); container-type: inline-size; user-select: none; }
+/* The box follows the column and its height is capped (room for CUE / PLAY): it may be wider than tall.
+   The disc inside is as wide and as tall as the smaller of the two, so it is always a circle. */
+.jog { position: relative; width: 100%; aspect-ratio: 1; flex: 0 1 auto; min-height: 0; max-height: calc(100% - 70px); container-type: size; display: grid; place-items: center; user-select: none; }
+.jog-disc { position: relative; width: min(100cqw, 100cqh); height: min(100cqw, 100cqh); container-type: inline-size; }
 .jog-canvas { width: 100%; height: 100%; display: block; cursor: grab; border-radius: 50%; box-shadow: 0 6px 18px rgba(0,0,0,.55), 0 0 0 1px #000; }
 .jog-canvas:active { cursor: grabbing; }
 .jog-center { position: absolute; inset: 27%; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; pointer-events: none; background: radial-gradient(circle, rgba(0,0,0,.55), rgba(0,0,0,.2) 70%, transparent); }
@@ -1484,8 +1487,8 @@ body.anim .pl-gtile:hover .pl-gplay { transform: none; }
 body.anim .pl-bcard { transition: box-shadow .2s, transform .2s var(--ease-spring), border-color .2s; }
 body.anim .pl-row, body.anim .pl-card { transition: background-color .15s, border-color .15s; }
 body.anim .deck.just-loaded .deck-art { animation: rb-art .55s var(--ease-out); }
-body.anim .deck.just-loaded :is(.deck-title, .deck-artist) { animation: rb-slide .4s var(--ease-out) backwards; }
-body.anim .deck.just-loaded .deck-artist { animation-delay: 60ms; }
+body.anim .deck.just-loaded :is(.deck-title, .deck-artist, .deck-genres) { animation: rb-slide .4s var(--ease-out) backwards; }
+body.anim .deck.just-loaded :is(.deck-artist, .deck-genres) { animation-delay: 60ms; }
 body.anim .wordmark span { transition: background-position .9s var(--ease-out); }
 body.anim .wordmark:hover span { background-position: 0 0; }
 body.anim .pl-gtile:nth-child(1) { animation-delay: 22ms; }
@@ -1876,6 +1879,8 @@ label.check[hidden] { display: none; }
 .qmark.fake, .qmark.doubt { height: 15px; padding: 0 5px; color: #0b0b0d; }
 .qmark.fake { background: #ff5a5a; }
 .qmark.doubt { background: var(--yellow); }
+.qmark.ir { height: 15px; padding: 0 5px; color: #fff; background: #5a5a66; letter-spacing: .03em; }
+.qcell .qmark + .qmark.ir { margin-left: -3px; }
 /* Unbounded is wide: the deck's buttons leave the room to the title of the track. */
 .deck-head { gap: 6px; }
 .deck-title { font-size: 13px; }
@@ -1928,12 +1933,18 @@ label.check[hidden] { display: none; }
 .bell-when { flex: none; color: var(--dim); font-size: 10px; }
 
 /* the head of a deck: as it was up to a 1750 x 1000 window, then it grows with it */
-:root { --head: clamp(44px, min(2.5vw, 4.4vh), 66px); }
+:root { --head: clamp(50px, min(2.9vw, 5.1vh), 76px); }
 .deck-head, .deck-num, .deck-art, .deck-keybox, .deck-bpmbox { height: var(--head); }
 .deck-art { width: var(--head); }
 .deck-title { font-size: clamp(13px, min(.74vw, 1.32vh), 21px); line-height: 1.25; }
 .deck-artist { font-size: clamp(11.5px, min(.56vw, 1vh), 15.5px); line-height: 1.25; }
 .deck-head .deck-bpm { font-size: clamp(22px, min(1.1vw, 1.95vh), 31px); }
+/* third line: the genres of the track, in their colours */
+.deck-genres { display: flex; gap: 3px; min-width: 0; margin-top: 2px; overflow: hidden; }
+.deck-genres:empty { display: none; }
+.deck-genres .gtag { flex: 0 1 auto; min-width: 26px; height: clamp(13px, min(.7vw, 1.25vh), 18px); line-height: clamp(13px, min(.7vw, 1.25vh), 18px); padding: 0 6px; font-size: clamp(8.5px, min(.44vw, .78vh), 11.5px); }
+.decks.four .deck-genres { display: flex; min-height: 13px; margin-top: 1px; } /* kept when empty: the four decks stay level */
+.decks.four .deck-genres .gtag { height: 13px; line-height: 13px; font-size: 8.5px; }
 .decks.four .deck-head { height: auto; }
 .decks.four :is(.deck-num, .deck-art, .deck-keybox, .deck-bpmbox) { height: 32px; }
 .decks.four .deck-art { width: 32px; }

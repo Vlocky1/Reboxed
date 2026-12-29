@@ -22,6 +22,22 @@ export function toCompactPcm(samples) {
  * The deck's own copy of a decoded channel (16-bit in low memory mode), in steps: yields progress
  * (0..1) every `step` samples and returns the copy.
  */
+/**
+ * Gives the memory of samples nobody reads any more back at once, without waiting for the garbage
+ * collector: a track takes about 100 MB, its stems 200 more.
+ * @param {...(ArrayBuffer|ArrayBufferView|AudioBuffer|null|undefined)} list
+ */
+export function letGo(...list) {
+  for (const x of list) {
+    if (!x) continue;
+    try {
+      if (typeof x.getChannelData === 'function') { for (let c = 0; c < x.numberOfChannels; c++) letGo(x.getChannelData(c)); continue; }
+      const buf = x.buffer ?? x;
+      if (buf.byteLength) buf.transfer(0);
+    } catch { /* held by someone else: the garbage collector takes it later */ }
+  }
+}
+
 export function* pcmCopySteps(samples, compact, step = 1 << 18) {
   const out = compact ? new Int16Array(samples.length) : new Float32Array(samples.length);
   const k = 32767 / HEADROOM;

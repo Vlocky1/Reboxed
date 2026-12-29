@@ -5,6 +5,8 @@ import { TEMPO_RANGES, BEAT_LOOP_SIZES, BEAT_JUMP_SIZES } from '../audio/deck.js
 import { PAD_FX } from '../audio/fx.js';
 import { padValue, padPages } from '../../shared/pad-tables.js';
 import { JogWheel } from './jog.js';
+import { genreChip } from './genres.js';
+import { genresOf } from '../../shared/genre-tags.js';
 import { displayKey, transposeKey } from '../../shared/keys.js';
 import { TRACK_COLORS } from '../../shared/rekordbox-xml.js';
 import { icon } from './icons.js';
@@ -41,6 +43,7 @@ export class DeckView {
 
     this.title = h('div.deck-title'); this.putTitle = sliding(this.title);
     this.artist = h('div.deck-artist'); this.putArtist = sliding(this.artist);
+    this.genres = h('div.deck-genres');
     this.bpm = h('div.deck-bpm');
     this.bpmSub = h('div.deck-bpm-sub');
     this.keyEl = h('div.deck-key');
@@ -130,7 +133,7 @@ export class DeckView {
       h('div.deck-head', {},
         this.numEl = h('div.deck-num', {}, String(d.index + 1), this.numLight = h('i.beat-light')),
         this.art,
-        h('div.deck-info', {}, this.title, this.artist),
+        h('div.deck-info', {}, this.title, this.artist, this.genres),
         this.keyBox,
         h('div.deck-bpmbox', {}, h('div.deck-label', {}, 'BPM'), this.bpm, this.bpmSub),
         h('div.deck-headbtns', {}, this.masterBtn, this.syncBtn, this.keySyncBtn)),
@@ -382,6 +385,16 @@ export class DeckView {
     this.app.ui.set(`deck${d.index}.sizes`, { loop: d.beatLoopSize, jump: d.beatJumpSize });
   }
 
+  /** Third line of the head: the genres, in their colours. */
+  putGenres(t) {
+    const lib = this.app.library;
+    const key = t?.genre ? `${t.genre}|${JSON.stringify(lib.settings.genreColors ?? {})}` : '';
+    if (this.genreKey === key) return;
+    this.genreKey = key;
+    this.genres.replaceChildren(...(key ? genresOf(t).map((g) => genreChip(lib, g)) : []));
+    this.genres.title = t?.genre ?? '';
+  }
+
   refresh() {
     this.rememberUi();
     const d = this.deck;
@@ -389,6 +402,8 @@ export class DeckView {
     const notation = this.app.library.settings.keyNotation;
     this.putTitle(t ? t.title || tx('(untitled)') : tx('No track'));
     this.putArtist(t ? t.artist || '' : '');
+    this.putGenres(t);
+    if (this.ejectBtn) this.ejectBtn.disabled = !t && !d.loading;
     const key = d.key;
     const shifted = d.keyShift ? transposeKey(key, d.keyShift) : key;
     this.keyEl.textContent = key ? displayKey(shifted, notation) : '—';

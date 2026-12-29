@@ -108,6 +108,8 @@ export function drawDetail(canvas, deck, opts) {
   const wf = waveformArrays(deck.analysis);
   const cx = Math.round(w / 2);
   if (!deck.loaded) {
+    canvas._tiles = undefined; // its pictures hold the waveform of the track that left
+    canvas._still = null;
     g.fillStyle = themeColor.bg;
     g.fillRect(0, 0, w, h);
     g.fillStyle = themeColor.text; g.font = `${12 * dpr}px Unbounded, system-ui`; g.textAlign = 'center';

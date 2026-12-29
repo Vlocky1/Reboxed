@@ -5,7 +5,7 @@ import { toBeatgrid } from '../../shared/beatgrid.js';
 import { finePeaks, finePeaksSteps } from '../../shared/dsp/waveform.js';
 import { Pacer } from './pace.js';
 import { bar1Index, barBeatAt } from '../../shared/beatgrid.js';
-import { toCompactPcm, COMPACT_SCALE, offsetSteps, pcmCopySteps, takeOffsetOut } from '../../shared/pcm.js';
+import { letGo, toCompactPcm, COMPACT_SCALE, offsetSteps, pcmCopySteps, takeOffsetOut } from '../../shared/pcm.js';
 import { transposeKey } from '../../shared/keys.js';
 
 /** Insert [a, b) into a sorted list of disjoint ranges, merging neighbours. */
@@ -109,7 +109,7 @@ export class Deck extends EventTarget {
   onWorklet(m) {
     // A report produced before the worklet saw our latest command (play, seek...) would undo it.
     if (m.type === 'fault') { this.engine.onFault?.(`deck ${this.index + 1}`, m.message); return; }
-    if (m.type === 'free') { this.freed = (this.freed ?? 0) + m.n; return; } // dropped here, freed by this thread
+    if (m.type === 'free') { this.freed = (this.freed ?? 0) + m.n; letGo(...(m.bufs ?? [])); return; } // dropped here, freed by this thread
     if (m.seq !== undefined && m.seq < (this.seq ?? 0)) return;
     if (m.type === 'pos') {
       const wasPlaying = this.lastReport.playing;
@@ -183,6 +183,7 @@ export class Deck extends EventTarget {
     this.fine = p.fine; // zoomed-in waveform (real wave shape)
     this.post({ type: 'load', channels: p.channels, sampleRate: p.sampleRate, scale: p.compact ? COMPACT_SCALE : 1 }, p.channels.map((c) => c.buffer));
     this.dropStemPatches();
+    this.stemMeta = null; // the stems of the track before
     this.track = track;
     this.analysis = analysis;
     this.duration = p.duration;
@@ -243,6 +244,8 @@ export class Deck extends EventTarget {
     this.post({ type: 'unload' });
     this.track = null; this.analysis = null; this.duration = 0; this.loop = null; this.lastLoop = null; this.playing = false;
     this.stemsReady = false; this.stemsComplete = false; this.stemRanges = []; this.stemEnv = null; this.vocals = []; this.fine = null;
+    this.stemMeta = null; this.stemFrames = 0; this.stemQuality = null; this.stemGains = [1, 1, 1, 1]; this.cuePoint = 0; this.pendingLoopIn = undefined;
+    this.lastReport = { pos: 0, t: this.engine.ctx.currentTime, playing: false, slipPos: 0, slipActive: false };
     if (this.fxParts.some(Boolean)) this.applyFxParts();
     this.emit('load');
   }

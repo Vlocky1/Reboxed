@@ -19,30 +19,13 @@ export class JogWheel {
     this.pct = h('div.jog-pct');
     this.ranges = TEMPO_RANGES.map((r) => h('button.jog-range', { type: 'button', title: tx`Tempo range ${RANGE_LABEL(r)}`, onclick: (e) => { e.stopPropagation(); deck.setTempoRange(r); } }, r === 100 ? 'W' : String(r)));
     this.el = h('div.jog', { title: tx('Jog: drag to scratch, wheel to nudge') },
-      this.canvas,
-      h('div.jog-center', {}, this.bpm, this.pct, h('div.jog-ranges', {}, this.ranges)));
+      // the disc takes the smaller side of its box (styles.css): a circle whatever the shape of the box
+      h('div.jog-disc', {}, this.canvas,
+        h('div.jog-center', {}, this.bpm, this.pct, h('div.jog-ranges', {}, this.ranges))));
     this.touched = false;
     this.color = null; // the deck's, read again when the theme changes
     window.addEventListener('reboxed-theme', () => { this.color = null; });
     this.install();
-    this.keepRound();
-  }
-
-  /**
-   * The platter is as wide as its column, but its height is capped (room for CUE / PLAY): on a
-   * short or zoomed screen the box got wider than tall and the circle was stretched into an
-   * ellipse. When that happens the box is narrowed to its height, so it stays round (centred).
-   */
-  keepRound() {
-    const fit = () => {
-      const el = this.el;
-      el.style.width = '';
-      const w = el.clientWidth; const hgt = el.clientHeight;
-      if (w && hgt && w - hgt > 1) el.style.width = `${hgt}px`;
-    };
-    // Its column only changes size with the window / layout; resizing the jog does not resize it.
-    new ResizeObserver(() => requestAnimationFrame(fit)).observe(this.el);
-    queueMicrotask(() => { if (this.el.parentElement) new ResizeObserver(() => requestAnimationFrame(fit)).observe(this.el.parentElement); });
   }
 
   install() {
